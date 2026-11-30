@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import quopri
 import re
@@ -10,13 +11,15 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timezone
 from email.errors import HeaderParseError
 from email.headerregistry import AddressHeader, BaseHeader, ContentTypeHeader
 from email.message import Message
 from email.parser import BytesHeaderParser
 from email.policy import default
-from typing import Literal, Protocol, cast
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from typing import ClassVar, Literal, Protocol, cast
 
 import dkim
 import dns.exception
@@ -81,14 +84,13 @@ class DNSLookup(Protocol):
     def __call__(self, name: bytes, *, timeout: float) -> bytes | None: ...
 
 
-class AlertFormat(BaseModel):
+class _PurchaseFormat(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid", hide_input_in_errors=True)
 
     sender: str = Field(min_length=3, max_length=254)
     recipient: str = Field(min_length=3, max_length=254)
     signing_domain: str = Field(min_length=3, max_length=253)
     subject: str = Field(min_length=1, max_length=512)
-    body_pattern: str = Field(min_length=1, max_length=2048)
     _pattern: regex.Pattern = PrivateAttr()
 
     @field_validator("sender", "recipient")
@@ -113,15 +115,42 @@ class AlertFormat(BaseModel):
             raise ValueError("expected an exact printable subject")
         return subject
 
-    @model_validator(mode="after")
+
+class AlertFormat(_PurchaseFormat):
+    """Default strict plain-text format."""
+
+    body_pattern: str = Field(min_length=1, max_length=2048)
+
+    @model_validator(mode='after')
     def _compile(self):
         try:
             pattern = regex.compile(self.body_pattern, flags=regex.VERSION1)
         except (regex.error, OverflowError, RecursionError):
             raise ValueError("invalid alert body pattern") from None
         if pattern.groupindex.keys() != _FIELDS or pattern.groups != len(_FIELDS):
-            raise ValueError("expected exactly the five named alert fields; use non-capturing helper groups")
+            raise ValueError('expected exactly the five named alert fields; use non-capturing helper groups')
         self._pattern = pattern
+        return self
+
+
+class RogersHtmlAlertFormat(_PurchaseFormat):
+    """Opt-in adapter for the issuer's English HTML purchase alerts."""
+
+    profile: Literal['rogers_html_purchase_v1']
+    _body_pattern: ClassVar[regex.Pattern] = regex.compile(
+        r'\$ ?(?P<amount>[0-9][0-9,.]*\.[0-9]{2}) on (?P<authorized_on>[A-Za-z]+ [0-9]{1,2},? [0-9]{4}) '
+        r'on your credit card ending (?:in )?[*xX•● -]*(?P<card_last4>[0-9]{4})\.\s+Details: '
+        r'(?P<merchant>[^\n]{1,160}?)\.(?:\n[^\n]*)*', flags=regex.VERSION1,
+    )
+
+    @model_validator(mode='after')
+    def _issuer(self):
+        if self.signing_domain != 'rogersbank.com' or self.sender.rsplit('@', 1)[1].lower() != 'rogersbank.com':
+            raise ValueError('Rogers HTML requires the Rogers Bank issuer domain')
+        if (not re.search(r'\bpurchase\b', self.subject, re.I) or
+                re.search(r'\b(?:declin\w*|fraud|refund\w*|fail\w*)\b', self.subject, re.I)):
+            raise ValueError('Rogers HTML requires a positive purchase subject')
+        self._pattern = self._body_pattern
         return self
 
 
@@ -162,11 +191,12 @@ def _critical(name: bytes) -> bool:
     return name in _REQUIRED_HEADERS or name == b"mime-version" or name.startswith(b"content-")
 
 
-def _header_view(headers: list[tuple[bytes, bytes]]) -> Message:
+def _header_view(headers: list[tuple[bytes, bytes]], names: set[bytes] | None = None) -> Message:
     # Feed the email parser only the specific headers consumed here. Trace and
     # relay assertions, including Authentication-Results, are never authority.
     return BytesHeaderParser(policy=default).parsebytes(
-        b"".join(name + b":" + value for name, value in headers if _critical(name.lower())) + b"\r\n"
+        b"".join(name + b":" + value for name, value in headers
+                 if (name.lower() in names if names is not None else _critical(name.lower()))) + b"\r\n"
     )
 
 
@@ -386,8 +416,12 @@ def _text(headers: Message, body: bytes) -> str:
         except (HeaderParseError, ValueError, IndexError, RecursionError):
             raise MessageRejected('unsupported_format') from None
         return _text(part, payload)
+    return _decode_leaf(headers, body, mime, 'text/plain')
+
+
+def _decode_leaf(headers: Message, body: bytes, mime: ContentTypeHeader | None, media_type: str) -> str:
     if mime is not None:
-        if mime.content_type != "text/plain" or mime.params.keys() - {"charset"}:
+        if mime.content_type != media_type or mime.params.keys() - {"charset"}:
             raise MessageRejected("unsupported_format")
         charset = mime.params.get("charset", "us-ascii").lower()
     else:
@@ -420,7 +454,92 @@ def _text(headers: Message, body: bytes) -> str:
     return text
 
 
-def _purchase(fmt: AlertFormat, headers: Message, body: bytes) -> Alert:
+_HTML_BLOCKS = frozenset('address article blockquote br div h1 h2 h3 h4 h5 h6 hr li ol p section table td th tr ul'.split())
+_HTML_OPAQUE = frozenset('head title style script template iframe object svg math noscript textarea'.split())
+_HTML_VOID = frozenset('area base br col embed hr img input link meta param source track wbr'.split())
+_ROGERS_CARD_SUMMARY = re.compile(r'\bon\s+your\s+credit\s+card\s+ending\b', re.IGNORECASE)
+_MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
+           'October', 'November', 'December')
+
+
+class _RogersHTML(HTMLParser):
+    """Bounded text projection. Never interpret CSS or load a resource."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.text: list[str] = []
+        self.opaque: list[str] = []
+        self.bodies = 0
+        self.in_body = False
+
+    def handle_starttag(self, tag, attrs):
+        if self.opaque:
+            if tag not in _HTML_VOID:
+                self._suppress(tag)
+            return
+        attributes = dict(attrs)
+        if (tag in _HTML_OPAQUE or 'hidden' in attributes or attributes.get('aria-hidden') == 'true'):
+            if tag not in _HTML_VOID:
+                self._suppress(tag)
+            return
+        if tag == 'body':
+            self.bodies += 1
+            self.in_body = True
+        if self.in_body and tag in _HTML_BLOCKS:
+            self.text.append('\n')
+
+    def _suppress(self, tag):
+        if len(self.opaque) >= 128:
+            raise ValueError
+        self.opaque.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.opaque:
+            if self.opaque[-1] == tag:
+                self.opaque.pop()
+            return
+        if tag == 'body':
+            self.in_body = False
+        elif self.in_body and tag in _HTML_BLOCKS:
+            self.text.append('\n')
+
+    def handle_data(self, data):
+        if self.in_body and not self.opaque:
+            self.text.append(re.sub(r'[\n\t ]+', ' ', data))
+
+
+def _rogers_html_text(headers: Message, body: bytes) -> str:
+    mime = cast(ContentTypeHeader | None, headers.get('Content-Type'))
+    if (mime is None or headers.get('MIME-Version', '1.0') != '1.0' or 'Content-Disposition' in headers):
+        raise MessageRejected('unsupported_format')
+    parser = _RogersHTML()
+    try:
+        parser.feed(_decode_leaf(headers, body, mime, 'text/html'))
+        parser.close()
+        raw_text = ''.join(parser.text)
+        if (parser.bodies != 1 or parser.in_body or parser.opaque or
+                any(c not in '\t\n' and unicodedata.category(c) in {'Cc', 'Cf', 'Zl', 'Zp'} for c in raw_text)):
+            raise ValueError
+    except (ValueError, AssertionError, RecursionError):
+        raise MessageRejected('unsupported_format') from None
+    return '\n'.join(line for part in raw_text.split('\n') if (line := ' '.join(part.split())))
+
+
+def _rogers_purchase_date(value: str) -> str:
+    match = re.fullmatch(r'([A-Za-z]{3,9}) ([0-9]{1,2}),? ([0-9]{4})', value)
+    if not match:
+        raise MessageRejected('unsupported_format')
+    month, day, year = match.groups()
+    for index, name in enumerate(_MONTHS, start=1):
+        if month.lower() in {name.lower(), name[:3].lower()}:
+            try:
+                return date(int(year), index, int(day)).isoformat()
+            except ValueError:
+                break
+    raise MessageRejected('unsupported_format')
+
+
+def _purchase(fmt: AlertFormat | RogersHtmlAlertFormat, headers: Message, body: bytes) -> Alert:
     try:
         bad_headers = headers.defects or any(cast(BaseHeader, header).defects for header in headers.values())
     except (HeaderParseError, ValueError, IndexError, RecursionError):
@@ -429,11 +548,29 @@ def _purchase(fmt: AlertFormat, headers: Message, body: bytes) -> Alert:
         raise MessageRejected("unsupported_format")
     if headers.get("Subject") != fmt.subject:
         raise MessageRejected("unsupported_format")
-    message_id = str(headers["Message-ID"]).strip(" \t")
-    if len(message_id) > 254 or not _MESSAGE_ID.fullmatch(message_id):
-        raise MessageRejected("unsupported_format")
+    html = isinstance(fmt, RogersHtmlAlertFormat)
+    if html:
+        try:
+            sent_at = parsedate_to_datetime(str(headers['Date']))
+            if sent_at.tzinfo is None:
+                raise ValueError
+            sent_at = sent_at.astimezone(timezone.utc)
+        except (ValueError, TypeError, OverflowError):
+            raise MessageRejected('unsupported_format') from None
+        identity = json.dumps(['rogers-html-purchase-v1', fmt.sender, fmt.recipient, fmt.subject,
+                               sent_at.isoformat(), hashlib.sha256(body).hexdigest()], separators=(',', ':'))
+        text = _rogers_html_text(headers, body)
+        # A signature proves who sent the body, not which of two summaries to stage.
+        if len(_ROGERS_CARD_SUMMARY.findall(text)) != 1:
+            raise MessageRejected('unsupported_format')
+    else:
+        message_id = str(headers["Message-ID"]).strip(" \t")
+        if len(message_id) > 254 or not _MESSAGE_ID.fullmatch(message_id):
+            raise MessageRejected("unsupported_format")
+        identity = f"rogers-alert\0{fmt.sender}\0{fmt.recipient}\0{message_id}"
+        text = _text(headers, body)
     try:
-        match = fmt._pattern.fullmatch(_text(headers, body), timeout=_MATCH_TIMEOUT)
+        match = fmt._pattern.fullmatch(text, timeout=_MATCH_TIMEOUT)
     except TimeoutError:
         raise MessageRejected("unsupported_format") from None
     if not match:
@@ -442,9 +579,10 @@ def _purchase(fmt: AlertFormat, headers: Message, body: bytes) -> Alert:
     if any(len(values) != 1 for values in captures.values()):
         raise MessageRejected("unsupported_format")
     fields = {name: values[0] for name, values in captures.items()}
-    authorized_on = fields["authorized_on"]
+    authorized_on = _rogers_purchase_date(fields['authorized_on']) if html else fields['authorized_on']
     card_last4 = fields["card_last4"]
-    currency = fields["currency"]
+    # Rogers documents CAD display amounts even when the original purchase was foreign.
+    currency = 'CAD' if html else fields['currency']
     merchant = fields["merchant"]
     amount = _AMOUNT.fullmatch(fields["amount"])
     if (not amount or not re.fullmatch(r"[0-9]{4}", card_last4)
@@ -460,27 +598,29 @@ def _purchase(fmt: AlertFormat, headers: Message, body: bytes) -> Alert:
     cents = int(whole.replace(",", "")) * 100 + int(fraction)
     if cents <= 0:
         raise MessageRejected("unsupported_format")
-    key = hashlib.sha256(f"rogers-alert\0{fmt.sender}\0{fmt.recipient}\0{message_id}".encode("ascii")).hexdigest()
+    key = hashlib.sha256(identity.encode('ascii')).hexdigest()
     return Alert(key, authorized_on, card_last4, -cents, currency, merchant)
 
 
 def parse_message(
     raw: bytes,
-    fmt: AlertFormat,
+    fmt: AlertFormat | RogersHtmlAlertFormat,
     *,
     dns_lookup: DNSLookup | None = None,
     check_allowed: Callable[[], None] = lambda: None,
     deadline: float | None = None,
 ) -> Alert:
-    """Accept intact plaintext, including a signed plain MIME alternative.
+    """Accept signed plaintext or the explicitly selected Rogers HTML profile.
 
     ``deadline``, if supplied, is the poll's absolute monotonic DNS cutoff.
     """
     message = _read_wire(raw)
+    html = isinstance(fmt, RogersHtmlAlertFormat)
+    required = (_REQUIRED_HEADERS - {b'message-id'}) | {b'date', b'content-type'} if html else _REQUIRED_HEADERS
     critical = []
     for name, value in message.headers:
         name = name.lower()
-        if _critical(name):
+        if (html and name == b'date') or (_critical(name) and not (html and name == b'message-id')):
             if len(value) > _MAX_CRITICAL_HEADER_BYTES:
                 raise MessageRejected("unsupported_format")
             critical.append(name)
@@ -489,10 +629,9 @@ def parse_message(
         raise MessageRejected("untrusted_sender")
     if critical.count(b"to") != 1:
         raise MessageRejected("untrusted_recipient")
-    if (len(critical) != len(names) or not _REQUIRED_HEADERS.issubset(names)
-            or names - _REQUIRED_HEADERS - _MIME_HEADERS):
+    if (len(critical) != len(names) or not required.issubset(names) or names - required - _MIME_HEADERS):
         raise MessageRejected("unsupported_format")
-    headers = _header_view(message.headers)
+    headers = _header_view(message.headers, names)
     _check_address(headers, 'From', fmt.sender, 'untrusted_sender')
     _check_address(headers, 'To', fmt.recipient, 'untrusted_recipient')
     signed_headers, signed_body = _authenticated_view(
@@ -500,7 +639,7 @@ def parse_message(
     )
     # Parse the signed canonical representation so DKIM-equivalent whitespace
     # changes cannot alter the subject, captured fields or deduplication key.
-    headers = _header_view(signed_headers)
+    headers = _header_view(signed_headers, names)
     _check_address(headers, 'From', fmt.sender, 'untrusted_sender')
     _check_address(headers, 'To', fmt.recipient, 'untrusted_recipient')
     return _purchase(fmt, headers, signed_body)

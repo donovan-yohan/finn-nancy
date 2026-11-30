@@ -139,6 +139,68 @@ def test_signed_plain_alternative_ignores_html_and_refuses_attachments(signing_k
     _assert_rejected(_signed(message.as_bytes(), private), fmt, 'unsupported_format', _dns(record, []))
 
 
+def test_rogers_html_requires_signed_evidence_and_not_the_relay_message_id(signing_keys):
+    from app.banking.rogers_mailbox import EmailAlertIntake
+
+    private, record = signing_keys
+    issuer = 'rogersbank.com'
+    sender = 'fixture@' + issuer
+    intake = EmailAlertIntake.model_validate({
+        'transport': 'imap', 'kind': 'card_purchase', 'host': 'imap.example.invalid',
+        'username': 'fixture', 'password': 'generated fixture',
+        'format': {'profile': 'rogers_html_purchase_v1', 'sender': sender,
+                   'recipient': RECIPIENT, 'subject': SUBJECT, 'signing_domain': issuer},
+    })
+    message = EmailMessage(policy=policy.SMTP)
+    message['From'], message['To'], message['Subject'] = sender, RECIPIENT, SUBJECT
+    message['Message-ID'], message['Date'] = MESSAGE_ID, 'Thu, 05 Mar 2026 01:00:00 +0000'
+    message.set_content('<html><head><title>Ignored</title></head><body><p>$12.34 on March 4, 2026 '
+                        'on your credit card ending <b>4321</b>. Details: Fictional &amp; Co.</p>'
+                        '<p><a href="https://example.invalid/ignored">Fixture footer</a></p></body></html>', subtype='html')
+    signed_headers = tuple(h for h in SIGNED_HEADERS if h != b'message-id') + (b'date',)
+    raw = _signed(message.as_bytes(), private, headers=signed_headers, domain=issuer)
+    parse = lambda data: parse_message(data, intake.format, dns_lookup=_dns(record, []))
+    first = parse(raw)
+    assert (first.authorized_on, first.card_last4, first.amount_cents, first.currency, first.merchant) == (
+        '2026-03-04', '4321', -1234, 'CAD', 'Fictional & Co')
+    rewritten = raw.replace(MESSAGE_ID.encode(), b'<relay@example.invalid>')
+    assert parse(b'Received: by relay.invalid\r\n' + rewritten) == first
+    message.replace_header('Date', 'Thu, 05 Mar 2026 01:00:01 +0000')
+    second = _signed(message.as_bytes(), private, headers=signed_headers, domain=issuer)
+    assert parse(second).message_key != first.message_key
+    with pytest.raises(MessageRejected, match='unauthenticated'):
+        parse(raw.replace(b'4321', b'0123'))
+    with pytest.raises(MessageRejected, match='unauthenticated'):
+        parse(_signed(message.as_bytes(), private, headers=tuple(h for h in signed_headers if h != b'date'),
+                      domain=issuer))
+    message.replace_header('To', 'second@example.invalid')
+    with pytest.raises(MessageRejected, match='untrusted_recipient'):
+        parse(_signed(message.as_bytes(), private, headers=signed_headers, domain=issuer))
+    with pytest.raises(MessageRejected, match='unauthenticated'):
+        parse_message(raw, AlertFormat(sender=sender, recipient=RECIPIENT, signing_domain=issuer,
+                                       subject=SUBJECT, body_pattern=PATTERN), dns_lookup=_dns(record, []))
+
+
+@pytest.mark.parametrize('separator', ['</p><p>', ' '])
+def test_rogers_html_rejects_conflicting_signed_purchase_summaries(signing_keys, separator):
+    from app.banking.rogers_message import RogersHtmlAlertFormat
+
+    private, record = signing_keys
+    issuer = 'rogersbank.com'
+    sender = 'fixture@' + issuer
+    fmt = RogersHtmlAlertFormat(profile='rogers_html_purchase_v1', sender=sender, recipient=RECIPIENT,
+                                signing_domain=issuer, subject=SUBJECT)
+    message = EmailMessage(policy=policy.SMTP)
+    message['From'], message['To'], message['Subject'] = sender, RECIPIENT, SUBJECT
+    message['Date'] = 'Thu, 05 Mar 2026 01:00:00 +0000'
+    message.set_content('<html><body><p>$12.34 on March 4, 2026 on your credit card ending 4321. '
+                        f'Details: Fictional Books.{separator}$56.78 on March 4, 2026 on your credit card ending '
+                        '0123. Details: Fictional Cafe.</p></body></html>', subtype='html')
+    headers = tuple(h for h in SIGNED_HEADERS if h != b'message-id') + (b'date',)
+    _assert_rejected(_signed(message.as_bytes(), private, headers=headers, domain=issuer),
+                     fmt, 'unsupported_format', _dns(record, []))
+
+
 def test_message_key_is_scoped_by_verified_sender(signing_keys, fmt):
     private_key, record = signing_keys
     another_sender = "fixture-other@example.invalid"

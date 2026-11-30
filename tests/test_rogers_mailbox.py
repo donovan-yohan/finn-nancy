@@ -23,12 +23,15 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
+from app.banking.client import BankingError
 from app.banking import rogers_imap, rogers_mailbox as mailbox
 from app.banking.rogers_message import MAX_MESSAGE_BYTES, MessageRetry, parse_message
 from app.config import Settings, get_settings
 from app.db import engine, repo_rogers_alerts as repo
 
 SENDER = 'alerts@example.invalid'
+ROGERS_DOMAIN = 'rogersbank.com'
+ROGERS_SENDER = 'generated-alert@' + ROGERS_DOMAIN
 RECIPIENT = 'original@example.invalid'
 SUBJECT = 'Example purchase authorization'
 ORIGIN = 'http://finance.example.invalid'
@@ -44,21 +47,26 @@ def generated_mail(tmp_path):
     public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
     def lookup(name, **kwargs):
-        assert name.rstrip(b'.') == b'fixture._domainkey.example.invalid'
+        assert name.rstrip(b'.') in {b'fixture._domainkey.example.invalid', f'fixture._domainkey.{ROGERS_DOMAIN}'.encode()}
         return b'v=DKIM1; k=rsa; p=' + base64.b64encode(public)
 
-    def signed(*, id='first', last4='0123', amount='7.65', sender=SENDER, recipient=RECIPIENT):
+    def signed(*, id='first', last4='0123', amount='7.65', sender=SENDER, recipient=RECIPIENT, html=False):
         msg = EmailMessage(policy=SMTP)
         msg['From'] = sender
         msg['To'] = recipient
         msg['Subject'] = SUBJECT
         msg['Message-ID'] = f'<{id}@example.invalid>'
         msg['Date'] = 'Sun, 05 Apr 2026 14:00:00 +0000'
-        msg.set_content(f'Approved on 2026-04-05\nCard ending {last4}\nAmount: CAD {amount}\nMerchant: Example Store')
+        headers = [b'from', b'to', b'subject', b'date', b'content-type', b'content-transfer-encoding', b'mime-version']
+        if html:
+            msg.set_content(f'<html><body><p>${amount} on April 5, 2026 on your credit card ending '
+                            f'{last4}. Details: Example Store.</p></body></html>', subtype='html')
+        else:
+            headers.append(b'message-id')
+            msg.set_content(f'Approved on 2026-04-05\nCard ending {last4}\nAmount: CAD {amount}\nMerchant: Example Store')
         raw = msg.as_bytes()
-        return dkim.sign(raw, b'fixture', b'example.invalid', private, include_headers=[
-            b'from', b'to', b'subject', b'message-id', b'date', b'content-type', b'content-transfer-encoding',
-            b'mime-version']) + raw
+        return dkim.sign(raw, b'fixture', ROGERS_DOMAIN.encode() if html else b'example.invalid', private,
+                         include_headers=headers) + raw
 
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
     now = datetime.now(UTC)
@@ -121,7 +129,7 @@ def wire(monkeypatch, generated_mail):
                     self.emit(messages.extra_metadata)
                 elif command == b'UID' and rest.startswith(b'SEARCH UID '):
                     _, _, interval, field, sender = rest.split()
-                    assert field == b'FROM' and sender == b'"' + SENDER.encode() + b'"'
+                    assert field == b'FROM' and sender in {f'"{address}"'.encode() for address in (SENDER, ROGERS_SENDER)}
                     low, high = map(int, interval.split(b':'))
                     messages.search_ranges.append((low, high))
                     uids = b' '.join(str(uid).encode() for uid in sorted(messages.items) if low <= uid <= high)
@@ -258,6 +266,47 @@ def test_email_alerts_file_runs_multiple_qualified_intakes(tmp_path, empty_db, w
         cursors = conn.execute('SELECT uid_validity,last_uid FROM rogers_alert_mailboxes ORDER BY source_key').fetchall()
         assert [tuple(row) for row in cursors] == [(41, 2), (41, 2)]
         assert conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('peer_last4', ['4567', '0123'])
+def test_rogers_html_two_recipients_map_separately_through_real_poller(tmp_path, empty_db, wire, peer_last4):
+    port, messages, parse, signed = wire
+    first, path = configure(tmp_path, empty_db, port)
+    with engine.write_tx(empty_db) as conn:
+        second = conn.execute("INSERT INTO accounts(name,kind,currency) VALUES('Second card','credit','CAD')").lastrowid
+    peer = 'second@example.invalid'
+    base = json.loads(path.read_text())
+    del base['consent_version']
+    base.update(transport='imap', kind='card_purchase', format={
+        'profile': 'rogers_html_purchase_v1', 'sender': ROGERS_SENDER,
+        'recipient': RECIPIENT, 'signing_domain': ROGERS_DOMAIN, 'subject': SUBJECT,
+    })
+    path.write_text(json.dumps({'consent_version': 'forwarded-email-alerts-v1', 'intakes': [
+        base, base | {'format': base['format'] | {'recipient': peer}, 'card_accounts': {peer_last4: second}},
+    ]}))
+    original = signed(html=True, sender=ROGERS_SENDER)
+    messages.items = {1: original, 2: original.replace(b'<first@example.invalid>', b'<relay@example.invalid>'),
+                      3: signed(id='other', html=True, sender=ROGERS_SENDER, recipient=peer,
+                                last4=peer_last4, amount='8.76')}
+    box = mailbox.RogersMailbox(lambda: generic_settings(empty_db, path), parse=parse)
+    box.poll_safely()
+    assert box.outcome == 'checked'
+    page = box.page()
+    assert page is not None
+    assert {row['amount_cents']: (row['card_last4'], row['suggested_account_id']) for row in page['rows']} == {
+        -765: ('0123', first), -876: (peer_last4, second),
+    }
+    assert len(page['rows']) == 2
+    for row in page['rows']:
+        wrong = first if row['suggested_account_id'] == second else second
+        with pytest.raises(BankingError, match='alert_account_changed'):
+            box.decide(row['id'], expected_review_id=0, action='confirm', account_id=wrong,
+                       reason='Generated wrong mapping test')
+        assert box.decide(row['id'], expected_review_id=0, action='confirm', account_id=row['suggested_account_id'],
+                          reason='Generated card mapping test')['status'] == 'confirm'
+    with engine.read_conn(empty_db) as conn:
+        for table in ('transactions', 'transaction_splits', 'bank_observations'):
+            assert conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
 
 
 @pytest.mark.parametrize('invalid', ['duplicate', 'unsupported_kind', 'unsupported_transport', 'mixed_settings',

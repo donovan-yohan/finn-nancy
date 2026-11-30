@@ -18,7 +18,7 @@ from ..config import Settings, get_settings
 from ..db import engine, repo_rogers_alerts as repo
 from .client import BankingError
 from .rogers_imap import BoundedIMAP, fetch_message, search_uids
-from .rogers_message import Alert, AlertFormat, MessageRejected, MessageRetry, parse_message
+from .rogers_message import Alert, AlertFormat, MessageRejected, MessageRetry, RogersHtmlAlertFormat, parse_message
 from .secrets import private_read
 
 CONSENT_VERSION = 'rogers-forwarded-alerts-v1'
@@ -47,7 +47,6 @@ class _CardPurchaseMailbox(BaseModel):
     username: str = Field(pattern=r'^[A-Za-z0-9._+@%\-]{1,254}$', repr=False)
     password: SecretStr = Field(repr=False)
     folder: str = Field(default='INBOX', pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:/\-]{0,100}$')
-    format: AlertFormat = Field(repr=False)
     card_accounts: dict[str, int] = Field(default_factory=dict, max_length=64, repr=False)
 
     @field_validator('password')
@@ -65,22 +64,34 @@ class _CardPurchaseMailbox(BaseModel):
             raise ValueError('invalid card mapping')
         return value
 
-    @property
-    def source_key(self):
+    def _source_key(self, fmt: AlertFormat | RogersHtmlAlertFormat):
         folder = 'INBOX' if self.folder.upper() == 'INBOX' else self.folder
-        identity = json.dumps([self.host.lower().rstrip('.'), self.port, self.username, folder,
-                               self.format.sender, self.format.recipient, self.format.signing_domain],
-                              separators=(',', ':'))
+        source = [self.host.lower().rstrip('.'), self.port, self.username, folder,
+                  fmt.sender, fmt.recipient, fmt.signing_domain]
+        # A different parser must not inherit an epoch of terminal plaintext rejections.
+        if isinstance(fmt, RogersHtmlAlertFormat):
+            source.append(fmt.profile)
+        identity = json.dumps(source, separators=(',', ':'))
         return hashlib.sha256(identity.encode()).hexdigest()
 
 
 class MailboxConfig(_CardPurchaseMailbox):
     consent_version: Literal['rogers-forwarded-alerts-v1']
+    format: AlertFormat = Field(repr=False)
+
+    @property
+    def source_key(self):
+        return self._source_key(self.format)
 
 
 class EmailAlertIntake(_CardPurchaseMailbox):
     transport: Literal['imap']
     kind: Literal['card_purchase']
+    format: AlertFormat | RogersHtmlAlertFormat = Field(repr=False)
+
+    @property
+    def source_key(self):
+        return self._source_key(self.format)
 
 
 class EmailAlertsConfig(BaseModel):
