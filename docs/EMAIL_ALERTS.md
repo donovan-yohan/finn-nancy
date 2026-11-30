@@ -6,7 +6,7 @@ Finn Nancy shows forwarded card-purchase authorizations under **Bank feed → Em
 
 1. Use an alerts-only mailbox with certificate-validated implicit TLS (`IMAPS`), `IMAP4rev1` and the IMAP `LOGIN` command. Use a separate app password or read-only mailbox credential if available. Finn Nancy uses read-only commands, but the credential may grant broader rights. A folder or plus address in your personal inbox does not isolate credentials. Do not give Finn Nancy access to that inbox.
 2. Enable the desired purchase alerts with your card issuer. In your mail service, forward only the confirmed issuer sender **and** the exact approved purchase-alert subject, and keep the source copy. Exclude declines, payments, fraud and account-recovery mail. Start with an empty destination folder; the first poll can scan existing mail.
-3. Privately check an actual alert delivered by that rule. Record the exact `From`, original `To`, issuer-controlled DKIM signing domain (`d=`), exact purchase subject and decoded plain-text body format. The issuer's signature must still verify and must cover the original `To`, not the forwarding address. A rewritten `Fwd:` message, an attached message or an unsigned message is not supported. If you cannot verify the forwarding path or message format, leave polling off and use statements.
+3. Privately check an actual alert delivered by that rule. Record the exact `From`, original `To`, issuer-controlled DKIM signing domain (`d=`), exact purchase subject and supported body format. The issuer's signature must still verify and must cover the original `To`, not the forwarding address. A rewritten `Fwd:` message, an attached message or an unsigned message is not supported. If you cannot verify the forwarding path or message format, leave polling off and use statements.
 
 This version supports only IMAP card-purchase alerts. It does not import general receipts or documents and does not support OAuth, STARTTLS-only or IMAP4rev2-only servers. You do not need a public HTTP endpoint or SMTP receiver for Finn Nancy.
 
@@ -14,7 +14,7 @@ This version supports only IMAP card-purchase alerts. It does not import general
 
 Create a regular file at an absolute, symlink-free path outside any Git checkout. Keep it in a private directory, owned by the service user, with file mode `0600`. For the packaged container, bind-mount the **directory** read-only and ensure the file is owned by UID `10001`. Mounting a single file can hide its replacement or removal on the host. Keep credentials in the private file, not in environment values, Git, tickets or logs.
 
-The example uses fictional addresses, a placeholder password, and a made-up template. Replace the values privately; Finn Nancy does not ship a default template for any issuer.
+The plain-text example uses fictional addresses, a placeholder password, and a made-up template. Replace the values privately. For Rogers Bank's HTML format, use the profile below instead of supplying a body pattern.
 
 ```json
 {
@@ -42,9 +42,28 @@ The example uses fictional addresses, a placeholder password, and a made-up temp
 ```
 
 - **Mailbox:** Each of the 1–4 intakes has its own connection settings and alert format. `port` defaults to `993`; the ASCII `folder` defaults to `INBOX`. `username` is the login for the destination mailbox, while `format.recipient` is the original signed recipient before forwarding.
-- **Format:** Use the exact positive-purchase subject and a pattern that matches the entire normalized plain-text body. It must capture exactly `authorized_on` (`YYYY-MM-DD`), `card_last4` (four digits), `currency` (explicit uppercase three-letter code), `amount` (positive with two decimal digits) and `merchant`. Use non-capturing groups for any other grouping. The app stores the authorization amount as negative integer cents. A signed `multipart/alternative` with one plain-text part and one HTML part is supported; HTML is not rendered or fetched. HTML-only mail and attachments are not supported. Do not guess an ambiguous date, currency or card identifier.
+- **Plain-text format:** Use the exact positive-purchase subject and a pattern that matches the entire normalized plain-text body. It must capture exactly `authorized_on` (`YYYY-MM-DD`), `card_last4` (four digits), `currency` (explicit uppercase three-letter code), `amount` (positive with two decimal digits) and `merchant`. Use non-capturing groups for any other grouping. The app stores the authorization amount as negative integer cents. A signed `multipart/alternative` with one plain-text part and one HTML part is supported; the HTML sibling is ignored. Only the Rogers profile below accepts HTML-only mail. Attachments are not supported. Do not guess an ambiguous date, currency or card identifier.
 - **Account mapping:** In each intake, map known card suffixes (strings, including leading zeroes) to existing Finn Nancy credit account IDs (integers). Supplementary cards can map to the same account. Do not map a suffix that could refer to two accounts within an intake. Missing or inactive mappings stay unresolved; inspect the alert before confirming an account.
-- **Multiple sources:** You can use different issuer senders in one mailbox, or use separate mailboxes. Each distinct source has its own saved IMAP progress and retry queue. The source is identified by the mailbox host, port, username and folder plus the issuer sender, original recipient and DKIM signing domain. Two intakes with the same source are rejected even if their subjects or patterns differ: they would share a cursor, not get independent polling progress.
+- **Multiple sources:** You can use different issuer senders or original recipients in one mailbox, or use separate mailboxes. Each distinct source has its own saved IMAP progress and retry queue. The source is identified by the mailbox host, port, username and folder plus the issuer sender, original recipient, DKIM signing domain and parser profile. Two intakes with the same source are rejected even if their subjects or patterns differ: they would share a cursor, not get independent polling progress.
+
+## Rogers Bank HTML purchases
+
+In the generic `email-alerts.json` file, replace the intake's `format` object with these fields. Replace the `sender`, `recipient`, and `subject` placeholders privately with the exact values from a qualified forwarded alert. Do not add a `body_pattern`.
+
+```json
+{
+  "profile": "rogers_html_purchase_v1",
+  "sender": "replace-with-the-exact-issuer-address",
+  "recipient": "original@example.invalid",
+  "signing_domain": "rogersbank.com",
+  "subject": "Example purchase authorization"
+}
+```
+
+- The profile accepts the supported English HTML purchase layout. It verifies one Rogers Bank signature over the full body, `From`, original `To`, `Subject`, `Date`, and the MIME headers it consumes. It extracts from the signed HTML as text without rendering it, executing scripts, or loading links or other resources. The purchase date comes from the message body, not the email timestamp. [Rogers Bank documents](https://www.rogersbank.com/en/help_centre_answers/managing_your_account/) that transaction activity alerts display Canadian dollars, including converted foreign purchases. The statement can differ and remains authoritative.
+- An unsigned `Message-ID` is not used. The replay key binds the signed sender, original recipient, subject, email timestamp and canonical body. An identical signed notification forwarded twice stays one alert; two separately sent notices with distinct signed timestamps or bodies remain distinct. Notifications with identical signed evidence cannot be distinguished. This is not an issuer transaction identifier.
+- For two cardholders forwarding to one mailbox, use one intake per **original signed recipient** and map that recipient's card suffix to the intended existing credit account. If both cards share the original recipient, use two suffix mappings in one intake. A suffix is not an account ID. Missing or conflicting mappings stay unresolved.
+- This is a separate parser profile, so a previously polled plaintext source does not inherit the HTML cursor. Expect it to scan retained mail on first activation. Review evidence stays outside the ledger.
 
 ## Enable and verify polling
 
