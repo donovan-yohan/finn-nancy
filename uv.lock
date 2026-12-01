@@ -496,7 +496,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=10.3" },
     { name = "pillow-heif", specifier = ">=0.16" },
     { name = "pydantic", specifier = ">=2.7" },
-    { name = "pydantic-settings", specifier = ">=2.3" },
+    { name = "pydantic-settings", specifier = ">=2.7" },
     { name = "pymupdf", specifier = ">=1.24" },
     { name = "python-multipart", specifier = ">=0.0.9" },
     { name = "rapidfuzz", specifier = ">=3.9" },

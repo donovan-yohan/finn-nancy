@@ -84,6 +84,13 @@ def test_runtime_arguments_refused_before_settings(launcher, monkeypatch, capsys
     assert capsys.readouterr().err == "container startup refused: arguments are not supported\n"
 
 
+def test_invalid_named_client_configuration_has_value_free_settings_error(launcher, monkeypatch, capsys):
+    monkeypatch.setenv("API_CLIENT_TOKEN_DIGESTS", '{"bookkeeping":"generated-private-invalid-value"}')
+    monkeypatch.setattr(launcher.os, "execv", lambda *_: pytest.fail("must not serve"))
+    assert launcher.main([]) == 1
+    assert capsys.readouterr().err == "container startup refused: invalid runtime settings\n"
+
+
 @pytest.mark.parametrize("packaging", ["empty", "missing_baseline", "empty_sql"])
 def test_missing_packaged_migrations_refused(launcher, monkeypatch, tmp_path, packaging):
     db = tmp_path / "ledger.sqlite"

@@ -71,7 +71,7 @@ fn api GET /api/finance/transactions/21
 fn api GET '/api/reports/monthly_spend_by_category?month=2026-06'
 ```
 
-The proposal body requires `operation_key`, `transaction_id`, selected `split_id`, `to_category_id`, `expected_state_digest` from inspection and `rationale`. Use actual proposal and transaction IDs from responses. Approval is the existing frontend workflow, available to a valid shared key without an extra agent-only permission layer. Provider category suggestions do not become accepted bookkeeping without this decision.
+The proposal body requires `operation_key`, `transaction_id`, selected `split_id`, `to_category_id`, `expected_state_digest` from inspection and `rationale`. Use actual proposal and transaction IDs from responses. Approval is the existing frontend workflow, available to a valid API key without an extra agent-only permission layer. Provider category suggestions do not become accepted bookkeeping without this decision.
 
 Read back the split and report after approval. A successful proposal response alone is not a category change. Reports distinguish accepted category spending from unresolved assignments; do not present an accepted-category subtotal as all household spending.
 

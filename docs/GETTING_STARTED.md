@@ -83,7 +83,8 @@ See [common-flow walkthroughs](DEMO_WALKTHROUGHS.md) and [statement expectations
 | `EMBEDDINGS_ENABLED`, `EMBED_MODEL` | Optional semantic retrieval and its embedding model |
 | `STRICT_LOCAL_MODE` | Fail-closed gate for optional Plaid, merchant-search, and Telegram traffic |
 | `PLAID_ENABLED` | Separate bank-connection opt-in; see [Plaid setup](PLAID_SETUP.md) |
-| `API_TOKEN` | Shared bearer key for programmatic clients, not a login for the web UI |
+| `API_TOKEN` | Legacy bearer key for programmatic clients, not a login for the web UI |
+| `API_CLIENT_TOKEN_DIGESTS` | Optional digest map for independently revocable [named API clients](API_CLIENT_ACCESS.md) |
 
 The initial `127.0.0.1:9` model address is deliberately unavailable: it permits startup without contacting an external model, but cannot extract documents or answer financial questions. The server tries a small model warm-up on startup. Before model-dependent work, set `LOCAL_LLM_BASE` to your actual local inference endpoint and `CHAT_MODEL` to its served model, then restart. A remote endpoint receives prompts and document-derived content even in strict-local mode.
 

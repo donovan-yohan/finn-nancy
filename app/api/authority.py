@@ -1,8 +1,7 @@
 """Request provenance for a trusted household, not user identity or role scopes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-import hashlib
+from dataclasses import dataclass, field
 import json
 import logging
 from time import monotonic
@@ -13,8 +12,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import PlainTextResponse
 from starlette.types import Receive, Scope, Send
 
-from .auth import check_token
-from ..config import get_settings
+from .auth import ValidatedApiToken, match_api_token
 
 # Inherit the server's configured handler/level without using its raw access log.
 logger = logging.getLogger('uvicorn.error.requests')
@@ -23,19 +21,32 @@ logger = logging.getLogger('uvicorn.error.requests')
 @dataclass(frozen=True)
 class RequestAuthority:
     source: Literal['web_ui', 'api', 'api_rejected']
+    token: ValidatedApiToken | None = field(default=None, repr=False)
+
+    @property
+    def api_client(self) -> str | None:
+        return self.token.client if self.token is not None else None
 
 
 def is_api_request(request: HTTPConnection) -> bool:
     """Only middleware-validated bearer credentials grant direct-call authority."""
     authority = getattr(request.state, 'authority', None)
-    return isinstance(authority, RequestAuthority) and authority.source == 'api'
+    return isinstance(authority, RequestAuthority) and authority.token is not None
 
 
 def api_session_binding(request: HTTPConnection) -> str:
-    """Opaque single-key binding for one-shot Link, never a client identity claim."""
-    if not is_api_request(request):
+    """Bind one-shot Link to the actual bearer, not merely its configured name."""
+    authority = getattr(request.state, 'authority', None)
+    if not isinstance(authority, RequestAuthority) or authority.token is None:
         raise ValueError('validated API request required')
-    return 'api:' + hashlib.sha256(get_settings().api_token.encode()).hexdigest()
+    return authority.token.session_binding
+
+
+def _response_headers(authority: RequestAuthority, request_id: str) -> dict[str, str]:
+    headers = {'X-Request-ID': request_id, 'X-FN-Caller': authority.source}
+    if authority.api_client is not None:
+        headers['X-FN-API-Client'] = authority.api_client
+    return headers
 
 
 async def unhandled_error_response(request, exc):
@@ -44,7 +55,7 @@ async def unhandled_error_response(request, exc):
     authority = getattr(request.state, 'authority', None)
     request_id = getattr(request.state, 'request_id', None)
     if isinstance(authority, RequestAuthority) and request_id:
-        headers = {'X-Request-ID': request_id, 'X-FN-Caller': authority.source}
+        headers = _response_headers(authority, request_id)
     return PlainTextResponse('Internal Server Error', status_code=500, headers=headers)
 
 
@@ -58,11 +69,11 @@ class RequestAuthorityMiddleware:
             return
         supplied = [v.decode('latin-1') for k, v in scope.get('headers', [])
                     if k.lower() == b'authorization']
-        status = check_token(supplied[0]) if len(supplied) == 1 else 'unauthorized'
-        rejected = bool(supplied) and (len(supplied) != 1 or status != 'ok')
-        source = 'api_rejected' if rejected else ('api' if supplied else 'web_ui')
+        status, token = match_api_token(supplied[0]) if len(supplied) == 1 else ('unauthorized', None)
+        rejected = bool(supplied) and token is None
+        source = 'api_rejected' if rejected else ('api' if token is not None else 'web_ui')
         state = scope.setdefault('state', {})
-        state['authority'] = RequestAuthority(source)
+        state['authority'] = authority = RequestAuthority(source, token)
         state['request_id'] = request_id = str(uuid4())
         started = monotonic()
         status_code = 500
@@ -72,9 +83,9 @@ class RequestAuthorityMiddleware:
             if message['type'] in {'http.response.start', 'websocket.accept'}:
                 status_code = message.get('status', 101)
                 headers = [(k, v) for k, v in message.get('headers', [])
-                           if k.lower() not in {b'x-request-id', b'x-fn-caller'}]
-                headers += [(b'x-request-id', request_id.encode()),
-                            (b'x-fn-caller', source.encode())]
+                           if k.lower() not in {b'x-request-id', b'x-fn-caller', b'x-fn-api-client'}]
+                headers += [(key.lower().encode('ascii'), value.encode('ascii'))
+                            for key, value in _response_headers(authority, request_id).items()]
                 message = {**message, 'headers': headers}
             elif message['type'] == 'websocket.close':
                 status_code = message.get('code', 1000)
@@ -104,4 +115,6 @@ class RequestAuthorityMiddleware:
                      'method': scope.get('method', 'WEBSOCKET'), 'route': route,
                      'status_code': status_code,
                      'duration_ms': round((monotonic() - started) * 1000, 3)}
+            if authority.api_client is not None:
+                event['api_client'] = authority.api_client
             logger.info(json.dumps(event, separators=(',', ':')), extra=event)

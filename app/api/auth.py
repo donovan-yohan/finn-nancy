@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import hashlib
 import hmac
+import re
 from typing import Literal
 
 from fastapi import Header, HTTPException
@@ -8,20 +11,41 @@ from fastapi import Header, HTTPException
 from ..config import get_settings
 
 TokenCheck = Literal["ok", "disabled", "unauthorized"]
+_CLIENT_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
+
+
+@dataclass(frozen=True)
+class ValidatedApiToken:
+    client: str | None
+    session_binding: str = field(repr=False)
+
+
+def match_api_token(authorization: str | None) -> tuple[TokenCheck, ValidatedApiToken | None]:
+    settings = get_settings()
+    legacy = settings.api_token
+    clients = settings.api_client_token_digests
+    if not legacy and not clients:
+        return 'disabled', None
+    if not authorization or not authorization.startswith('Bearer '):
+        return 'unauthorized', None
+    token = authorization.removeprefix('Bearer ')
+    token_bytes = token.encode()
+    if legacy and hmac.compare_digest(token_bytes, legacy.encode()):
+        # Keep the existing binding byte-for-byte for pending legacy Link sessions.
+        return 'ok', ValidatedApiToken(None, 'api:' + hashlib.sha256(token_bytes).hexdigest())
+    if clients and _CLIENT_TOKEN.fullmatch(token):
+        digest = hashlib.sha256(token_bytes).hexdigest()
+        matched_client = None
+        for name, expected in clients.items():
+            if hmac.compare_digest(digest, expected):
+                matched_client = name
+        if matched_client is not None:
+            return 'ok', ValidatedApiToken(matched_client, 'api:' + digest)
+    return 'unauthorized', None
 
 
 def check_token(authorization: str | None) -> TokenCheck:
-    token = get_settings().api_token
-    if not token:
-        return "disabled"
-    expected = f"Bearer {token}"
-    # Compare as bytes: str compare_digest raises TypeError on non-ASCII input,
-    # which would turn a garbage header into a 500 instead of a 401.
-    if authorization is None or not hmac.compare_digest(
-        authorization.encode("utf-8"), expected.encode("utf-8")
-    ):
-        return "unauthorized"
-    return "ok"
+    return match_api_token(authorization)[0]
 
 
 def require_api_token(authorization: str | None = Header(default=None)) -> None:
