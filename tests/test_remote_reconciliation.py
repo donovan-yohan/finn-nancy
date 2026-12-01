@@ -22,6 +22,7 @@ from app.config import Settings, get_settings
 from app.db import engine, repo_documents, repo_ledger
 
 ROOT = Path(__file__).resolve().parents[1]
+BOOKKEEPING_TOKEN = 'F' * 43
 
 
 @pytest.fixture
@@ -33,6 +34,9 @@ def remote_household(empty_db, tmp_path, monkeypatch):
     values = {
         'DB_PATH': empty_db, 'DATA_DIR': str(tmp_path / 'data'),
         'API_TOKEN': 'generated-reconciliation-key', 'PLAID_ENABLED': 'true',
+        'API_CLIENT_TOKEN_DIGESTS': json.dumps({
+            'bookkeeping': hashlib.sha256(BOOKKEEPING_TOKEN.encode('ascii')).hexdigest(),
+        }),
         'STRICT_LOCAL_MODE': 'false', 'READ_ONLY': 'false',
         'PLAID_CREDENTIALS_FILE': str(credential), 'PLAID_PRIVATE_DIR': str(tmp_path / 'private'),
     }
@@ -136,7 +140,7 @@ def test_remote_first_import_reconciles_overlap_without_losing_legacy_history(re
         'from pydantic_settings.sources import DotEnvSettingsSource\n'
         'DotEnvSettingsSource._read_env_files = lambda self: {}\n')
     env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR') if name in os.environ}
-    env.update(FN_API_URL=fixture['origin'], FN_API_KEY='generated-reconciliation-key',
+    env.update(FN_API_URL=fixture['origin'], FN_API_KEY=BOOKKEEPING_TOKEN,
                PYTHONPATH=str(guard) + os.pathsep + str(ROOT))
     exchanges = []
 
@@ -158,9 +162,17 @@ def test_remote_first_import_reconciles_overlap_without_losing_legacy_history(re
 
     overview = api('GET', '/connections/data/overview')
     assert any(row['id'] == fixture['account'] for row in overview['accounts'])
-    api('POST', '/connections/data/bind', {'connection_id': fixture['connection'],
-        'provider_account_id': 'generated-provider-account', 'account_id': fixture['account'],
-        'included': True, 'ownership': 'shared', 'role': 'primary', 'expected_revision': 0})
+    provider_account, = overview['connections'][0]['accounts']
+    assert provider_account['revision'] == 0 and provider_account['account_id'] is None
+    binding = {'connection_id': fixture['connection'], 'provider_account_id': provider_account['provider_account_id'],
+        'account_id': fixture['account'], 'included': True, 'ownership': 'shared', 'role': 'primary',
+        'expected_revision': provider_account['revision']}
+    assert api('POST', '/connections/data/bind', binding) == {'account_id': fixture['account'], 'revision': 1}
+    assert api('POST', '/connections/data/bind', {**binding, 'included': False},
+               status=409)['detail'] == 'stale_binding'
+    bound, = api('GET', '/connections/data/overview')['connections'][0]['accounts']
+    assert (bound['account_id'], bound['included'], bound['role'], bound['revision']) == (
+        fixture['account'], 1, 'primary', 1)
     api('POST', '/connections/data/sync', {'connection_id': fixture['connection']})
     assert fixture['dispatched'] == ['/transactions/sync']
     with engine.read_conn(fixture['db']) as conn:

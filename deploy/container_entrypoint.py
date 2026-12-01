@@ -6,6 +6,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
+
 from app.config import get_settings
 
 
@@ -17,6 +20,10 @@ def main(args: list[str] | None = None) -> int:
         return 1
     try:
         settings = get_settings()
+    except (ValidationError, SettingsError):
+        print("container startup refused: invalid runtime settings", file=sys.stderr)
+        return 1
+    try:
         host, separator, port = settings.addr.rpartition(":")
         if not separator or not host or not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
             raise ValueError

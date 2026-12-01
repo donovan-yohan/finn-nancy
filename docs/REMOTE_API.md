@@ -4,7 +4,7 @@
 
 ## Connection
 
-Set `FN_API_URL` to the application origin and privately provide `FN_API_KEY` with the server's shared `API_TOKEN`. Do not pass the key as a command argument, place it in a URL, or paste it into chat. Prefer HTTPS over the private tailnet. HTTP is supported for explicitly trusted local/private deployments; it is not encrypted.
+Set `FN_API_URL` to the application origin and privately provide `FN_API_KEY` with the raw token for a [named API client](API_CLIENT_ACCESS.md) or the existing server `API_TOKEN`. Do not set `FN_API_KEY` to the token's digest. Do not pass the key as a command argument, place it in a URL, or paste it into chat. Prefer HTTPS over the private tailnet. HTTP is supported for explicitly trusted local/private deployments; it is not encrypted.
 
 There are no per-key permission scopes or app logins in this household MVP. A valid key accesses the same endpoints as the trusted frontend. Responses expose server-generated request IDs and `api` caller provenance for troubleshooting, not individual identity.
 

@@ -1,6 +1,6 @@
 # Read-only financial SQL
 
-Use this interface for ad hoc financial observations without mounting the server's SQLite file or bypassing application writers. The same shared API key authenticates it; there are no new roles, permission scopes or logins.
+Use this interface for ad hoc financial observations without mounting the server's SQLite file or bypassing application writers. The ordinary [API credentials](API_CLIENT_ACCESS.md) authenticate it; there are no separate roles, permission scopes or logins.
 
 ```sh
 fn api GET /api/finance/schema

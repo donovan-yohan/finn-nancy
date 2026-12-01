@@ -6,15 +6,19 @@ Access through ``get_settings()`` so the parsed config is cached; call
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     # storage
     db_path: Path = Path("data/local.sqlite")
@@ -38,6 +42,9 @@ class Settings(BaseSettings):
 
     # programmatic API (M8)
     api_token: str = ""
+    api_client_token_digests: Annotated[dict[str, str], NoDecode] = Field(
+        default_factory=dict, repr=False, exclude=True,
+    )
     # Cap request bodies before FastAPI parses/uploads them (default 25 MiB).
     api_max_body_bytes: int = 25 * 1024 * 1024
 
@@ -128,6 +135,34 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     inbox_dir: str = ""
+
+    @field_validator('api_client_token_digests', mode='before')
+    @classmethod
+    def validate_api_client_token_digests(cls, value: object, info: ValidationInfo) -> dict[str, str]:
+        def unique_object(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError('duplicate API client name')
+            return result
+
+        if isinstance(value, str):
+            try:
+                value = json.loads(value, object_pairs_hook=unique_object)
+            except (ValueError, RecursionError):
+                raise ValueError('API_CLIENT_TOKEN_DIGESTS must be a JSON object with unique names') from None
+        if not isinstance(value, dict) or len(value) > 32:
+            raise ValueError('API_CLIENT_TOKEN_DIGESTS must be an object with at most 32 clients')
+        legacy = info.data.get('api_token', '')
+        seen = {hashlib.sha256(legacy.encode()).hexdigest()} if legacy else set()
+        for name, digest in value.items():
+            if not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9_-]{0,31}', name) or name == 'legacy':
+                raise ValueError('invalid API client name')
+            if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+                raise ValueError('API client token digest must be 64 lowercase hexadecimal characters')
+            if digest in seen:
+                raise ValueError('API client credentials must be distinct')
+            seen.add(digest)
+        return value
 
 
 @lru_cache

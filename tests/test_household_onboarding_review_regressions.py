@@ -28,7 +28,7 @@ class ListenerScope:
 @pytest.fixture
 def local_app(empty_db, tmp_path, monkeypatch):
     from app import config
-    from app.api import auth, authority, middleware
+    from app.api import auth, middleware
     from app.banking import secrets as private
     from app.banking.client import PlaidClient
     import httpx
@@ -40,7 +40,6 @@ def local_app(empty_db, tmp_path, monkeypatch):
     assert settings.plaid_enabled is False and settings.strict_local_mode is True
     monkeypatch.setattr(config, 'get_settings', lambda: settings)
     monkeypatch.setattr(auth, 'get_settings', lambda: settings)
-    monkeypatch.setattr(authority, 'get_settings', lambda: settings)
     monkeypatch.setattr(middleware, 'get_settings', lambda: settings)
 
     def forbidden(*args, **kwargs):
