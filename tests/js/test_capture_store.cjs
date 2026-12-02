@@ -37,7 +37,7 @@ test("retry backoff is bounded and recognizes only retryable statuses", function
   for (const status of [408, 425, 429, 500, 503]) {
     assert.equal(store.isTransientStatus(status), true);
   }
-  for (const status of [200, 400, 401, 404, 409, 422]) {
+  for (const status of [200, 400, 401, 403, 404, 409, 422]) {
     assert.equal(store.isTransientStatus(status), false);
   }
 });
