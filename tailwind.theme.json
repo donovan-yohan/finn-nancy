@@ -11,6 +11,7 @@
         "inset": "#1a1a1a",
         "border": "#333333",
         "control-line": "#797979",
+        "warning": "#f4d35e",
         "danger": "#ff6b6b",
         "on-finn": "#000000",
         "focus": "#52a8ff",
@@ -23,6 +24,7 @@
         "light-control-line": "#7c7c7c",
         "light-facts": "#0064d9",
         "light-interpretation": "#bc4700",
+        "light-warning": "#735700",
         "light-danger": "#b42323",
         "light-on-finn": "#ffffff",
         "light-focus": "#0064d9"

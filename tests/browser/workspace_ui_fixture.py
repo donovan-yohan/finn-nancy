@@ -67,8 +67,8 @@ def generated_workspace(root: Path) -> FastAPI:
         ).lastrowid
         conn.execute("INSERT INTO transaction_splits(transaction_id,category_id,amount_cents) VALUES (?,4,-456)", (unknown,))
         conn.execute("""INSERT INTO goals(name,kind,target_cents,start_month,target_month,
-                     monthly_contribution_cents) VALUES ('Generated rainy day','savings_target',
-                     100000,'2026-01','2026-12',10000)""")
+                     monthly_contribution_cents,linked_transaction_id)
+                     VALUES ('Generated rainy day','savings_target',100000,'2026-01','2026-12',10000,3)""")
         run = repo_import_runs.create(conn, channel="web", label="Generated statement batch")
         doc = repo_documents.insert_source_document(
             conn, kind="statement", original_name="generated-statement.pdf",
