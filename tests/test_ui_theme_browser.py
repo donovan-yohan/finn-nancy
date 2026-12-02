@@ -88,6 +88,7 @@ def generated_theme_site(tmp_path):
         </div>
       </section>
       {% endfor %}
+      <button class="btn btn-primary" id="legacy-primary">Legacy action</button>
       <section class="fn-section fn-stack" id="specimen-notes">
         <div class="fn-editor">
           <div class="fn-field"><label class="form-label" for="peer-notes">Notes</label>
@@ -189,3 +190,19 @@ def test_peer_roles_keep_selection_focus_and_native_entry_independent(
     output = run_browser(generated_theme_site, tmp_path, f"peer-{mode}-{viewport}")
     assert '"peerRoles":2' in output
     print(output, end="")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("mix", ["modern", "fallback"])
+def test_bootstrap_peer_action_states(generated_theme_site, tmp_path, theme, mix):
+    if mix == "fallback":
+        # Chromium still parses custom properties containing an unknown function.
+        # Rename it in this generated adapter only: both @supports and later
+        # color-property substitution then take the real unsupported path.
+        adapter = generated_theme_site / "static/foundation/components.css"
+        adapter.write_text(adapter.read_text().replace("color-mix(", "unsupported-color-mix("))
+    run_browser(generated_theme_site, tmp_path, f"action-{theme}-{mix}")
+
+
+def test_peer_keyboard_focus_without_page_scripts(generated_theme_site, tmp_path):
+    run_browser(generated_theme_site, tmp_path, "no-script")

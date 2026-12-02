@@ -122,8 +122,12 @@ editable fields use 12px on both axes (selects reserve 36px at the arrow end).
 Button/choice/role-link hit areas are at least 48×48px; let content grow rather
 than hard-coding height. Keep enough surrounding room for the offset ring.
 
-Pointer/touch activation leaves focus with the browser; the persisted underline
-marks what was selected. Tab/Shift-Tab also show an independent neutral outline.
+Filled actions keep a solid role-colored fill and border when `color-mix` is
+unavailable. Supporting browsers mix the hover and pressed shades.
+
+Pointer/touch activation leaves focus with the browser, even when reactivating
+the keyboard-focused control. Only its keyboard outline clears; the underline
+still marks selection. Tab/Shift-Tab restore the independent neutral outline.
 Do not add a blur handler, emulate keyboard focus with selection CSS, or suppress
 visible focus on editable fields. Forced colors keep the underline and a system
 outline; exact role hues are not required in that mode. Run the executable

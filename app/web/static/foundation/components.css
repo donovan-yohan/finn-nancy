@@ -96,13 +96,21 @@ a { color:var(--finn); text-underline-offset:3px; }
 .btn-primary,.btn-finn,.btn-nancy {
   --fn-button-ink:var(--fn-role-ink,var(--finn));
   --fn-button-on:var(--fn-on-role,var(--on-finn));
-  --fn-button-hover:color-mix(in srgb,var(--fn-button-ink) 90%,var(--ink));
-  --fn-button-active:color-mix(in srgb,var(--fn-button-ink) 82%,var(--ink));
+  --fn-button-hover:var(--fn-button-ink);
+  --fn-button-active:var(--fn-button-ink);
   --bs-btn-bg:var(--fn-button-ink); --bs-btn-color:var(--fn-button-on); --bs-btn-border-color:var(--fn-button-ink);
   --bs-btn-hover-bg:var(--fn-button-hover); --bs-btn-hover-color:var(--fn-button-on); --bs-btn-hover-border-color:var(--fn-button-hover);
   --bs-btn-active-bg:var(--fn-button-active); --bs-btn-active-color:var(--fn-button-on); --bs-btn-active-border-color:var(--fn-button-active);
   --bs-btn-disabled-bg:var(--surface); --bs-btn-disabled-color:var(--muted); --bs-btn-disabled-border-color:var(--control-line);
   --bs-btn-disabled-opacity:1;
+}
+/* Custom properties accept unknown functions. Gate the enhancement before
+   Bootstrap substitutes it into background and border declarations. */
+@supports (color:color-mix(in srgb, black, white)) {
+  .btn-primary,.btn-finn,.btn-nancy {
+    --fn-button-hover:color-mix(in srgb,var(--fn-button-ink) 90%,var(--ink));
+    --fn-button-active:color-mix(in srgb,var(--fn-button-ink) 82%,var(--ink));
+  }
 }
 .btn-outline-secondary { --bs-btn-color:var(--ink); --bs-btn-border-color:var(--control-line); --bs-btn-hover-bg:var(--hover); --bs-btn-hover-color:var(--ink); --bs-btn-hover-border-color:var(--control-line); --bs-btn-active-bg:var(--hover); --bs-btn-active-color:var(--ink); --bs-btn-active-border-color:var(--control-line); --bs-btn-disabled-color:var(--muted); --bs-btn-disabled-border-color:var(--line); }
 .btn-link { --bs-btn-color:var(--finn); --bs-btn-hover-color:var(--finn); --bs-btn-active-color:var(--finn); }
@@ -118,6 +126,7 @@ a { color:var(--finn); text-underline-offset:3px; }
 .form-check-input { width:20px; height:20px; margin:0; flex:none; border-color:var(--control-line); background-color:var(--canvas); }
 .form-check-input:checked { background-color:var(--finn); border-color:var(--finn); }
 :focus-visible { outline:3px solid var(--fn-focus-ring) !important; outline-offset:3px; box-shadow:none !important; }
+[data-fn-pointer-activation]:focus-visible { outline-style:none !important; }
 @media (forced-colors:active) {
   :focus-visible { outline-color:CanvasText !important; }
   .form-check-input { appearance:auto; }

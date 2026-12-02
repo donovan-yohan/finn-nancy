@@ -138,6 +138,18 @@ async function firstInstallOffline(cdp, base, stopServer) {
   console.log(JSON.stringify({themePrecached, offlineTheme: state.theme, changedTheme: 'light', serverStopped: true}));
 }
 
+const contrast = (a, b) => {
+  function luminance(color) {
+    // Chromium serializes color-mix(in srgb, ...) as 0..1, not rgb(0..255).
+    const c = color.match(/[\d.]+/g).slice(0,3).map(Number);
+    const scale = color.startsWith('color(srgb ') ? 1 : 255;
+    return c.map(v=>v/scale).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+      .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+  }
+  const [low, high] = [luminance(a), luminance(b)].sort((x,y)=>x-y);
+  return (high+.05)/(low+.05);
+};
+
 async function workspaceFocus(cdp, base, theme) {
   await cdp.call('Emulation.setEmulatedMedia', {
     features: [{name: 'prefers-color-scheme', value: theme === 'light' ? 'dark' : 'light'}],
@@ -233,20 +245,10 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
           paddings:[primary,choice,link].map(pad)};
       })};
   })()`);
-  const contrast = (a, b) => {
-    function luminance(color) {
-      // Chromium serializes color-mix(in srgb, ...) as 0..1, not rgb(0..255).
-      const c = color.match(/[\d.]+/g).slice(0,3).map(Number);
-      const scale = color.startsWith('color(srgb ') ? 1 : 255;
-      return c.map(v=>v/scale).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
-        .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
-    }
-    const [low, high] = [luminance(a), luminance(b)].sort((x,y)=>x-y);
-    return (high+.05)/(low+.05);
-  };
+
   const state = selector => cdp.eval(`(()=>{const n=document.querySelector('${selector}'),s=getComputedStyle(n);
     return {active:document.activeElement===n,visible:n.matches(':focus-visible'),
-      pressed:n.getAttribute('aria-pressed'),mark:s.textDecorationLine,bg:s.backgroundColor,
+      pressed:n.getAttribute('aria-pressed'),mark:s.textDecorationLine,bg:s.backgroundColor,shadow:s.boxShadow,
       ring:s.outlineColor,style:s.outlineStyle,ringWidth:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset)};})()`);
   const ring = focus => {
     assert.equal(focus.active, true);
@@ -254,6 +256,15 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
     assert.equal(focus.style, 'solid');
     assert.equal(focus.ringWidth, 3);
     assert.equal(focus.offset, 3);
+  };
+  const assertSelectedFocus = async role => {
+    const ax = await cdp.call('Accessibility.getFullAXTree');
+    const button = ax.nodes.find(n=>n.name?.value===`Include ${role} example` && !n.ignored && n.properties?.some(p=>p.name==='pressed'));
+    assert.ok(button, 'native toggle must be exposed in the accessibility tree');
+    assert.equal(button.role.value, 'button');
+    const property = name => button.properties?.find(p=>p.name===name)?.value.value;
+    assert.equal(property('focused'), true);
+    assert.ok([true,'true'].includes(property('pressed')));
   };
   await shot('specimen-rest');
   assert.equal(measures.current, measures.roles[1].roleInk, 'current destination retains Nancy hue');
@@ -288,13 +299,7 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
     const selectedContrast = contrast(roleInk, selected.bg);
     assert.ok(selectedContrast>=4.5);
     if (role === 'nancy') await shot('specimen-selected');
-    const ax = await cdp.call('Accessibility.getFullAXTree');
-    const button = ax.nodes.find(n=>n.name?.value===`Include ${role} example` && !n.ignored && n.properties?.some(p=>p.name==='pressed'));
-    assert.ok(button, 'native toggle must be exposed in the accessibility tree');
-    assert.equal(button.role.value, 'button');
-    const property = name => button.properties?.find(p=>p.name===name)?.value.value;
-    assert.equal(property('focused'), true);
-    assert.ok([true,'true'].includes(property('pressed')));
+    await assertSelectedFocus(role);
     await key(cdp, 'Tab', 'Tab', 9);
     ring(await state('#' + role + '-link'));
     await key(cdp, 'Tab', 'Tab', 9, 8); // Shift
@@ -307,6 +312,35 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
     const focusContrast = contrast(keyboard.ring, measures.canvas);
     assert.ok(focusContrast>=3);
     if (role === 'nancy') await shot('specimen-keyboard');
+    // Use the keyboard to deselect, then click/tap the SAME focused toggle.
+    await key(cdp, ' ', 'Space', 32);
+    ring(await state(choice));
+    assert.equal((await state(choice)).pressed, 'false');
+    await press(choice);
+    await cdp.until(`document.querySelector('${choice}').getAttribute('aria-pressed')==='true'`);
+    const again = await state(choice);
+    assert.equal(again.active, true);
+    assert.equal(again.style, 'none', `${role}: same-control pointer activation retained the keyboard outline`);
+    assert.equal(again.mark, selected.mark);
+    assert.equal(again.bg, selected.bg);
+    assert.equal(again.shadow, 'none');
+    await assertSelectedFocus(role);
+    await key(cdp, 'Tab', 'Tab', 9);
+    ring(await state('#' + role + '-link'));
+    await key(cdp, 'Tab', 'Tab', 9, 8);
+    ring(await state(choice));
+    const primary = '#' + role + '-primary';
+    await key(cdp, 'Tab', 'Tab', 9, 8);
+    ring(await state(primary));
+    await press(primary);
+    const clicked = await state(primary);
+    assert.equal(clicked.active, true);
+    assert.equal(clicked.style, 'none', `${role}: same-control button retained the keyboard outline`);
+    assert.equal(clicked.shadow, 'none');
+    await key(cdp, ' ', 'Space', 32);
+    ring(await state(primary)); // Resuming keyboard use need not move focus.
+    await key(cdp, 'Tab', 'Tab', 9);
+    ring(await state(choice));
     roles.push({role,targets,paddings,baseContrast,selectedContrast,focusContrast});
   }
   await press('#peer-notes');
@@ -316,6 +350,9 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
   await cdp.call('Input.insertText', {text: 'X'});
   assert.deepEqual(await cdp.eval(`(()=>{const n=document.querySelector('#peer-notes');
     return [n.value,n.selectionStart,n.selectionEnd,document.activeElement===n];})()`), ['aXbcd',2,2,true]);
+  await key(cdp, 'ArrowLeft', 'ArrowLeft', 37, 8);
+  assert.deepEqual(await cdp.eval(`(()=>{const n=document.querySelector('#peer-notes');
+    return [n.selectionStart,n.selectionEnd];})()`), [1,2]);
   await media('active');
   assert.equal(await cdp.eval("matchMedia('(forced-colors: active)').matches"), true);
   await tabTo(cdp, '#nancy-choice');
@@ -328,6 +365,47 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
   assert.ok(forcedContrast>=3);
   await shot('specimen-forced');
   console.log(JSON.stringify({theme,viewport,peerRoles:roles.length,...measures,roles,boundary,statuses,forcedContrast}));
+}
+
+async function actionStates(cdp, base, theme, capability) {
+  await cdp.call('Emulation.setEmulatedMedia', {features: [
+    {name:'prefers-color-scheme', value:theme}, {name:'prefers-reduced-motion', value:'reduce'},
+  ]});
+  await cdp.call('Page.navigate', {url: base + '/peer-roles'});
+  await cdp.until(`document.readyState==='complete' && document.documentElement.dataset.theme==='${theme}'`);
+  assert.equal(await cdp.eval(`Array.from(document.styleSheets).some(s=>
+    s.href?.endsWith('/vendor/bootstrap.min.css') && s.cssRules.length>0)`), true);
+  for (const role of ['finn', 'nancy', 'legacy']) {
+    const selector = '#' + role + '-primary';
+    const sample = async (state, mixPercent) => {
+      const ink = `var(--${role==='legacy'?'finn':role})`;
+      const fillToken = capability==='modern' && mixPercent ? `color-mix(in srgb,${ink} ${mixPercent}%,var(--ink))` : ink;
+      const paint = await cdp.eval(`(()=>{const n=document.querySelector('${selector}'), s=getComputedStyle(n);
+        const p=document.createElement('span');n.after(p);p.style.color='${fillToken}';
+        const fill=getComputedStyle(p).color;
+        p.style.color='var(--${role==='nancy'?'canvas':'on-finn'})';const on=getComputedStyle(p).color;p.remove();
+        return {matches:n.matches('${state}'), bg:s.backgroundColor, fg:s.color, border:s.borderTopColor, fill, on};})()`);
+      assert.equal(paint.matches, true, `${role} did not reach ${state}`);
+      assert.deepEqual([paint.fg,paint.bg,paint.border], [paint.on,paint.fill,paint.fill], `${theme}/${capability} ${role} ${state}: ${JSON.stringify(paint)}`);
+      assert.ok(contrast(paint.fg, paint.bg)>=4.5);
+    };
+    await sample(':not(:hover,:focus,:active)', null);
+    const point=await cdp.eval(`(()=>{const n=document.querySelector('${selector}');n.scrollIntoView({block:'center'});
+      const r=n.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    await cdp.call('Input.dispatchMouseEvent', {type:'mouseMoved', ...point});
+    await sample(':hover', 90);
+    await cdp.call('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...point});
+    await sample(':active', 82);
+    await cdp.call('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', clickCount:1, ...point});
+    await cdp.call('Input.dispatchMouseEvent', {type:'mouseMoved', x:0, y:0});
+    await key(cdp, 'Tab', 'Tab', 9);
+    await key(cdp, 'Tab', 'Tab', 9, 8);
+    await sample(':focus-visible:not(:hover)', 90);
+    const space = {key:' ', code:'Space', windowsVirtualKeyCode:32};
+    await cdp.call('Input.dispatchKeyEvent', {type:'rawKeyDown', ...space});
+    await sample(':focus-visible:active:not(:hover)', 82);
+    await cdp.call('Input.dispatchKeyEvent', {type:'keyUp', ...space});
+  }
 }
 
 async function main() {
@@ -346,7 +424,8 @@ async function main() {
       return response.end();
     }
     response.writeHead(200, {'Content-Type': types[path.extname(filename)] || 'text/html',
-      'Cache-Control': 'public, max-age=3600'});
+      'Cache-Control': 'public, max-age=3600',
+      ...(scenario === 'no-script' ? {'Content-Security-Policy': "script-src 'none'"} : {})});
     response.end(fs.readFileSync(filename));
   });
   server.listen(0, '127.0.0.1');
@@ -413,6 +492,15 @@ async function main() {
     await cdp.call('Network.enable');
     if (scenario === 'first-install-offline') await firstInstallOffline(cdp, base, stopServer);
     else if (scenario === 'focus-light' || scenario === 'focus-dark') await workspaceFocus(cdp, base, scenario.slice(6));
+    else if (scenario.startsWith('action-')) await actionStates(cdp, base, ...scenario.split('-').slice(1));
+    else if (scenario === 'no-script') {
+      await cdp.call('Page.navigate', {url: base + '/peer-roles'});
+      await cdp.until("document.readyState==='complete' && !!document.querySelector('#nancy-choice')");
+      assert.equal(await cdp.eval('document.documentElement.hasAttribute("data-theme")'), false);
+      await tabTo(cdp, '#nancy-choice');
+      assert.deepEqual(await cdp.eval(`(()=>{const s=getComputedStyle(document.activeElement);
+        return [s.outlineStyle,s.outlineWidth,s.outlineOffset];})()`), ['solid','3px','3px']);
+    }
     else if (scenario.startsWith('peer-')) await peerRoles(cdp, base, profile, ...scenario.split('-').slice(1));
     else throw Error(`Unknown scenario: ${scenario}`);
   } finally {
