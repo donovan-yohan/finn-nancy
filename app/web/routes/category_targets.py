@@ -1,5 +1,5 @@
 """One-month planning from an exact Insights overrun; no ordinary budget editor."""
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...api.authority import is_api_request
@@ -75,12 +75,14 @@ def save(request: Request, key: str, source: str, month: str, fields: dict = Dep
 
 
 @router.get('/targets/{key}/{month}', response_class=HTMLResponse)
-def result(request: Request, key: str, month: str, revision: int | None = None):
+def result(request: Request, key: str, month: str, revision: int | None = None,
+           list_month: str | None = Query(None, pattern=r'^[0-9]{4}-(0[1-9]|1[0-2])$')):
     with engine.read_conn(get_settings().db_path) as conn:
         conn.execute('BEGIN')
         try:
             observation = targets.result(conn, key, month)
         except targets.TargetUnavailable as exc:
             return _page(request, 404, error=str(exc))
-    return _page(request, result=observation,
+    return _page(request, result=observation, list_month=list_month or observation['plan']['source_month'],
+                 saved=revision == observation['plan']['revision'],
                  replaced=revision is not None and 0 < revision < observation['plan']['revision'])

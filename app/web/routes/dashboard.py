@@ -231,8 +231,13 @@ def insights(request: Request, month: str | None = None):
         ctx["target_keys"] = repo_category_targets.card_keys(conn, ctx["planning_insight_cards"])
         ctx["target_month"] = repo_category_targets.next_month()
         ctx["category_targets"] = repo_category_targets.list_targets(conn)
-        ctx["can_plan"] = (not settings.read_only and ctx['selected_month'] < ctx['target_month']
+        can_plan = (not settings.read_only and ctx['selected_month'] < ctx['target_month']
                            and not repo_period_policy.is_month_locked(conn, ctx['target_month']))
+        ctx["plan_keys"] = {
+            int(card['category_ids'][0]): ctx['target_keys'][int(card['category_ids'][0])]
+            for card in ctx['planning_insight_cards']
+            if can_plan and card['reason_code'] == 'budget_overrun' and card['comparable']
+        }
         ctx["statement_review_navigation"] = repo_budgets.statement_review_navigation(
             conn, ctx["planning_insight_cards"]
         )

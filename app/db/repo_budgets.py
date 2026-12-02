@@ -1,6 +1,7 @@
 """Budget settings and SQL-backed insight read models."""
 from __future__ import annotations
 
+from datetime import date
 import json
 import sqlite3
 import re
@@ -947,14 +948,20 @@ def set_subscription_watchlist_decision(
 
 def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict:
     ledger_months = available_months(conn)
-    review_months = (row[0] for row in conn.execute(
+    review_months = {row[0] for row in conn.execute(
         """SELECT DISTINCT month FROM v_statement_coverage_lines
            WHERE coverage_bucket='unmatched' AND spend_cents>0 AND month IS NOT NULL"""
-    ))
+    )}
     months = sorted(set(ledger_months).union(review_months), reverse=True)
     selected_month = (
         month if month is not None and month in months else (ledger_months[0] if ledger_months else "")
     )
+
+    # Insights opens on activity rather than a future budget-only month. The
+    # full month spine remains selectable and still drives budgets and goals.
+    if month not in months and selected_month not in review_months and selected_month > date.today().strftime('%Y-%m'):
+        latest_activity = conn.execute('SELECT MAX(month) FROM v_cashflow_monthly').fetchone()[0]
+        selected_month = latest_activity or selected_month
 
     budget_rows = [
         dict(r)

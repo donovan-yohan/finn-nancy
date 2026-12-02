@@ -113,7 +113,7 @@ def test_insights_and_budget_links_name_the_work_at_their_destination(client):
     insights = Document(client.get("/insights?month=2026-03").text).root
     current, = insights.all("nav", **{"aria-label": "primary"})[0].all("a", **{"aria-current": "page"})
     assert current.text == "Insights" and "fn-nancy" in current.attrs["class"].split()
-    for label, href, role in [("Edit budget", "/categories", "nancy"),
+    for label, href, role in [("Edit usual budget", "/categories", "nancy"),
                               ("View statement", "/statements?month=2026-03", "finn")]:
         link, = [a for a in insights.all("a", href=href) if a.text == label]
         assert f"fn-link-{role}" in link.attrs["class"].split()

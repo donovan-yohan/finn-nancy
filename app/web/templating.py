@@ -1,6 +1,7 @@
 """Shared Jinja2 templates instance (filters registered once)."""
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
@@ -12,6 +13,13 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.filters["money"] = money
+
+
+def month_label(month: str) -> str:
+    return date.fromisoformat(month + '-01').strftime('%B %Y')
+
+
+templates.env.filters['month_label'] = month_label
 
 
 # One guarded, request-memoized query; acceptable to run inline even on the async /chat render for a local single-user app.

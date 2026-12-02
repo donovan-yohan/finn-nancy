@@ -5,7 +5,11 @@
 {% macro spending(rows, expanded=false) -%}
 <details class="fn-disclosure" id="spending" {% if expanded %}open{% endif %}>
   <summary>Inspect spending · {{ rows|length }} category split{{ 's' if rows|length != 1 }}</summary>
-  <ul>{% for s in rows %}<li>{{ s.posted_on }} · {{ role_link(s.description ~ ' · split #' ~ s.split_id, '/txn/' ~ s.transaction_id ~ '/edit', 'finn') }} · {{ s.net_cents|money|replace('$', '') }} {{ s.currency or 'currency unknown' }}</li>{% endfor %}</ul>
+  <ul class="target-splits">{% for s in rows %}
+    <li><time datetime="{{ s.posted_on }}">{{ s.posted_on }}</time> · <span class="target-split-amount">{{ s.net_cents|money|replace('$', '') }} {{ s.currency or 'currency unknown' }}</span>
+      <div>{{ role_link('Edit transaction: ' ~ s.description ~ ' · split #' ~ s.split_id, '/txn/' ~ s.transaction_id ~ '/edit', 'finn') }}</div>
+    </li>
+  {% endfor %}</ul>
 </details>
 {%- endmacro %}
 {% block content %}
@@ -13,37 +17,39 @@
 <header class="fn-page-head"><div><p class="nancy-label">{{ 'Supporting spending' if inspect_only else 'One-month target' }}</p><h1>{{ shown.name if shown else result.name if result else 'Target unavailable' }}</h1></div></header>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if shown %}
-<section class="nancy-section">
-  <h2>{{ shown.source }} {{ 'overrun' if shown.source_actual is not none else 'spending' }}</h2>
-  {% if shown.source_actual is not none %}
-  <p>Observed net spending: <strong>{{ shown.source_actual|money }}</strong> · Source target: {{ shown.source_budget|money }} {{ shown.currency }}</p>
-  <p class="subtle">Current ledger evidence, not a final monthly baseline.</p>
-  {% else %}<p>Spending is shown in its original currency.</p>{% endif %}
-  {{ spending(shown.splits, inspect_only) }}
-</section>
-{% if inspect_only %}
-<a href="/insights?month={{ shown.source }}">Back to Insights</a>
-{% else %}
-<section class="nancy-section">
-  <h2>Plan for {{ shown.month }}</h2>
-  <p>Standing target: {{ shown.standing|money if shown.standing is not none else 'No standing target' }}<br>
-  Monthly budget override: {{ shown.monthly|money if shown.monthly is not none else 'None' }}<br>
-  Existing one-month target: {% if shown.existing is not none %}{{ shown.existing|money }} {{ shown.existing_currency }}{% else %}None{% endif %}</p>
-  <p class="subtle">This target won’t change your budget or goal funding.</p>
+{% set from_row = not inspect_only and request.query_params.get('entry') == 'budget' %}
+{% set source_href = '/insights?month=' ~ shown.source ~ ('#budget-' if from_row else '#overrun-') ~ shown.key %}
+{% if not inspect_only %}
+<section class="nancy-section target-plan">
+  <h2>{{ shown.month|month_label }} only</h2>
+  <p>Next calendar month. Your usual budget stays the same. No money moves and no goal is funded.</p>
+  <p>Usual budget: {{ shown.standing|money if shown.standing is not none else 'None' }}<br>
+  {% if shown.monthly is not none %}Budget for {{ shown.month|month_label }}: {{ shown.monthly|money }}<br>{% endif %}
+  One-month target: {% if shown.existing is not none %}{{ shown.existing|money }} {{ shown.existing_currency }}{% else %}None{% endif %}</p>
   {% if not read_only %}
-  <form method="post" action="/insights/overrun/{{ shown.key }}/{{ shown.source }}/{{ shown.month }}" class="nancy-period">
+  <form method="post" action="/insights/overrun/{{ shown.key }}/{{ shown.source }}/{{ shown.month }}{{ '?entry=budget' if from_row else '' }}" class="nancy-period">
     <input type="hidden" name="token" value="{{ shown.token }}">
     <label class="form-label" for="target-amount">One-month amount ({{ shown.currency }})</label>
     <input class="form-control" id="target-amount" name="amount" type="text" inputmode="decimal" maxlength="20" required autocomplete="off">
-    <div class="fn-actions"><button class="btn btn-nancy" type="submit" name="month" value="{{ shown.month }}">{{ 'Replace' if shown.existing is not none else 'Save' }} target for {{ shown.month }}</button>
-    {{ role_link('Leave unchanged', '/insights?month=' ~ shown.source, 'nancy') }}</div>
+    <div class="fn-actions"><button class="btn btn-nancy" type="submit" name="month" value="{{ shown.month }}">{{ 'Replace' if shown.existing is not none else 'Save' }} target for {{ shown.month|month_label }}</button>
+    {{ role_link('Leave unchanged', source_href, 'nancy') }}</div>
   </form>
   {% else %}<p>This workspace is read-only.</p>{% endif %}
 </section>
 {% endif %}
+<section class="nancy-section">
+  <h2>{{ shown.source|month_label }} spending</h2>
+  {% if shown.source_actual is not none %}
+  <p>Observed net spending: <strong>{{ shown.source_actual|money }}</strong> · Budget: {{ shown.source_budget|money }} {{ shown.currency }}</p>
+  <p class="subtle">Current ledger evidence, not a final monthly baseline.</p>
+  {% else %}<p>Spending is shown in its original currency.</p>{% endif %}
+  {{ spending(shown.splits, inspect_only) }}
+</section>
+{% if inspect_only or read_only %}{{ role_link('Back to ' ~ shown.source|month_label ~ ' Insights', source_href, 'nancy') }}{% endif %}
 {% elif result %}
 <section class="nancy-section">
-  <h2>{{ result.month }}</h2>
+  {% if saved %}<h2 role="status">Target saved: {{ result.name }} for {{ result.month|month_label }}</h2>
+  {% else %}<h2>{{ result.month|month_label }}</h2>{% endif %}
   {% if replaced %}<p role="status">That target was replaced. The current target is shown below.</p>{% endif %}
   <p>One-month target: <strong>{{ result.plan.amount_cents|money }} {{ result.plan.currency }}</strong></p>
   {% if result.state == 'closed_with_exceptions' or result.state == 'clean_closed' %}
@@ -56,6 +62,7 @@
   {% if result.splits %}{{ spending(result.splits) }}{% endif %}
 </section>
 {% endif %}
-{% if not shown or read_only %}{{ role_link('Back to Insights', '/insights', 'nancy') }}{% endif %}
+{% if result %}{{ role_link('Back to one-month targets', '/insights?month=' ~ list_month ~ '#one-month-targets', 'nancy') }}
+{% elif not shown %}{{ role_link('Back to Insights', '/insights', 'nancy') }}{% endif %}
 </div>
 {% endblock %}

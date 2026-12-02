@@ -46,6 +46,13 @@ def test_explicit_save_reload_and_replay(app_env):
     client = _client()
     url = editor(client)
     action, data = form(client, url)
+    page = Document(client.get(url).text).root
+    assert 'January 2027 only' in page.text and 'No money moves' in page.text
+    assert 'Usual budget' in page.text and 'June 2026 spending' in page.text
+    cards = Document(client.get('/insights?month=2026-06').text).root
+    row, = [r for r in cards.all('article', **{'class': 'budget-row'}) if 'Groceries Test' in r.text]
+    link, = row.all('a')
+    assert link.text == 'Plan next month' and link.attrs['href'].partition('?')[0] == url
     assert data['amount'] == ''
     data['amount'] = '180.03'
     assert data['month'] == '2027-01'
@@ -54,7 +61,13 @@ def test_explicit_save_reload_and_replay(app_env):
     with engine.read_conn(app_env) as conn:
         assert [(r['revision'], r['amount_cents']) for r in targets.list_targets(conn)] == [(1, 18003)]
     result = client.get(saved.headers['location'])
-    assert 'Groceries Test' in result.text and '$180.03' in result.text
+    assert 'Target saved: Groceries Test for January 2027' in result.text and '$180.03' in result.text
+    revisit = client.get(saved.headers['location'].partition('?')[0])
+    assert 'Target saved:' not in revisit.text and '$180.03' in revisit.text
+    earlier = Document(client.get('/insights?month=2026-03').text).root
+    listing, = earlier.all('section', id='one-month-targets')
+    reopened = Document(client.get(listing.all('a')[0].attrs['href']).text).root
+    assert reopened.all('a', href='/insights?month=2026-03#one-month-targets')
     assert 'No qualifying category activity yet' in result.text and 'under target' not in result.text
     assert saved.headers['location'].partition('?')[0] in client.get('/insights').text
 
@@ -118,6 +131,8 @@ def test_foreign_contributors_inspect_without_plan(app_env, mixed):
         expected = [(r[0], r[1]) for r in c.execute('SELECT id,transaction_id FROM transaction_splits WHERE category_id=? ORDER BY id', (cat,))]
     cards = Document(client.get('/insights?month=2026-06').text).root
     card, = cards.all('article', **{'data-card-key': f'budget_overrun:{cat}:2026-06'})
+    row, = [r for r in cards.all('article', **{'class': 'budget-row'}) if 'Groceries Test' in r.text]
+    assert 'Plan next month' not in row.text
     assert 'Plan next month' not in card.text and '$' not in card.text and 'CAD' in card.text
     inspect, = [a for a in card.all('a') if a.text == 'Inspect spending']
     page = client.get(inspect.attrs['href'])
@@ -156,7 +171,7 @@ def test_concurrent_comparisons_guard_each_input(app_env):
     assert post(client, action, stale | {'amount': '0'}).status_code == 303
     assert post(client, action, stale | {'amount': '9'}).status_code == 409
     _, fresh = form(client, url)
-    assert 'Replace target for 2027-01' in client.get(url).text
+    assert 'Replace target for January 2027' in client.get(url).text
     assert post(client, action, fresh | {'amount': '15.39'}).status_code == 303
     assert post(client, action, stale | {'amount': '0'}).status_code == 409
     with engine.read_conn(app_env) as c:
@@ -282,7 +297,7 @@ def test_only_selected_overrun_and_validated_currency(app_env):
     url = next(a.attrs['href'] for a in chosen.all('a') if a.text == 'Plan next month')
     inspect = next(a.attrs['href'] for a in chosen.all('a') if a.text == 'Inspect spending')
     action, data = form(client, url)
-    assert 'No standing target' in client.get(url).text
+    assert 'Usual budget: None' in client.get(url).text
     assert not Document(client.get(inspect).text).root.all('form', method='post')
     for status in ['accepted', 'dismissed']:
         assert post(client, '/insights/cards/action', {'card_key': f'budget_overrun:{cat}:2026-06', 'month': '2026-06', 'action': status}).status_code == 303
