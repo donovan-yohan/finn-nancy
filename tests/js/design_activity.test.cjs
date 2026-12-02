@@ -95,7 +95,18 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
     async function settled(){await cdp.until("!document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping')");}
     async function click(selector) {
       await settled();
-      const pos=await cdp.eval(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});n.scrollIntoView({block:'center',behavior:'instant'});const r=n.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+      await cdp.until("document.readyState==='complete'");
+      const pos=await cdp.eval(`(async()=>{
+        const node=document.querySelector(${JSON.stringify(selector)});
+        await document.fonts.ready;
+        for(let i=0;i<20;i++) {
+          node.scrollIntoView({block:'center',behavior:'instant'});
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          const r=node.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+          if(r.height && node.contains(document.elementFromPoint(x,y))) return {x,y};
+        }
+        throw Error('Pointer target not ready: '+${JSON.stringify(selector)});
+      })()`);
       await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...pos});
       await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...pos});
     }
@@ -179,9 +190,63 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
       assert.equal(await cdp.eval('document.documentElement.scrollWidth>innerWidth+1'),false,`enlarged ${route}`);
       assert.ok(await cdp.eval('parseFloat(getComputedStyle(document.body).fontSize)>=30'));
     }
+    // Same generated household, complete native saved-view journey at both widths.
+    const viewCases=[];
+    await cdp.call('Network.setCookie',{url:base,name:'finn_nancy_theme',value:'light',path:'/'});
+    cdp.listeners.push(event=>{
+      if(event.method==='Page.javascriptDialogOpening') {
+        assert.equal(event.params.type,'confirm');
+        cdp.call('Page.handleJavaScriptDialog',{accept:true});
+      }
+    });
+    for(const width of [390,1440]) {
+      await cdp.call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});
+      await visit('/activity?date_from=2026-06-01&date_to=2026-06-30');
+      await click('.tx-search');await cdp.call('Input.insertText',{text:'Generated market'});
+      await cdp.until("document.querySelector('.load-more')?.getAttribute('hx-get').includes('q=Generated+market')");
+      const ids=()=>cdp.eval("[...document.querySelectorAll('.tx-row')].map(n=>n.id)");
+      const first=await ids();assert.equal(first.length,50);
+      await click('.load-more');await cdp.until("document.querySelectorAll('.tx-row').length===63");
+      const all=await ids();
+      await click('#saved-views>summary');await click('[formaction="/activity/save-view"]');
+      await cdp.until("document.querySelector('#view-visibility')?.textContent.includes('names and search terms')");
+      await click('#view-name');await cdp.call('Input.insertText',{text:'June market visits'});
+      for(const state of ['save','manage']) {
+        if(state==='manage') {
+          await click('main button[type=submit]');
+          await cdp.until("document.querySelector('#opened-view')?.textContent.includes('June market visits')");
+          const url=await cdp.eval('location.pathname');
+          assert.deepEqual(await ids(),first);
+          await visit('/');await visit('/activity');await cdp.call('Page.reload');
+          await cdp.until("document.readyState==='complete' && !!document.querySelector('#saved-views')");
+          await click('#saved-views>summary');await click('.activity-view-row>a');
+          await cdp.until(`location.pathname===${JSON.stringify(url)} && !!document.querySelector('#opened-view')`);
+          assert.deepEqual(await ids(),first);
+          await click('.load-more');await cdp.until("document.querySelectorAll('.tx-row').length===63");
+          assert.deepEqual(await ids(),all);
+          await click('#saved-views>summary');await click('.activity-view-row summary');
+        }
+        assert.equal(await cdp.eval('document.documentElement.scrollWidth>innerWidth+1'),false);
+        const image=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+        fs.writeFileSync(path.join(artifacts,`saved-view-${state}-${width}.png`),Buffer.from(image.data,'base64'));
+      }
+      const rename='form[action$="/rename"]';
+      await click(rename+' input[name=name]');await cdp.eval('document.activeElement.select()');
+      await cdp.call('Input.insertText',{text:'June purchases'});await click(rename+' button');
+      await cdp.until("document.querySelector('.activity-view-row>a')?.textContent==='June purchases' && document.querySelector('#saved-views').open");
+      await click('.activity-view-row summary');
+      await cdp.until("document.querySelector('.activity-view-row details')?.open");
+      await click('form[action$="/delete"] button');
+      await cdp.until("document.querySelector('#saved-views')?.textContent.includes('No saved views yet.')");
+      viewCases.push({width,firstPage:first.length,totalRows:all.length,saveReopenRenameDelete:true});
+    }
+    // A DOM acknowledgement can precede the final navigation's stylesheet and
+    // script requests. Drain interception before closing its CDP connection.
+    await cdp.until("document.readyState==='complete'");
+    await cdp.call('Fetch.disable');
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-    fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify({passed:true,cases,interactions:['native Enter disclosure','append retains open row','unique cursor rows','focus after append','search input and pointer Clear filters','503 keeps rows','retry exact cursor','invalid dates block request','composed filters retained in cursor','200% extreme cents'],errors,external,ownedRoot:root},null,2));
-    console.log(JSON.stringify({passed:true,renderCases:cases.length,interactions:10,artifacts,ownedRoot:root}));
+    fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify({passed:true,cases,viewCases,interactions:['native Enter disclosure','append retains open row','unique cursor rows','focus after append','search input and pointer Clear filters','503 keeps rows','retry exact cursor','invalid dates block request','composed filters retained in cursor','200% extreme cents'],errors,external,ownedRoot:root},null,2));
+    console.log(JSON.stringify({passed:true,renderCases:cases.length,interactions:10,viewCases,artifacts,ownedRoot:root}));
   } catch (error) {
     console.error(JSON.stringify({errors,external,requests, state:cdp?await cdp.eval("({overflow:[...document.querySelectorAll('main *')].filter(n=>n.getClientRects().length&&n.getBoundingClientRect().right>innerWidth+1).map(n=>({tag:n.tagName,cls:n.className,parent:n.parentElement.outerHTML.slice(0,600),text:n.textContent.slice(0,80),width:n.getBoundingClientRect().width})).slice(0,20),trace:window.activityTrace,path:location.href,error:document.getElementById('activity-read-error')?.outerHTML,loading:document.getElementById('activity-loading')?.outerHTML,rows:document.querySelectorAll('.tx-row').length,buttons:[...document.querySelectorAll('.load-more')].map(n=>n.outerHTML)})"):null}));
     throw error;

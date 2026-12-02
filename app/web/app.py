@@ -22,6 +22,7 @@ from ..db import engine, repo_embeddings
 from ..llm.warm import warm
 from ..workers.runner import run_worker
 from .routes.actions import router as actions_router
+from .routes.activity_views import router as activity_views_router
 from .routes.backlog import router as backlog_router
 from .routes.chat import router as chat_router
 from .routes.close import router as close_router
@@ -133,6 +134,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(Exception, unhandled_error_response)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(actions_router)
+    app.include_router(activity_views_router)
     app.include_router(backlog_router)
     app.include_router(api_router)
     app.include_router(finance_router)

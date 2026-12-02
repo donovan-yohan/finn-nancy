@@ -9,8 +9,9 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from ...config import get_settings
 from ...accounting.contract import FlowKind
-from ...db import engine, repo_budgets, repo_insight_prose, repo_jobs, views
+from ...db import engine, repo_activity_views as presets, repo_budgets, repo_insight_prose, repo_jobs, views
 from ...diagnostics import version_payload
+from .activity_views import problem, unique_fields
 from ..forms import dollars_to_cents
 from ..filters import money
 from ..templating import templates
@@ -40,6 +41,7 @@ def dashboard(request: Request, month: str | None = None):
 
 
 def _activity_context(
+    conn,
     *,
     q: str,
     category_id: str,
@@ -60,34 +62,32 @@ def _activity_context(
     renders the full wrapper, so a stray ``cursor`` never strips its header or
     the why-hold script.
     """
-    settings = get_settings()
     if report_bucket not in {"", "income", "expense"}:
         raise HTTPException(400, "report_bucket must be income or expense")
     if category_resolution not in {"", "accepted"}:
         raise HTTPException(400, "category_resolution must be accepted")
     if category_resolution and views._int_or_none(category_id) is None:
         raise HTTPException(400, "accepted category contributions require category_id")
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        result = views.activity_results(
-            conn,
-            q=q,
-            account_id=account_id,
-            category_id=category_id,
-            date_from=date_from,
-            date_to=date_to,
-            flow_kind=flow_kind,
-            semantic_review=semantic_review,
-            report_bucket=report_bucket,
-            category_resolution=category_resolution,
-            cursor=cursor,
-        )
-        options = views.filter_options(conn)
-        pending_flow_review_count = int(
-            conn.execute(
-                """SELECT COUNT(*) FROM v_transaction_flow_status
-                   WHERE semantic_status <> 'complete'"""
-            ).fetchone()[0]
-        )
+    result = views.activity_results(
+        conn,
+        q=q,
+        account_id=account_id,
+        category_id=category_id,
+        date_from=date_from,
+        date_to=date_to,
+        flow_kind=flow_kind,
+        semantic_review=semantic_review,
+        report_bucket=report_bucket,
+        category_resolution=category_resolution,
+        cursor=cursor,
+    )
+    options = views.filter_options(conn)
+    pending_flow_review_count = int(
+        conn.execute(
+            """SELECT COUNT(*) FROM v_transaction_flow_status
+               WHERE semantic_status <> 'complete'"""
+        ).fetchone()[0]
+    )
 
     if category_resolution:
         for transaction in result["transactions"]:
@@ -134,22 +134,43 @@ def activity(
     category_resolution: str = "",
     cursor: str = "",
 ):
-    ctx = _activity_context(
-        q=q,
-        category_id=category_id,
-        account_id=account_id,
-        date_from=date_from,
-        date_to=date_to,
-        flow_kind=flow_kind,
-        semantic_review=semantic_review == "1",
-        report_bucket=report_bucket,
-        category_resolution=category_resolution,
-        cursor=cursor,
-        append=False,
-    )
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        ctx = _activity_context(conn, q=q, category_id=category_id, account_id=account_id,
+            date_from=date_from, date_to=date_to, flow_kind=flow_kind, semantic_review=semantic_review == '1',
+            report_bucket=report_bucket, category_resolution=category_resolution, cursor=cursor, append=False)
+        ctx['saved_views'] = presets.list_views(conn)
+        ctx['can_manage_views'] = not settings.read_only
+        try:
+            raw = unique_fields(request.query_params)
+            raw.pop('cursor', None)  # A page position is never a saved filter.
+            presets.validated(conn, raw)
+        except ValueError as exc:
+            ctx['save_error'] = str(exc)
     return templates.TemplateResponse(
-        request, "activity.html", {**ctx, "active": "activity", "brand": "finn"}
+        request, "activity.html", {**ctx, "active": "activity", "brand": "finn"},
+        headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get('/activity/views/{view_id}', response_class=HTMLResponse)
+def open_activity_view(request: Request, view_id: str):
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        # Validate references and read page one from the same SQLite snapshot.
+        conn.execute('BEGIN')
+        try:
+            name, definition = presets.open_view(conn, view_id)
+        except LookupError as exc:
+            return problem(request, str(exc), 404)
+        except ValueError as exc:
+            return problem(request, str(exc), 409)
+        filters = dict.fromkeys(presets.FILTERS, '') | definition
+        ctx = _activity_context(conn, **(filters | {'semantic_review': filters['semantic_review'] == '1'}),
+                                cursor='', append=False)
+        ctx.update(saved_views=presets.list_views(conn), can_manage_views=not settings.read_only, opened_view=name)
+    return templates.TemplateResponse(request, 'activity.html', {**ctx, 'active':'activity', 'brand':'finn'},
+                                      headers={'Cache-Control': 'no-store'})
 
 
 @router.get("/categories", response_class=HTMLResponse)
@@ -307,20 +328,11 @@ def transactions(
     category_resolution: str = "",
     cursor: str = "",
 ):
-    ctx = _activity_context(
-        q=q,
-        category_id=category_id,
-        account_id=account_id,
-        date_from=date_from,
-        date_to=date_to,
-        flow_kind=flow_kind,
-        semantic_review=semantic_review == "1",
-        report_bucket=report_bucket,
-        category_resolution=category_resolution,
-        cursor=cursor,
-        # Only a cursored /transactions request is a rows-only load-more append.
-        append=bool(views._parse_cursor(cursor)),
-    )
+    with engine.read_conn(get_settings().db_path) as conn:
+        ctx = _activity_context(conn, q=q, category_id=category_id, account_id=account_id,
+            date_from=date_from, date_to=date_to, flow_kind=flow_kind, semantic_review=semantic_review == '1',
+            report_bucket=report_bucket, category_resolution=category_resolution, cursor=cursor,
+            append=bool(views._parse_cursor(cursor)))
     return templates.TemplateResponse(request, "transactions_partial.html", ctx)
 
 
