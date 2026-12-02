@@ -109,6 +109,44 @@ def test_timeout_after_commit_retry_has_one_document_job_and_ledger_effect(
         ).fetchone()[0] == 1
 
 
+def test_read_only_replay_requires_same_id_bytes_and_verified_original(app_env, make_jpeg, monkeypatch):
+    from app.config import get_settings
+
+    client = _client()
+    capture_id, new_id = str(uuid4()), str(uuid4())
+    raw = make_jpeg()
+    first = _post_capture(client, capture_id=capture_id, raw=raw).json()
+    blob = _capture_blob_path(app_env, first["source_document_id"])
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    with engine.read_conn(app_env) as conn:
+        before = list(conn.iterdump())
+    replay = _post_capture(client, capture_id=capture_id, raw=raw)
+    assert replay.status_code == 200
+    assert replay.json() == {**first, "replayed": True}
+    assert _post_capture(client, capture_id=capture_id, raw=raw + b"x").status_code == 409
+    assert _post_capture(client, capture_id=new_id, raw=raw).status_code == 503
+    assert client.get(f"/captures/{new_id}").status_code == 404
+    assert blob.read_bytes() == raw
+    blob.write_bytes(b"synthetic corruption")
+    assert _post_capture(client, capture_id=capture_id, raw=raw).status_code == 503
+    assert blob.read_bytes() == b"synthetic corruption"
+    blob.unlink()
+    assert _post_capture(client, capture_id=capture_id, raw=raw).status_code == 503
+    assert not blob.exists()
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+
+    monkeypatch.setenv("READ_ONLY", "false")
+    get_settings.cache_clear()
+    assert _post_capture(client, capture_id=capture_id, raw=raw).json()["durable"] is True
+    assert blob.read_bytes() == raw
+    assert _post_capture(client, capture_id=new_id, raw=raw).json()["replayed"] is False
+    with engine.read_conn(app_env) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM capture_submissions").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE type='ingest_document'").fetchone()[0] == 1
+
+
 def test_stable_id_replay_repairs_missing_referenced_blob(app_env, make_jpeg):
     client = _client()
     capture_id = str(uuid4())
@@ -316,8 +354,10 @@ def test_capture_retries_one_unique_constraint_race(
 
 
 def test_deleted_capture_id_is_a_tombstone_not_a_resurrection(
-    app_env, make_jpeg
+    app_env, make_jpeg, monkeypatch
 ):
+    from app.config import get_settings
+
     client = _client()
     capture_id = str(uuid4())
     raw = make_jpeg()
@@ -329,9 +369,12 @@ def test_deleted_capture_id_is_a_tombstone_not_a_resurrection(
             (first["source_document_id"],),
         )
 
-    replay = _post_capture(client, capture_id=capture_id, raw=raw)
-    assert replay.status_code == 409
-    assert "removed capture" in replay.json()["detail"]
+    for read_only in (False, True):
+        monkeypatch.setenv("READ_ONLY", str(read_only))
+        get_settings.cache_clear()
+        replay = _post_capture(client, capture_id=capture_id, raw=raw)
+        assert replay.status_code == 409
+        assert "removed capture" in replay.json()["detail"]
     with engine.read_conn(app_env) as conn:
         row = conn.execute(
             "SELECT source_document_id FROM capture_submissions WHERE client_capture_id=?",

@@ -2,7 +2,7 @@
 
 ## Foundation and ownership
 
-All 41 current Jinja templates belong to one application-wide foundation, including
+All current Jinja templates belong to one application-wide foundation, including
 secondary destinations and the separate Sandbox app. This is structural adoption,
 not a claim that every financial state, device or browser has been accepted.
 [DESIGN.md](../DESIGN.md) describes the system and portable exports.
@@ -28,7 +28,7 @@ warning, with parity tests against the portable exports. See DESIGN.md.
 | Activity, `activity.css` | `dashboard`, `activity`, `txn_form` | `transactions_partial` |
 | Capture, `capture.css` | `upload`, `processing`, `structured_import`, `import_run` | `_upload_results`, `_doc_status`, `_import_run_status` |
 | Evidence, `evidence.css` | `review`, `recon_review`, `statement_review`, `statement_source` | `_coverage_breakdown` |
-| Close/report, `close-report.css` | `close`, `period_statement` | None |
+| Close/report, `close-report.css` | `close`, `period_statement`, `month_comparison` | None |
 | Nancy, `nancy.css` | `insights`, `categories`, `goals`, `goals_close`, `chat` | None |
 | Management, `manage.css` | `manage`, `backlog`, `approvals` | `_backlog_job` |
 | Banking, `banking.css` | `banking_feed`, `banking_review`, `connections_notice`, `sandbox_shell`, `connections`, `sandbox_activity`, `sandbox_accounts`, `sandbox_overview`, `sandbox_unavailable` | Sandbox children inherit `sandbox_shell` |
@@ -159,6 +159,18 @@ A toast is not a durable queue. Suppress an acknowledged local display duplicate
 only when its server record is visible; never suppress a device-owned original.
 Server history is paginated with unfinished documents first. Retry/review remain
 available. Saved does not mean parsed, reconciled, categorized or closed.
+
+In read-only mode, new web uploads and client telemetry cannot be committed.
+Processing and the device outbox stay available. An identical POST may recover
+its lost acknowledgement only if the committed ID, submitted bytes and stored
+original agree. Other pending originals use the existing bounded retries; keep
+the original and use Retry if the automatic budget runs out.
+
+An installed share target can retain files locally **after** the service worker
+commits them to the device outbox. If the OS hands a file to the online fallback
+instead, there is no device outbox copy. A refusal before custody cannot preserve
+that handoff or retry it later: keep the original in the source app and share
+again when uploads resume.
 
 Appearance follows the system by default with explicit Light/Dark choices. Its
 non-financial cookie is independent of capture, financial and session storage.
