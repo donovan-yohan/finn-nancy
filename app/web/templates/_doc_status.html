@@ -1,4 +1,16 @@
-{% if pending %}
+{% if page is defined and not failure %}
+<div class="doc-status"{% if doc and doc.status == 'staged' %}
+     hx-get="/processing/{{ doc.id }}/status?source={{ doc.file_key }}&amp;page={{ page }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if not doc %}File no longer available.
+  {% elif doc.target %}
+  <a class="btn btn-outline-secondary" href="/processing/{{ doc.id }}/review/{{ doc.target.key }}?page={{ page }}#selected-file"
+     aria-label="Review {{ doc.target.kind }}: {{ doc.original_name }}">Review {{ doc.target.kind }}</a>
+  {% elif doc.status == 'staged' %}Processing…
+  {% elif doc.booked %}Recorded in the ledger
+  {% elif doc.status == 'needs_review' %}No review available
+  {% else %}{{ doc.status | capitalize }}{% endif %}
+</div>
+{% elif pending %}
 <div class="doc-status"
      hx-get="/documents/{{ doc.id }}/status"
      hx-trigger="every 2s"
@@ -9,13 +21,14 @@
 {# Terminal: the job ran out of attempts, so polling stops and the user is
    told what happened instead of watching a spinner that will never resolve. #}
 <div class="doc-status failed">
-  <strong>#{{ doc.id }}: couldn't read this file.</strong>
+  <strong>{% if page is defined %}Couldn't read this file.{% else %}#{{ doc.id }}: couldn't read this file.{% endif %}</strong>
   <span class="fn-muted">Tried {{ failure.attempts }} time{{ '' if failure.attempts == 1 else 's' }}.
     The original is safe.</span>
-  <button class="btn btn-outline-secondary"
+  {% if not processing_read_only %}<button class="btn btn-outline-secondary"
+          {% if page is defined %}hx-on::after-request="if (event.detail.successful) location.reload()"{% endif %}
           hx-post="/documents/{{ doc.id }}/retry"
           hx-target="closest .doc-status"
-          hx-swap="outerHTML">Try again</button>
+          hx-swap="outerHTML">Try again</button>{% endif %}
 </div>
 {% else %}
 <div class="doc-status done">

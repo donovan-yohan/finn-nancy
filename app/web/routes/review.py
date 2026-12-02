@@ -30,8 +30,10 @@ from ...ingest.schemas import ExtractedReceipt, ExtractedStatement
 from ...ingest.storage import blob_abspath
 from ...reconcile.descriptor_normalization import DescriptorNormalizationError
 from ..forms import dollars_to_cents
+from ..processing import ProcessingPage, file_key, review_target
 from ..templating import templates
 from .manage import ACCOUNT_KINDS
+from .structured_imports import render_import_detail
 
 router = APIRouter()
 
@@ -74,10 +76,11 @@ def _statement_reason(conn, parsed: ExtractedStatement) -> str:
     return "review_requested"
 
 
-def _queue_items(conn) -> list[dict]:
-    docs = conn.execute(
-        "SELECT * FROM source_documents WHERE status='needs_review' ORDER BY created_at DESC, id DESC"
-    ).fetchall()
+def _queue_items(conn, docs=None) -> list[dict]:
+    if docs is None:
+        docs = conn.execute(
+            "SELECT * FROM source_documents WHERE status='needs_review' ORDER BY created_at DESC, id DESC"
+        ).fetchall()
     items = []
     for doc in docs:
         extraction = conn.execute(
@@ -154,11 +157,12 @@ def _queue_items(conn) -> list[dict]:
 def review_queue(request: Request):
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
-        items = _queue_items(conn)
-        categories = conn.execute(
-            "SELECT * FROM categories WHERE kind='expense' ORDER BY name"
-        ).fetchall()
-        accounts = conn.execute("SELECT * FROM accounts ORDER BY name").fetchall()
+        return _render_review(request, conn, _queue_items(conn))
+
+
+def _render_review(request, conn, items, processing_back=None):
+    categories = conn.execute("SELECT * FROM categories WHERE kind='expense' ORDER BY name").fetchall()
+    accounts = conn.execute("SELECT * FROM accounts ORDER BY name").fetchall()
     return templates.TemplateResponse(
         request,
         "review.html",
@@ -167,11 +171,34 @@ def review_queue(request: Request):
             "categories": categories,
             "accounts": accounts,
             "account_kinds": sorted(ACCOUNT_KINDS),
-            "queue_count": len(items),
+            "queue_count": len(items), "processing_back": processing_back,
             "active": "more",
             "brand": "finn",
         },
     )
+
+
+@router.get("/processing/{doc_id}/review/{selection}", response_class=HTMLResponse)
+def processing_review(request: Request, doc_id: int, selection: str, page: ProcessingPage = 1):
+    back = f"/processing?page={page}"
+    with engine.read_conn(get_settings().db_path) as conn:
+        conn.execute("BEGIN")  # Select and render one consistent review, not the inbox.
+        doc = repo_documents.processing_document(conn, doc_id)
+        target = review_target(doc) if doc is not None else None
+        if doc is not None and target and target.key == selection:
+            back += f"#file-{file_key(doc)}"
+            if target.kind == "receipt":
+                return _render_review(request, conn, _queue_items(conn, [doc]), back)
+            if target.kind == "statement":
+                return _render_statement(request, conn, doc_id, processing_back=back)
+            try:
+                return render_import_detail(request, doc["import_id"], processing_back=back,
+                                            expected_revision=doc["import_revision"])
+            except (ValueError, OSError):
+                pass  # The selected preview or its original changed or disappeared.
+    return templates.TemplateResponse(request, "review.html", {
+        "processing_back": back, "active": "more", "brand": "finn", "items": [],
+    }, status_code=404 if doc is None else 409)
 
 
 @router.get("/review/doc/{doc_id}/file")
@@ -197,35 +224,38 @@ def review_doc_file(doc_id: int):
 def statement_review(
     request: Request, doc_id: int, notice: str = ""
 ):
-    settings = get_settings()
-    with engine.read_conn(settings.db_path) as conn:
-        doc = repo_documents.get_document(conn, doc_id)
-        if doc is None or doc["kind"] != "statement":
-            raise HTTPException(404, "statement review not found")
+    with engine.read_conn(get_settings().db_path) as conn:
+        return _render_statement(request, conn, doc_id, notice=notice)
+
+
+def _render_statement(request, conn, doc_id, *, notice="", processing_back=None):
+    doc = repo_documents.get_document(conn, doc_id)
+    if doc is None or doc["kind"] != "statement":
+        raise HTTPException(404, "statement review not found")
+    try:
+        detail = repo_statement_reviews.detail(conn, doc_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    accounts = conn.execute(
+        "SELECT * FROM accounts WHERE is_active=1 ORDER BY name"
+    ).fetchall()
+    extraction = conn.execute(
+        """SELECT * FROM ingest_extractions
+           WHERE source_document_id=? AND doc_kind='statement'
+           ORDER BY id DESC LIMIT 1""",
+        (int(doc_id),),
+    ).fetchone()
+    parsed = None
+    if extraction is not None:
         try:
-            detail = repo_statement_reviews.detail(conn, doc_id)
-        except ValueError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        accounts = conn.execute(
-            "SELECT * FROM accounts WHERE is_active=1 ORDER BY name"
-        ).fetchall()
-        extraction = conn.execute(
-            """SELECT * FROM ingest_extractions
-               WHERE source_document_id=? AND doc_kind='statement'
-               ORDER BY id DESC LIMIT 1""",
-            (int(doc_id),),
-        ).fetchone()
-        parsed = None
-        if extraction is not None:
-            try:
-                parsed = ExtractedStatement.model_validate_json(
-                    extraction["extracted_json"]
-                )
-            except ValueError:
-                parsed = None
-        expectation_link = (
-            repo_statement_expectations.active_link_for_document(conn, doc_id)
-        )
+            parsed = ExtractedStatement.model_validate_json(
+                extraction["extracted_json"]
+            )
+        except ValueError:
+            parsed = None
+    expectation_link = (
+        repo_statement_expectations.active_link_for_document(conn, doc_id)
+    )
     return templates.TemplateResponse(
         request,
         "statement_review.html",
@@ -240,7 +270,7 @@ def statement_review(
             "structured_import": detail["structured_import"],
             "accounts": accounts,
             "parsed": parsed,
-            "expectation_link": expectation_link,
+            "expectation_link": expectation_link, "processing_back": processing_back,
             "notice": notice,
             "active": "more",
             "brand": "finn",

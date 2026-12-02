@@ -392,6 +392,9 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
+  // A cached Home page is neither this file's review nor its status fragment.
+  if (url.pathname.startsWith("/processing/")) return;
+
   if (url.pathname.startsWith("/static/") || url.pathname === "/manifest.webmanifest") {
     event.respondWith(cacheFirst(request));
     return;

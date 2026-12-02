@@ -1,5 +1,5 @@
 {% extends "foundation_base.html" %}
-{% block title %}review · finn-nancy{% endblock %}
+{% block title %}{{ "File review" if processing_back else "review" }} · finn-nancy{% endblock %}
 {% block styles %}{{ super() }}
 <link rel="stylesheet" href="/static/foundation/evidence.css">
 {% endblock %}
@@ -7,17 +7,21 @@
 <div class="evidence-workspace">
 <header class="fn-page-head evidence-page-head">
   <div>
-    <h1>Review inbox</h1>
+    {% if processing_back %}
+    <h1 id="selected-file" tabindex="-1">{{ items[0].doc.original_name if items else "File review unavailable" }}</h1>
+    {% if not items %}<p>This file changed or is no longer available for review.</p>{% endif %}
+    <a class="evidence-link" href="{{ processing_back }}">Back to Processing</a>
+    {% else %}<h1>Review inbox</h1>
     <p class="fn-muted">{{ queue_count }} item{{ 's' if queue_count != 1 else '' }} waiting on you.</p>
     <p class="fn-actions fn-muted">
       <a class="evidence-link" href="/recon">Statement reconciliation</a>
       <a class="evidence-link" href="/review/import">Import CSV or OFX/QFX</a>
-    </p>
+    </p>{% endif %}
   </div>
 </header>
 
 <div class="evidence-stack">
-  {% if not items %}
+  {% if not items and not processing_back %}
   <section class="evidence-section">
     <p class="fn-muted">No items need review.</p>
   </section>
@@ -25,13 +29,13 @@
 
   {% for item in items %}
   <section class="evidence-section">
-    <div class="evidence-head">
+    {% if not processing_back %}<div class="evidence-head">
       <div>
         <p class="evidence-context">{{ item.doc.kind }}</p>
         <h2>{{ item.doc.original_name }}</h2>
       </div>
       <span class="fn-muted">#{{ item.doc.id }} · {{ item.doc.created_at }}</span>
-    </div>
+    </div>{% endif %}
 
     {% if item.capture_provenance %}
     <div class="capture-provenance" aria-label="Capture provenance">

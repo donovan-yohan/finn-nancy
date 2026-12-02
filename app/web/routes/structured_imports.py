@@ -103,6 +103,7 @@ def _render_import(
     review_reasons: list | None = None,
     notice: str = "",
     import_context: dict | None = None,
+    processing_back: str | None = None,
     form_error: str = "",
     form_values: dict[str, str] | None = None,
     status_code: int = 200,
@@ -117,7 +118,7 @@ def _render_import(
             "diagnostics": diagnostics or [],
             "review_reasons": review_reasons or [],
             "notice": notice,
-            "import_context": import_context,
+            "import_context": import_context, "processing_back": processing_back,
             "form_error": form_error,
             "form_values": form_values or dict(_DEFAULT_FORM_VALUES),
             "active": "more",
@@ -233,10 +234,16 @@ async def import_preview(
 @router.get("/review/import/{import_id}", response_class=HTMLResponse)
 def import_detail(request: Request, import_id: int, notice: str = ""):
     try:
-        result = load_preview(import_id)
+        return render_import_detail(request, import_id, notice=notice)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+def render_import_detail(request, import_id, *, notice="", processing_back=None, expected_revision=None):
+    result = load_preview(import_id)
     imported = result.imported
+    if expected_revision is not None and imported["revision"] != expected_revision:
+        raise ValueError("import preview changed")
     try:
         diagnostics = json.loads(str(imported["diagnostics_json"]))
         review_reasons = json.loads(str(imported["review_reasons_json"]))
@@ -255,7 +262,7 @@ def import_detail(request: Request, import_id: int, notice: str = ""):
         diagnostics=diagnostics,
         review_reasons=review_reasons,
         notice=notice,
-        import_context=_import_context(import_id),
+        import_context=_import_context(import_id), processing_back=processing_back,
     )
 
 

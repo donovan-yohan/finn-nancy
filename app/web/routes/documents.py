@@ -15,6 +15,7 @@ from ...ingest.storage import (
     InvalidClientCaptureId,
     capture,
 )
+from ..processing import PROCESSING_PAGE_SIZE, ProcessingPage, file_key, file_row
 from ..templating import templates
 
 router = APIRouter()
@@ -24,19 +25,43 @@ CAPTURE_INTENTS = {"receipt", "statement", "expense", "income", "unspecified"}
 
 
 @router.get("/processing", response_class=HTMLResponse)
-def processing_page(request: Request, page: int = Query(default=1, ge=1)):
+def processing_page(request: Request, page: ProcessingPage = 1):
     settings = get_settings()
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        documents = repo_documents.processing_documents(conn, limit=51, offset=(page - 1) * 50)
+    with engine.read_conn(settings.db_path) as conn:
+        documents = repo_documents.processing_documents(
+            conn, limit=PROCESSING_PAGE_SIZE + 1, offset=(page - 1) * PROCESSING_PAGE_SIZE
+        )
     return templates.TemplateResponse(
         request,
         "processing.html",
         {
             "active": "more", "brand": "finn", "page": page,
-            "documents": documents[:50], "has_more": len(documents) > 50,
+            "documents": [file_row(doc) for doc in documents[:PROCESSING_PAGE_SIZE]],
+            "processing_read_only": settings.read_only, "has_more": len(documents) > PROCESSING_PAGE_SIZE,
             "extraction_failure": repo_documents.extraction_failure,
         },
     )
+
+
+@router.get("/processing/{doc_id}/status", response_class=HTMLResponse)
+def processing_status(request: Request, doc_id: int, source: str = "", capture_id: str = "",
+                      page: ProcessingPage = 1):
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        if capture_id:
+            conn.execute("BEGIN")
+            doc = repo_documents.processing_capture_document(conn, doc_id, capture_id)
+            if doc is not None and doc["status"] in {"staged", "needs_review"}:
+                page = repo_documents.unfinished_file_page(conn, doc_id, PROCESSING_PAGE_SIZE)
+        else:
+            doc = repo_documents.processing_document(conn, doc_id)
+            if doc is not None and file_key(doc) != source:
+                doc = None
+    return templates.TemplateResponse(request, "_doc_status.html", {
+        "doc": file_row(doc) if doc is not None else None, "page": page,
+        "processing_read_only": settings.read_only,
+        "failure": repo_documents.extraction_failure(doc) if doc is not None else None,
+    })
 
 
 @router.get("/upload", response_class=HTMLResponse)

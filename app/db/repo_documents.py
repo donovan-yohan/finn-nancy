@@ -13,15 +13,45 @@ def get_document(conn: sqlite3.Connection, doc_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM source_documents WHERE id=?", (doc_id,)).fetchone()
 
 
+# Apply the page limit (or exact lookup) before loading review material.
+_PROCESSING_ORDER = "CASE WHEN d.status IN ('staged', 'needs_review') THEN 0 ELSE 1 END, d.id DESC"
+_PROCESSING_FIELDS = """SELECT d.*, e.id AS extraction_id, e.doc_kind, e.extracted_json,
+       r.id AS review_id, r.review_state, r.revision AS review_revision,
+       i.id AS import_id, i.status AS import_status, i.revision AS import_revision,
+       d.kind='receipt' AND EXISTS(SELECT 1 FROM transactions WHERE source_document_id=d.id) AS booked
+    FROM ({source}) d
+    LEFT JOIN ingest_extractions e ON d.kind='receipt' AND d.status='needs_review'
+        AND e.review_status='pending' AND e.transaction_id IS NULL AND e.id=(
+            SELECT id FROM ingest_extractions WHERE source_document_id=d.id ORDER BY id DESC LIMIT 1)
+    LEFT JOIN statement_reviews r ON r.source_document_id=d.id
+    LEFT JOIN structured_statement_imports i ON i.id=(
+        SELECT id FROM structured_statement_imports WHERE source_document_id=d.id
+        ORDER BY id DESC LIMIT 1)"""
+
+
 def processing_documents(conn: sqlite3.Connection, *, limit: int = 51, offset: int = 0) -> list[sqlite3.Row]:
-    """List uploaded files, with unfinished work ahead of completed history."""
-    return conn.execute(
-        """SELECT * FROM source_documents
-           ORDER BY CASE WHEN status IN ('staged', 'needs_review') THEN 0 ELSE 1 END,
-                    id DESC
-           LIMIT ? OFFSET ?""",
-        (limit, offset),
-    ).fetchall()
+    source = f"SELECT * FROM source_documents d ORDER BY {_PROCESSING_ORDER} LIMIT ? OFFSET ?"
+    return conn.execute(_PROCESSING_FIELDS.format(source=source) + f" ORDER BY {_PROCESSING_ORDER}",
+                        (limit, offset)).fetchall()
+
+
+def processing_document(conn: sqlite3.Connection, doc_id: int) -> sqlite3.Row | None:
+    return conn.execute(_PROCESSING_FIELDS.format(source="SELECT * FROM source_documents WHERE id=?"),
+                        (doc_id,)).fetchone()
+
+
+def processing_capture_document(conn: sqlite3.Connection, doc_id: int, capture_id: str) -> sqlite3.Row | None:
+    # A device acknowledgement binds both id and content, even after the list paginates.
+    source = """SELECT d.* FROM capture_submissions c JOIN source_documents d
+                ON d.id=c.source_document_id AND d.sha256=c.sha256
+                WHERE c.client_capture_id=? AND d.id=?"""
+    return conn.execute(_PROCESSING_FIELDS.format(source=source), (capture_id, doc_id)).fetchone()
+
+
+def unfinished_file_page(conn: sqlite3.Connection, doc_id: int, page_size: int) -> int:
+    ahead = conn.execute("""SELECT count(*) FROM source_documents WHERE id>?
+                            AND status IN ('staged','needs_review')""", (doc_id,)).fetchone()[0]
+    return 1 + ahead // page_size
 
 
 def insert_source_document(conn: sqlite3.Connection, *, kind: str, original_name: str,
