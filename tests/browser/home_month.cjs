@@ -14,10 +14,16 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
   const el = "document.getElementById('home-month')";
   const view = "document.querySelector('.home-month button')";
   const latest = "document.querySelector('.home-period-link')";
-  async function key(key, code, vk, mac, text, modifiers=0) {
+  async function key(key, code, vk, mac, text, {opensPicker=false, modifiers=0}={}) {
     const packet = {key, code, windowsVirtualKeyCode:vk, nativeVirtualKeyCode:mac, modifiers};
+    if (opensPicker) assert.equal(await cdp.eval(`document.activeElement===${el} && !${el}.matches(':open')`),true);
     await cdp.call('Input.dispatchKeyEvent', text ? {type:'keyDown', ...packet, text, unmodifiedText:text} : {type:'rawKeyDown', ...packet});
-    await cdp.call('Input.dispatchKeyEvent', {type:'keyUp', ...packet});
+    try {
+      // Read the native transition on press, not after another input (release).
+      if (opensPicker) await cdp.until(`${el}.matches(':open')`);
+    } finally {
+      await cdp.call('Input.dispatchKeyEvent', {type:'keyUp', ...packet});
+    }
   }
   async function march() {
     await cdp.until(`location.search==='?month=2026-03' && document.readyState==='complete' && ${el}?.value==='2026-03' && document.querySelector('.home-stats')?.ariaLabel==='Recorded totals for 2026-03'`);
@@ -92,9 +98,7 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
     await tabToMonth();
     // Prove an ordinary Space opens a previously closed native picker. Space
     // directly after typeahead can instead belong to the option search.
-    assert.equal(await cdp.eval(`${el}.matches(':open')`),false);
-    await key(' ','Space',32,49,' ');
-    await cdp.until(`${el}.matches(':open')`);
+    await key(' ','Space',32,49,' ',{opensPicker:true});
     await key('Escape','Escape',27,53);
     await cdp.until(`!${el}.matches(':open')`);
     assert.equal(navigations().length,start);
@@ -108,8 +112,7 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
     assert.equal(navigations().length,start);
     if (js) {
       // Reopen a tentative choice, then cancel without leaving the keyboard.
-      await key('ArrowDown','ArrowDown',40,125,undefined,1); // Alt+Down is not typeahead.
-      await cdp.until(`${el}.matches(':open')`);
+      await key('ArrowDown','ArrowDown',40,125,undefined,{opensPicker:true,modifiers:1}); // Alt+Down
       await key('Escape','Escape',27,53);
       await cdp.until(`!${el}.matches(':open')`);
       assert.equal(await cdp.eval(`${el}.value==="2026-03" && document.activeElement===${el}`),true);
