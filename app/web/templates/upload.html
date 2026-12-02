@@ -10,6 +10,15 @@
 </header>
 
 <section class="fn-capture-upload" aria-label="Upload files">
+  {% if capture_read_only %}
+  <p>Uploads are unavailable in read-only mode.</p>
+  {% else %}
+  {# Explicit shortcuts keep their own source and intent; the shared picker is for receipts. #}
+  {% if capture_mode == "file" and capture_intent == "receipt" %}
+  <div class="fn-actions mb-4">
+    <button class="btn btn-primary" type="button" data-capture-picker data-input-id="capture-camera-input" data-show-when-bound hidden>Take photo</button>
+  </div>
+  {% endif %}
   <form
     class="capture-page-form"
     action="/upload"
@@ -37,6 +46,7 @@
     <div class="fn-actions"><button class="btn btn-primary" type="submit">Upload</button></div>
     <p class="capture-page-help form-text" id="capture-page-help">Keep your originals until Saved confirms the server has a copy. Offline uploads wait on this device.</p>
   </form>
+  {% endif %}
   <div id="results" class="fn-capture-results" aria-live="polite"></div>
   {% for capture_id in server_capture_ids %}
     <span hidden data-server-capture-id="{{ capture_id }}"></span>

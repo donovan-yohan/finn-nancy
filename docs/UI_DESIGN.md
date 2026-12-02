@@ -160,6 +160,18 @@ only when its server record is visible; never suppress a device-owned original.
 Server history is paginated with unfinished documents first. Retry/review remain
 available. Saved does not mean parsed, reconciled, categorized or closed.
 
+In read-only mode, new web uploads and client telemetry cannot be committed.
+Processing and the device outbox stay available. An identical POST may recover
+its lost acknowledgement only if the committed ID, submitted bytes and stored
+original agree. Other pending originals use the existing bounded retries; keep
+the original and use Retry if the automatic budget runs out.
+
+An installed share target can retain files locally **after** the service worker
+commits them to the device outbox. If the OS hands a file to the online fallback
+instead, there is no device outbox copy. A refusal before custody cannot preserve
+that handoff or retry it later: keep the original in the source app and share
+again when uploads resume.
+
 Appearance follows the system by default with explicit Light/Dark choices. Its
 non-financial cookie is independent of capture, financial and session storage.
 Browser chrome follows the selected theme. Reduced motion eliminates transition
