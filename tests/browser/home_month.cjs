@@ -14,8 +14,8 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
   const el = "document.getElementById('home-month')";
   const view = "document.querySelector('.home-month button')";
   const latest = "document.querySelector('.home-period-link')";
-  async function key(key, code, vk, mac, text) {
-    const packet = {key, code, windowsVirtualKeyCode:vk, nativeVirtualKeyCode:mac};
+  async function key(key, code, vk, mac, text, modifiers=0) {
+    const packet = {key, code, windowsVirtualKeyCode:vk, nativeVirtualKeyCode:mac, modifiers};
     await cdp.call('Input.dispatchKeyEvent', text ? {type:'keyDown', ...packet, text, unmodifiedText:text} : {type:'rawKeyDown', ...packet});
     await cdp.call('Input.dispatchKeyEvent', {type:'keyUp', ...packet});
   }
@@ -54,8 +54,10 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
       // actual page clicks separately from the one selectOption-style commit.
       let pageClicks = 0;
       await click('#home-month'); pageClicks++;
+      assert.equal(await cdp.eval(`document.activeElement===${el}`),true);
       assert.equal(navigations().length, start);
       await key('Escape','Escape',27,53);
+      await cdp.until(`!${el}.matches(':open')`);
       await cdp.eval(`(()=>{const m=${el}; m.value='2026-03'; m.dispatchEvent(new Event('input',{bubbles:true})); m.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       if (!js) {
         assert.equal(navigations().length, start);
@@ -88,8 +90,17 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
     await cdp.until(`location.search==='' && document.readyState==='complete' && ${el}?.value==='2026-06' && typeof htmx==='${js?'object':'undefined'}'`);
     const start = navigations().length;
     await tabToMonth();
+    // Prove an ordinary Space opens a previously closed native picker. Space
+    // directly after typeahead can instead belong to the option search.
+    assert.equal(await cdp.eval(`${el}.matches(':open')`),false);
+    await key(' ','Space',32,49,' ');
+    await cdp.until(`${el}.matches(':open')`);
+    await key('Escape','Escape',27,53);
+    await cdp.until(`!${el}.matches(':open')`);
+    assert.equal(navigations().length,start);
     await key('ArrowDown','ArrowDown',40,125);
     await key('Escape','Escape',27,53);
+    await cdp.until(`!${el}.matches(':open')`);
     // On macOS ArrowDown opens the native menu; elsewhere it can preview March.
     if (await cdp.eval(`${el}.value==='2026-06'`)) await key('2','Digit2',50,19,'2');
     assert.equal(await cdp.eval(`${el}.value`),'2026-03');
@@ -97,9 +108,11 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
     assert.equal(navigations().length,start);
     if (js) {
       // Reopen a tentative choice, then cancel without leaving the keyboard.
-      await key(' ','Space',32,49,' ');
+      await key('ArrowDown','ArrowDown',40,125,undefined,1); // Alt+Down is not typeahead.
       await cdp.until(`${el}.matches(':open')`);
       await key('Escape','Escape',27,53);
+      await cdp.until(`!${el}.matches(':open')`);
+      assert.equal(await cdp.eval(`${el}.value==="2026-03" && document.activeElement===${el}`),true);
       assert.equal(navigations().length,start);
     } else {
       await key('Tab','Tab',9,48);
