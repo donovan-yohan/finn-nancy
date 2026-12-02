@@ -281,3 +281,69 @@ def test_budget_phone_identity_and_native_save(tmp_path):
         tab.evaluate(f"location.hash = 'category-{groceries}'")
         tab.sample('390-light-after-reload')
     assert run.cleanup['process_reaped'] and run.cleanup['root_removed']
+
+@pytest.mark.parametrize('width', [390, 1200])
+def test_one_month_target_from_overrun(tmp_path, width):
+    from datetime import date, timedelta
+    from app.db import engine
+    from tests.test_goals import _account, _budget, _category, _expense
+
+    with launch_sandbox('household-v1') as run, _browser(tmp_path) as tab:
+        db = run.manifest_path.parent / 'state/ledger.sqlite'
+        source = (date.today().replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
+        with engine.write_tx(db) as c:
+            cat = _category(c, 'Garden supplies')
+            account = _account(c)
+            _budget(c, cat, 5000)
+            _expense(c, account_id=account, category_id=cat, posted_on=source+'-05', amount_cents=6500, external_id='garden-source')
+        tab.call('Page.enable')
+        tab.call('Network.enable')
+        tab.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
+        tab.call('Page.navigate', url=f'{run.origin}/insights?month={source}')
+        card = f"document.querySelector('[data-card-key=\"budget_overrun:{cat}:{source}\"]')"
+        tab.until(f'{card} != null')
+
+        def click(expr):
+            tab.until(f'!!({expr})')
+            x, y = tab.evaluate(f"""(() => {{const el={expr}; el.scrollIntoView({{block:'center',behavior:'instant'}});
+              const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+              if (!el.contains(document.elementFromPoint(x,y))) throw Error('Action is obscured');
+              return [x,y]}})()""")
+            for event in ('mousePressed', 'mouseReleased'):
+                tab.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
+
+        click(f"{card}.querySelector('a[href$=spending]')")
+        tab.until("document.querySelector('#spending[open] a')?.innerText.includes('split #')")
+        assert not tab.evaluate("!!document.querySelector('#target-amount')")
+        click("document.querySelector('main a[href^=\"/insights?month\"]')")
+        tab.until(f'{card} != null')
+        click(f"{card}.querySelector('a[href^=\"/insights/overrun\"]')")
+        click("document.querySelector('form a[href^=\"/insights\"]')")
+        tab.until(f'{card} != null')
+        click(f"{card}.querySelector('a[href^=\"/insights/overrun\"]')")
+        tab.until("document.querySelector('#target-amount')?.value === ''")
+        assert tab.evaluate('document.documentElement.scrollWidth === document.documentElement.clientWidth')
+        tab.sample(f'target-{width}-editor')
+        click("document.querySelector('#target-amount')")
+        tab.call('Input.insertText', text='85.23')
+        click("document.querySelector('button[name=month]')")
+        tab.until("location.pathname.startsWith('/insights/targets/') && document.body.innerText.includes('No qualifying category activity yet')")
+        month = tab.evaluate("location.pathname.split('/').at(-1)")
+        with engine.write_tx(db) as c:
+            _expense(c, account_id=account, category_id=cat, posted_on=month+'-05', amount_cents=6500, external_id='garden-target')
+            _budget(c, cat, 10000, source)  # The originating card no longer exists.
+        tab.call('Page.navigate', url=f'{run.origin}/insights?month={source}')
+        tab.until("location.pathname === '/insights' && document.querySelector('a[href^=\"/insights/targets/\"]') != null")
+        assert not tab.evaluate(f'!!{card}')
+        click("document.querySelector('a[href^=\"/insights/targets/\"]')")
+        tab.until("document.body.innerText.includes('observed spending is unchanged')")
+        tab.call('Page.reload', ignoreCache=True)
+        tab.until("document.readyState === 'complete' && document.body.innerText.includes('$20.23 under target')")
+        click("document.querySelector('#spending summary')")
+        assert tab.evaluate("document.querySelector('#spending').open && document.querySelector('#spending li').innerText.includes('$65.00 CAD')")
+        assert tab.evaluate('document.documentElement.scrollWidth === document.documentElement.clientWidth')
+        tab.sample(f'target-{width}-result')
+        requests = [e['params']['request'] for e in tab.events if e.get('method') == 'Network.requestWillBeSent']
+        assert len([r for r in requests if r['method'] == 'POST']) == 1
+        assert not [r for r in requests if r['url'].startswith(('http:', 'https:')) and not r['url'].startswith(run.origin+'/')]
+    assert run.cleanup['process_reaped'] and run.cleanup['root_removed']

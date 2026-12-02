@@ -27,7 +27,8 @@ def test_category_and_banking_upgrade_preserve_copied_ledger(tmp_path, monkeypat
         source_conn.backup(proof_conn)
     monkeypatch.setattr(migrate, 'MIGRATIONS_DIR', canonical)
     assert migrate.init_db(proof) == ['040_category_operations.sql', '041_bank_feed.sql',
-                                     '042_household_onboarding.sql', '043_bank_link_checks.sql', '044_rogers_alerts.sql']
+                                     '042_household_onboarding.sql', '043_bank_link_checks.sql', '044_rogers_alerts.sql',
+                                     '047_category_targets.sql']
     assert migrate.init_db(proof) == []
     with engine.read_conn(proof) as conn:
         observed = {

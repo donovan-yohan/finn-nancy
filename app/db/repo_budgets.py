@@ -561,7 +561,7 @@ def _build_budget_overrun_card(conn: sqlite3.Connection, row: dict) -> dict:
         "reason_code": "budget_overrun",
         "confidence_label": "high",
         "severity_class": "negative",
-        "suggested_action": "Review spending and adjust budget",
+        "suggested_action": "Review spending or try a one-month target",
         "category_ids": [str(category_id)],
         "transaction_ids": evidence["transaction_ids"],
         "statement_line_ids": [],
@@ -756,7 +756,7 @@ def _build_category_trend_card(conn: sqlite3.Connection, row: dict) -> dict | No
     }
 
 
-def _budget_overrun_rows(conn: sqlite3.Connection, month: str) -> list[dict]:
+def budget_overrun_rows(conn: sqlite3.Connection, month: str) -> list[dict]:
     rows = conn.execute(
         """
         WITH expense_categories AS (
@@ -821,7 +821,7 @@ def planning_insight_cards(
     cards.extend(_build_recurring_insight_cards(recurring))
 
     # (2) Budget overruns using signed net expense, so refunds reduce spend.
-    for row in _budget_overrun_rows(conn, month):
+    for row in budget_overrun_rows(conn, month):
         cards.append(_build_budget_overrun_card(conn, row))
 
     # (3) Unmatched statement spend grouped per statement to avoid card floods.

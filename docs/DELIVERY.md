@@ -21,6 +21,8 @@ Run the reconciliation evaluation commands when their scoring, corpus, policy, o
 
 A change is ready only when its focused tests and risk-appropriate acceptance evidence pass at the reviewed head. Record the revision, commands, exit status, pass/skip counts, artifacts, migration impact, rollback, and unresolved caveats. Security, persistence, protocol, and runtime changes require current-head evidence; an older green result is not sufficient.
 
+Migration `047_category_targets.sql` is independent of the reserved `045`/`046` Activity migrations. Do not release `047` ahead of those reservations: `/version` verifies the complete migration sequence in application order. Rehearse upgrades on a consistent copy and preserve the existing sequence check. Roll back a release using its pre-migration backup, not by deleting migration ledger rows.
+
 ## Deployment boundary
 
 The application UI has no app-level authentication. Supported deployments bind to loopback. Remote access requires an authenticated, access-controlled private overlay that does not provide public sharing. Do not expose the app directly to a LAN, public reverse proxy, tunnel, or the Internet.

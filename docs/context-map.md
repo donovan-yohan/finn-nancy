@@ -21,6 +21,7 @@ This map points contributors to the executable contracts before they change beha
 
 - `app/db/engine.py` and `app/db/migrate.py` — SQLite connection, transaction, and migration boundaries.
 - `docs/HOUSEHOLD_RECOVERY.md` and `tests/test_household_restore.py` — complete ledger/originals/private-reference restore scope and generated isolated recovery proof.
+- `app/db/repo_category_targets.py` — one-month plans entered from an Insights overrun. Only this planning surface reads the targets; ordinary budgets, goals, and period reports do not. Current category split evidence is not a frozen close verdict.
 - `app/db/repo_*.py` — persistence operations; do not bypass these with route-local SQL writers.
 - `migrations/` — ordered, additive schema changes.
 - `app/accounting/flows.py` — flow semantics and transaction relationships.
@@ -46,7 +47,7 @@ This map points contributors to the executable contracts before they change beha
 - `scripts/agentic-harness` — repository contract checks.
 - `scripts/public-release-audit` — public-source privacy and fixture gate.
 - `scripts/lint`, `scripts/test`, `scripts/build`, and `scripts/smoke` — canonical deterministic gates.
-- `tests/test_design_adoption.py` — explicit 41-template ownership/inheritance and real route-family foundation asset contracts; structural coverage is not all-state acceptance.
+- `tests/test_design_adoption.py` — explicit 42-template ownership/inheritance and real route-family foundation asset contracts; structural coverage is not all-state acceptance.
 - `tests/test_design_tokens.py`, `tests/test_ui_theme.py` and `tests/test_ui_theme_browser.py` — canonical token/export/provenance consistency, both-theme contrast and real visible keyboard focus. Feature `test_design_*` and companion browser regressions own composed states, financial actions and geometry.
 - `docs/EVALS.md` and `docs/FN149_PRECISION_HARNESS.md` — controlled reconciliation evaluations.
 

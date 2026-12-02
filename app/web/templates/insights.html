@@ -21,6 +21,12 @@
   </form>
 </header>
 
+{% if category_targets %}
+<section class="nancy-section" aria-label="One-month targets">
+  <h2>One-month targets</h2>
+  <ul>{% for t in category_targets %}<li>{{ role_link(t.name ~ ' · ' ~ t.target_month, '/insights/targets/' ~ t.category_key ~ '/' ~ t.target_month, 'nancy') }} · {{ t.amount_cents | money }} {{ t.currency }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 {% if not budget_rows and not runway and not planning_insight_cards and not subscription_watchlist and not recurring and not recurring_deltas and not trends and not top_merchants %}
 <p class="subtle">No activity yet. <a href="/upload">Upload a receipt or statement</a> to get started.</p>
 {% else %}
@@ -161,6 +167,12 @@
           {% endif %}
         </div>
         <div class="fn-actions">
+          {% if card.reason_code == 'budget_overrun' %}
+          {% set editor = '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/' ~ target_month %}
+          {% if can_plan %}{{ role_link('Plan next month', editor, 'nancy') }}{% endif %}
+          {{ role_link('Inspect spending', '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/spending', 'finn') }}
+          <details class="fn-disclosure"><summary>Suggestion status</summary>
+          {% endif %}
           <form class="fn-actions" method="post" action="/insights/cards/action">
             <input type="hidden" name="card_key" value="{{ card.card_key }}">
             <input type="hidden" name="month" value="{{ selected_month }}">
@@ -168,6 +180,7 @@
             <button class="btn btn-outline-secondary" type="submit" name="action" value="dismissed">Dismiss</button>
             <button class="btn btn-outline-secondary" type="submit" name="action" value="snoozed">Snooze</button>
           </form>
+          {% if card.reason_code == 'budget_overrun' %}</details>{% endif %}
         </div>
       </article>
       {% endfor %}

@@ -1,0 +1,58 @@
+{% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import role_link %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
+{% block title %}One-month target · Finn Nancy{% endblock %}
+{% macro spending(rows, expanded=false) -%}
+<details class="fn-disclosure" id="spending" {% if expanded %}open{% endif %}>
+  <summary>Inspect spending · {{ rows|length }} category split{{ 's' if rows|length != 1 }}</summary>
+  <ul>{% for s in rows %}<li>{{ s.posted_on }} · {{ role_link(s.description ~ ' · split #' ~ s.split_id, '/txn/' ~ s.transaction_id ~ '/edit', 'finn') }} · {{ s.net_cents|money }} {{ s.currency }}</li>{% endfor %}</ul>
+</details>
+{%- endmacro %}
+{% block content %}
+<div class="fn-nancy">
+<header class="fn-page-head"><div><p class="nancy-label">{{ 'Supporting spending' if inspect_only else 'One-month target' }}</p><h1>{{ shown.name if shown else result.name if result else 'Target unavailable' }}</h1></div></header>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if shown %}
+<section class="nancy-section">
+  <h2>{{ shown.source }} overrun</h2>
+  <p>Observed net spending: <strong>{{ shown.source_actual|money }}</strong> · Source target: {{ shown.source_budget|money }} {{ shown.currency }}</p>
+  <p class="subtle">Current ledger evidence, not a final monthly baseline.</p>
+  {{ spending(shown.splits, inspect_only) }}
+</section>
+{% if inspect_only %}
+<a href="/insights?month={{ shown.source }}">Back to Insights</a>
+{% else %}
+<section class="nancy-section">
+  <h2>Plan for {{ shown.month }}</h2>
+  <p>Standing target: {{ shown.standing|money if shown.standing is not none else 'No standing target' }}<br>
+  Monthly budget override: {{ shown.monthly|money if shown.monthly is not none else 'None' }}<br>
+  Existing one-month target: {% if shown.existing is not none %}{{ shown.existing|money }} {{ shown.existing_currency }}{% else %}None{% endif %}</p>
+  <p class="subtle">This target won’t change your budget or goal funding.</p>
+  {% if not read_only %}
+  <form method="post" action="/insights/overrun/{{ shown.key }}/{{ shown.source }}/{{ shown.month }}" class="nancy-period">
+    <input type="hidden" name="token" value="{{ shown.token }}">
+    <label class="form-label" for="target-amount">One-month amount ({{ shown.currency }})</label>
+    <input class="form-control" id="target-amount" name="amount" type="text" inputmode="decimal" maxlength="20" required autocomplete="off">
+    <div class="fn-actions"><button class="btn btn-nancy" type="submit" name="month" value="{{ shown.month }}">{{ 'Replace' if shown.existing is not none else 'Save' }} target for {{ shown.month }}</button>
+    <a href="/insights?month={{ shown.source }}">Leave unchanged</a></div>
+  </form>
+  {% else %}<p>This workspace is read-only.</p>{% endif %}
+</section>
+{% endif %}
+{% elif result %}
+<section class="nancy-section">
+  <h2>{{ result.month }}</h2>
+  <p>One-month target: <strong>{{ result.plan.amount_cents|money }} {{ result.plan.currency }}</strong></p>
+  {% if result.state == 'closed_with_exceptions' or result.state == 'clean_closed' %}
+  <p>{{ 'Closed with exceptions' if result.state == 'closed_with_exceptions' else 'Closed' }} · Final result unavailable. The close snapshot does not freeze this category’s net spending. {{ role_link('View close', '/close?month=' ~ result.month, 'finn') }}</p>
+  {% else %}<p>{{ 'Reopened' if result.state == 'reopened' else 'Open month' }} · Provisional result</p>{% endif %}
+  {% if not result.compatible %}<p>Spending cannot be compared across currencies.</p>
+  {% elif result.actual is not none %}<p>Current net spending: <strong>{{ result.actual|money }}</strong> · {% if result.delta == 0 %}On target{% else %}{{ result.delta|abs|money }} {{ 'over' if result.delta > 0 else 'under' }} target{% endif %}</p>
+  {% else %}<p>No qualifying category activity yet.</p>{% endif %}
+  {% if result.actual is not none %}<p class="subtle">{{ result.plan.source_month }} net spending observed when the target was set: {{ result.plan.source_observed_cents|money }} {{ result.plan.currency }}. Not a final monthly baseline.{% if result.actual == result.plan.source_observed_cents %} The observed spending is unchanged.{% endif %}</p>{% endif %}
+  {% if result.splits %}{{ spending(result.splits) }}{% endif %}
+</section>
+{% endif %}
+{% if not shown or read_only %}{{ role_link('Back to Insights', '/insights', 'nancy') }}{% endif %}
+</div>
+{% endblock %}
