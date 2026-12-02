@@ -1,0 +1,114 @@
+"""The named blocker is a read, not a proposal or a preparation step."""
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.db import engine, repo_statement_expectations as policies
+from app.web.app import create_app
+from tests.test_design_close import document, one
+
+
+@pytest.fixture
+def web(monkeypatch, app_env):
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    with engine.write_tx(app_env) as conn:
+        for account in (1, 2):
+            policies.record_policy(conn, account_id=account, effective_from_month="2026-05",
+                                   configuration_state="unconfigured", actor="fixture", reason="generated")
+    return TestClient(create_app())  # no lifespan, workers or providers
+
+
+def snapshot(db):
+    with engine.read_conn(db) as conn:
+        return list(conn.iterdump())
+
+
+def blocker_link(web, month, account):
+    close = document(web.get("/close", params={"month": month}))
+    article = next(row for row in close.find_all("article") if row.find_all(id=f"policy-account-{account}"))
+    link = one(article, "a", href=f"/manage/accounts/{account}/statement-policy?month={month}#policy-review")
+    matrix = one(close, id=f"statement-expectation-{account}")
+    one(matrix, "a", href=link.attrs["href"])
+    return link.attrs["href"]
+
+
+@pytest.mark.parametrize(("account", "month", "name"), [(1, "2026-05", "Day-to-day checking"),
+                                                        (2, "2026-06", "Rainy day savings")])
+def test_named_policy_navigation_is_read_only(app_env, web, account, month, name):
+    before = snapshot(app_env)
+    page = document(web.get(blocker_link(web, month, account)))
+    assert name in one(page, "h1", id="policy-review").text
+    assert f"Policy for {month}: unconfigured" in page.text
+    form = one(page, "form", method="post")
+    assert form.attrs["action"] == f"/manage/accounts/{account}/statement-policy?month={month}"
+    assert one(form, "input", name="effective_from_month").attrs.get("value", "") == ""
+    assert one(form, "input", name="reason").attrs.get("value", "") == ""
+    assert one(form, "button").text == "Save policy"
+    one(page, "a", href=f"/close?month={month}#policy-account-{account}")
+    assert snapshot(app_env) == before
+
+
+def test_stale_link_shows_applicable_policy_and_returns_to_account(app_env, web):
+    link = blocker_link(web, "2026-06", 2)
+    with engine.write_tx(app_env) as conn:
+        for month, cadence in [("2026-06", "quarterly"), ("2026-07", "annual")]:
+            policies.record_policy(conn, account_id=2, effective_from_month=month,
+                                   configuration_state="configured", requirement_mode="required",
+                                   cadence=cadence, anchor_month=6, actor="fixture", reason="generated")
+    before = snapshot(app_env)
+    page = document(web.get(link))
+    assert "Policy for 2026-06: configured · required · quarterly" in page.text
+    assert "no longer" in page.text
+    assert not page.find_all("form", method="post")
+    dest = one(page, "a", href="/close?month=2026-06#policy-account-2")
+    row = one(document(web.get(dest.attrs["href"])), id="statement-expectation-2")
+    assert one(row, id="policy-account-2").text == "Rainy day savings"
+    assert snapshot(app_env) == before
+
+
+def test_explicit_save_does_not_change_prepared_month(app_env, web):
+    with engine.write_tx(app_env) as conn:
+        policies.prepare_period(conn, month="2026-06", actor="fixture", reason="generated")
+        before = [tuple(r) for r in conn.execute("SELECT * FROM account_statement_expectations")]
+    link = blocker_link(web, "2026-06", 1)
+    action = one(document(web.get(link)), "form", method="post").attrs["action"]
+    result = web.post(action, data={"effective_from_month": "2026-07", "configuration_state": "configured",
+                                   "requirement_mode": "required", "cadence": "monthly", "reason": "generated change"},
+                      follow_redirects=False)
+    assert result.status_code == 303
+    assert result.headers["location"] == "/close?month=2026-06#policy-account-1"
+    with engine.read_conn(app_env) as conn:
+        added = policies.policy_for_month(conn, 1, "2026-07")
+        assert added is not None
+        assert (added["effective_from_month"], added["cadence"], added["reason"]) == ("2026-07", "monthly", "generated change")
+        assert before == [tuple(r) for r in conn.execute("SELECT * FROM account_statement_expectations")]
+        june = policies.policy_for_month(conn, 1, "2026-06")
+        assert june is not None and june["configuration_state"] == "unconfigured"
+    assert "Policy for 2026-06: unconfigured" in document(web.get(link)).text
+
+
+def test_prepared_requirement_is_not_replaced_by_a_new_applicable_policy(app_env, web):
+    with engine.write_tx(app_env) as conn:
+        policies.prepare_period(conn, month="2026-06", actor="fixture", reason="generated")
+        policies.record_policy(conn, account_id=1, effective_from_month="2026-06",
+                               configuration_state="configured", requirement_mode="required",
+                               cadence="monthly", actor="fixture", reason="generated")
+    before = snapshot(app_env)
+    page = document(web.get(blocker_link(web, "2026-06", 1)))
+    assert "Policy for 2026-06: configured · required · monthly · effective from 2026-06" in page.text
+    assert "Prepared requirement for 2026-06: unconfigured" in page.text
+    assert one(page, "input", name="effective_from_month").attrs.get("value", "") == ""
+    assert snapshot(app_env) == before
+
+
+@pytest.mark.parametrize(("account", "query"), [("bad", "?month=2026-06"), ("2.0", "?month=2026-06"), (99999, "?month=2026-06"),
+    (2**63, "?month=2026-06"), (2, ""), (2, "?month=2026-13"), (2, "?month=0000-06"),
+    (2, "?month=2999-06"), (2, "?month=2026-6"), (2, "?month=%202026-06")])
+def test_invalid_scope_never_defaults_to_another_policy(app_env, web, account, query):
+    before = snapshot(app_env)
+    response = web.get(f"/manage/accounts/{account}/statement-policy{query}")
+    assert response.status_code in (400, 404, 422)
+    assert "Save policy" not in response.text
+    assert snapshot(app_env) == before

@@ -1,0 +1,17 @@
+{% extends "foundation_base.html" %}
+{% block title %}Statement policy · Finn Nancy{% endblock %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
+{% block content %}
+<header class="fn-page-head"><h1 id="policy-review" tabindex="-1">{{ a.name }} · Statement policy</h1></header>
+<p>Policy for {{ month }}: {{ review_policy.configuration_state if review_policy else 'unconfigured' }}{% if review_policy and review_policy.requirement_mode %} · {{ review_policy.requirement_mode | replace('_', ' ') }} · {{ review_policy.cadence }}{% if review_policy.anchor_month %} (anchor month {{ review_policy.anchor_month }}){% endif %}{% endif %}{% if review_policy %} · effective from {{ review_policy.effective_from_month }}{% endif %}</p>
+{% if prepared %}<p>Prepared requirement for {{ month }}: {{ requirement | replace('_', ' ') }}.</p>{% endif %}
+{% if requirement != 'unconfigured' %}<p>The missing-policy blocker is no longer active.</p>{% endif %}
+<nav class="fn-actions" aria-label="Monthly close"><a class="fn-link-finn" href="/close?month={{ month }}#policy-account-{{ a.id }}">Back to {{ month }} close</a></nav>
+{% if requirement == 'unconfigured' %}
+<section class="manage-section" aria-labelledby="proposed-policy">
+  <h2 id="proposed-policy">Proposed change</h2>
+  <p>This won’t change requirements for months already prepared.</p>
+  {% with p=none, statement_effective_month='' %}{% include "_statement_policy_form.html" %}{% endwith %}
+</section>
+{% endif %}
+{% endblock %}
