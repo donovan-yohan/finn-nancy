@@ -90,6 +90,9 @@
       statement, or ledger row is blank, malformed, or not {{ home_currency }}.
       No totals or exports have been produced.
     </p>
+    {% elif error_kind == "pinned_snapshot_unavailable" %}
+    <h2>This frozen evidence is unavailable</h2>
+    <p class="fn-muted">No replacement figures are shown. <a class="close-report-link" href="/statements?month={{ selected_month }}">View the current statement</a></p>
     {% elif error_kind == "legacy_snapshot_unavailable" %}
     <h2>This legacy close has no frozen canonical report</h2>
     <p class="fn-muted">
@@ -149,6 +152,9 @@
     <a href="#liquid-policy">Account policy</a>
     <a href="#exact-evidence">Exact evidence</a>
     <a href="#report-rows">Contribution rows</a>
+    {% if not selected_account and statement.close.snapshot_is_current %}
+    <a href="/statements/compare?month={{ selected_month }}">Compare with previous month</a>
+    {% endif %}
   </nav>
 
   <section class="close-report-section period-scope-card" aria-labelledby="period-scope-title">
@@ -159,7 +165,7 @@
           {{ selected_account.name if selected_account else "All accounts" }}
         </h2>
       </div>
-      {% if not selected_account %}
+      {% if not selected_account and not pinned_evidence %}
       <div class="fn-actions period-export-actions">
         <a class="close-report-link" href="/statements/export?month={{ selected_month }}&amp;format=csv">Export CSV</a>
         <a class="close-report-link" href="/statements/export?month={{ selected_month }}&amp;format=pdf">Export PDF</a>

@@ -46,7 +46,7 @@ This map points contributors to the executable contracts before they change beha
 - `scripts/agentic-harness` — repository contract checks.
 - `scripts/public-release-audit` — public-source privacy and fixture gate.
 - `scripts/lint`, `scripts/test`, `scripts/build`, and `scripts/smoke` — canonical deterministic gates.
-- `tests/test_design_adoption.py` — explicit 41-template ownership/inheritance and real route-family foundation asset contracts; structural coverage is not all-state acceptance.
+- `tests/test_design_adoption.py` — explicit template ownership/inheritance and real route-family foundation asset contracts; structural coverage is not all-state acceptance.
 - `tests/test_design_tokens.py`, `tests/test_ui_theme.py` and `tests/test_ui_theme_browser.py` — canonical token/export/provenance consistency, both-theme contrast and real visible keyboard focus. Feature `test_design_*` and companion browser regressions own composed states, financial actions and geometry.
 - `docs/EVALS.md` and `docs/FN149_PRECISION_HARNESS.md` — controlled reconciliation evaluations.
 
