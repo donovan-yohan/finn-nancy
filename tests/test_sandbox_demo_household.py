@@ -131,6 +131,15 @@ def test_household_real_reports_both_people_accepted_categories_match_and_cleanu
                 response = client.get(route, params={"month": fixture.month})
                 assert response.status_code == 200, (route, response.text)
                 assert not re.search(r"Generated |Sample ?[AB]|User ?[AB]", response.text)
+            statement = client.get("/statements", params={"month": fixture.month}).text
+            assert (statement.index('id="total-unclassified-movement"')
+                    < statement.index("4 accounts excluded from liquid position.")
+                    < statement.index("Accounts without a stated as-of balance")
+                    < statement.index('id="total-opening-liquid-position"')
+                    < statement.index('id="total-closing-liquid-position"'))
+            for key in ("opening-liquid-position", "closing-liquid-position"):
+                panel = statement.split(f'id="evidence-{key}"', 1)[1].split("</article>", 1)[0]
+                assert "Accounts without a stated as-of balance" in panel and 'href="#liquid-policy"' in panel
             response = client.post(f"/recon/line/{fixture.ids.statement_lines['market']}/confirm",
                                    data={"month": fixture.month, "transaction_id": fixture.ids.transactions["market"]})
             assert response.status_code == 303

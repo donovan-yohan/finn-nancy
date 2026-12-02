@@ -284,6 +284,10 @@ def test_statement_all_totals_and_rows_match_canonical_producer(empty_db, monkey
     root = document(response)
     _foundation(root)
     context = getattr(response, "context")
+    totals = one(root, "section", id="period-totals")
+    assert totals.attrs["tabindex"] == "-1"
+    assert response.text.index('id="period-totals"') < response.text.index('aria-label="Statement sections"')
+    assert response.text.index('id="period-totals"') < response.text.index('<summary>Report identity</summary>')
     for metric in context["evidence_metrics"]:
         links = root.find_all("a", href=f"#evidence-{metric['key']}")
         assert len(links) == 1
@@ -291,6 +295,8 @@ def test_statement_all_totals_and_rows_match_canonical_producer(empty_db, monkey
         assert metric["amount"].currency in links[0].text
         target = one(root, "article", id=f"evidence-{metric['key']}")
         assert target.attrs["data-line-key"] == metric["line_key"]
+        assert target.attrs["tabindex"] == "-1"
+        assert target.find_all("a", href="#" + links[0].attrs["id"])
         assert money(metric["amount"].cents) in target.text
         expected_refs = {f"#report-row-{row.row_id}" for row in metric["rows"]}
         assert {node.attrs["href"] for node in target.find_all("a") if node.attrs.get("href", "").startswith("#report-row-")} == expected_refs
@@ -300,6 +306,8 @@ def test_statement_all_totals_and_rows_match_canonical_producer(empty_db, monkey
     assert len(actual_rows) == len(expected_rows)
     for row in expected_rows:
         node = one(root, "article", id=f"report-row-{row.row_id}")
+        assert node.attrs["tabindex"] == "-1"
+        assert node.find_all("a", href="#period-totals")
         assert row.description in node.text
         assert money(row.amount_cents) in node.text
         assert row.flow_kind.replace("_", " ") in node.text
