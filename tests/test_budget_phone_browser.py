@@ -185,7 +185,8 @@ def test_budget_phone_identity_and_native_save(tmp_path):
             ])
             tab.call('Page.navigate', url=f'{run.origin}/insights?month={run.fixture.month}')
             tab.until("location.pathname === '/insights' && document.readyState === 'complete'")
-            tab.evaluate('document.querySelector(\'a[href="/categories"].nancy-link\').click()')
+            tab.evaluate('''[...document.querySelectorAll('a[href="/categories"]')]
+                .find(link => link.textContent.trim() === 'Edit budget').click()''')
             tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
             assert tab.evaluate('document.documentElement.dataset.bsTheme') == theme
             if scrollbar == 'classic':
