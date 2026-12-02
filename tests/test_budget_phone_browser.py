@@ -124,7 +124,10 @@ _ROW_STATE = '''id => {
         range.selectNodeContents(node);
         return range;
     };
-    const visible = r => r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+    const root = document.documentElement;
+    const visible = r => r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= root.clientWidth
+        && r.top >= 0 && r.bottom <= root.clientHeight;
+    const fits = (r, box) => r.left >= box.left && r.right <= box.right;
     const save = fields[3], saveText = textRange(save).getBoundingClientRect();
     const targetLabel = fields[1].labels[0];
     const amountRects = [...textRange(amount).getClientRects()].filter(r => r.width > 0);
@@ -136,12 +139,15 @@ _ROW_STATE = '''id => {
         actual: amount.textContent.trim(),
         owner: fields[0].value, leisure: fields[2].checked,
         form: fields.map(control => control.form?.id),
-        viewport: [document.documentElement.scrollWidth, document.documentElement.clientWidth, scrollX],
+        viewport: [root.scrollWidth, root.clientWidth, scrollX],
         region: [region.scrollWidth, region.clientWidth, region.scrollLeft],
         visible: rects.every(visible), saveHit: save.contains(document.elementFromPoint(
             rects[2].x + rects[2].width / 2, rects[2].y + rects[2].height / 2)),
         saveOneLine: saveText.height <= parseFloat(getComputedStyle(save).lineHeight),
         actualOneLine: new Set(amountRects.map(r => r.top)).size === 1,
+        amountFits: amountRects.every(r => fits(r, actual.getBoundingClientRect())),
+        controlsFit: fields.every(el => fits(el.getBoundingClientRect(), el.closest('td').getBoundingClientRect()))
+            && fits(saveText, save.getBoundingClientRect()),
         targetFits: fields[1].scrollWidth <= fields[1].clientWidth
             && fields[1].getBoundingClientRect().right <= target.getBoundingClientRect().right,
         targetLabelVisible: targetLabel.getBoundingClientRect().width > 1,
@@ -167,9 +173,10 @@ def test_budget_phone_identity_and_native_save(tmp_path):
         def row(category_id):
             return tab.evaluate(f'({_ROW_STATE})({category_id})')
 
-        def visit(width, theme):
-            phone = width < 848
-            tab.call('Emulation.setDeviceMetricsOverride', width=width, height=844 if phone else 1000,
+        def visit(width, theme, scrollbar='native'):
+            # Mobile emulation uses overlay scrollbars even on a classic-scrollbar host.
+            phone = scrollbar == 'overlay' or (scrollbar == 'native' and width < 848)
+            tab.call('Emulation.setDeviceMetricsOverride', width=width, height=844 if width < 848 else 1000,
                      deviceScaleFactor=1, mobile=phone)
             tab.call('Emulation.setTouchEmulationEnabled', enabled=phone)
             tab.call('Emulation.setEmulatedMedia', features=[
@@ -181,28 +188,44 @@ def test_budget_phone_identity_and_native_save(tmp_path):
             tab.evaluate('document.querySelector(\'a[href="/categories"].nancy-link\').click()')
             tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
             assert tab.evaluate('document.documentElement.dataset.bsTheme') == theme
+            if scrollbar == 'classic':
+                # Style only the native vertical scrollbar, never the Budget layout.
+                tab.evaluate('''(() => {
+                    const sheet = new CSSStyleSheet();
+                    sheet.replaceSync('html::-webkit-scrollbar { width: 15px; }');
+                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                })()''')
+                tab.until('innerWidth - document.documentElement.clientWidth === 15')
 
-        for width in (390, 320, 768, 847, 848, 849, 1440):
+        cases = [(width, 'native') for width in (390, 320, 768, 847, 848, 849, 1440)]
+        cases += [(width, scrollbar) for width in (847, 848, 849) for scrollbar in ('classic', 'overlay')]
+        for width, scrollbar in cases:
             for theme in ('light', 'dark'):
-                visit(width, theme)
-                tab.sample(f'{width}-{theme}-entry')
+                visit(width, theme, scrollbar)
+                sample = f'{width}-{theme}' if scrollbar == 'native' else f'{width}-{theme}-{scrollbar}'
+                tab.sample(f'{sample}-entry')
                 if width < 848:
                     # Follow the same native fragment used by evidence links, not a second UI.
                     tab.evaluate(f"location.hash = 'category-{home}'")
-                tab.sample(f'{width}-{theme}')
+                tab.sample(sample)
                 edited, neighbor = row(home), row(groceries)
                 assert (edited['identity'], edited['actual'], edited['target']) == (
                     'Home and utilities', '$1,937.45', '2000.00')
                 assert (neighbor['identity'], neighbor['actual'], neighbor['target']) == (
                     'Groceries', '$192.17', '650.00')
                 assert tab.evaluate(f"document.getElementById('category-{groceries}').nextElementSibling.id") == f'category-{home}'
-                assert edited['viewport'] == [width, width, 0], edited
-                assert tab.evaluate('innerWidth') == width
+                # The media query uses the requested viewport; the scrollport excludes a classic gutter.
+                assert tab.evaluate("[innerWidth, matchMedia('(width >= 53rem)').matches]") == [width, width >= 848]
+                scroll_width, client_width, scroll_x = edited['viewport']
+                assert 0 < client_width <= width and scroll_width == client_width and scroll_x == 0, edited
+                if scrollbar != 'native':
+                    assert width - client_width == (15 if scrollbar == 'classic' else 0), (width, scrollbar, edited)
                 assert edited['region'][0] == edited['region'][1] and edited['region'][2] == 0, edited
                 assert edited['visible'] and edited['saveHit'] and edited['saveOneLine'], edited
                 assert edited['form'] == [f'budget-{home}'] * 4, edited
                 assert min(edited['touch']) >= 48, edited
                 assert edited['actualOneLine'], (width, theme, edited['actual'])
+                assert edited['amountFits'] and edited['controlsFit'], (width, scrollbar, edited)
                 assert edited['targetFits'], (width, theme, edited['target'])
                 if width < 848:
                     assert edited['targetLabelVisible'], edited
