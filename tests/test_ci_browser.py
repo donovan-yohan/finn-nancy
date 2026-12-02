@@ -16,6 +16,7 @@ BROWSER_MODULES = [
     "tests/test_ui_theme_browser.py",
     "tests/test_design_banking.py",
     "tests/test_design_shell.py",
+    "tests/test_budget_phone_browser.py",
 ]
 
 
@@ -90,4 +91,4 @@ def test_ci_selects_packaged_chrome_only_for_mandatory_browser_modules(
         ])
     if scenario == "packaged":
         expected.append({"completed": True})
-    assert records == expected, "Keep all three modules in the scoped phase and fail closed"
+    assert records == expected, "Keep all mandatory modules in the scoped phase and fail closed"
