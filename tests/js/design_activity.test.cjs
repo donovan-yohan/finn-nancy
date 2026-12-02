@@ -93,17 +93,21 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
       await cdp.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&location.search===${JSON.stringify(route.includes('?')?'?'+route.split('?')[1]:'')}&&document.readyState==='complete'&&!!document.querySelector('h1')`);
     }
     async function settled(){await cdp.until("!document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping')");}
-    async function click(selector) {
+    async function click(selector,{scroll=true}={}) {
       await settled();
       await cdp.until("document.readyState==='complete'");
       const pos=await cdp.eval(`(async()=>{
         const node=document.querySelector(${JSON.stringify(selector)});
         await document.fonts.ready;
+        if(scroll) node.scrollIntoView({block:'center',behavior:'instant'});
+        let previous;
         for(let i=0;i<20;i++) {
-          node.scrollIntoView({block:'center',behavior:'instant'});
-          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          await new Promise(requestAnimationFrame);
+          if(document.querySelector(${JSON.stringify(selector)})!==node) throw Error('Pointer target was replaced');
           const r=node.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
-          if(r.height && node.contains(document.elementFromPoint(x,y))) return {x,y};
+          const hit=r.width>0 && r.height>0 && !node.matches(':disabled') && node.contains(document.elementFromPoint(x,y));
+          if(hit && previous?.x===x && previous.y===y) return {x,y};
+          previous=hit ? {x,y} : null;
         }
         throw Error('Pointer target not ready: '+${JSON.stringify(selector)});
       })()`);
@@ -291,8 +295,19 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
       const rename='form[action$="/rename"]';
       await click(rename+' input[name=name]');await cdp.eval('document.activeElement.select()');
       await cdp.call('Input.insertText',{text:'June purchases'});await click(rename+' button');
-      await cdp.until("document.querySelector('.activity-view-row>a')?.textContent==='June purchases' && document.querySelector('#saved-views').open");
-      await click('.activity-view-row summary');
+      // The renamed row exists before Chromium finishes scrolling to the fragment.
+      // Do not compete with that scroll or dispatch a press/release across moving rows.
+      await cdp.until(`document.readyState==='complete' && location.pathname==='/activity' && location.hash==='#saved-views'
+        && document.querySelector('.activity-view-row>a')?.textContent==='June purchases' && document.querySelector('#saved-views').open
+        && Math.abs(document.querySelector('#saved-views').getBoundingClientRect().top)<=1`);
+      const renamedManage='.activity-view-row summary[aria-label="Manage June purchases"]';
+      await cdp.eval(`(()=>{const target=document.querySelector(${JSON.stringify(renamedManage)});
+        window.manageGesture=[];
+        for(const type of ['pointerdown','pointerup','click']) target.addEventListener(type,e=>{
+          if(e.isTrusted) manageGesture.push(type);
+        },{once:true});})()`);
+      await click(renamedManage,{scroll:false});
+      assert.deepEqual(await cdp.eval('manageGesture'),['pointerdown','pointerup','click']);
       await cdp.until("document.querySelector('.activity-view-row details')?.open");
       await click('form[action$="/delete"] button');
       await cdp.until("document.querySelector('#saved-views')?.textContent.includes('No saved views yet.')");
