@@ -8,7 +8,6 @@
   {% else %}
   {% set pending = pending_action_count() if pending_action_count is defined else 0 %}
   {% set primary_paths = ['/', '/activity', '/upload', '/insights'] %}
-  {% set capture_disabled = read_only|default(false) or (overview is defined and overview.read_only|default(false)) %}
   <a href="/"{% if path == '/' %} aria-current="page"{% endif %}>Home</a>
   <a href="/activity"{% if path == '/activity' or active == 'activity' %} aria-current="page"{% endif %}>Activity</a>
   <a href="/upload"{% if path == '/upload' %} aria-current="page"{% endif %}>Upload</a>
@@ -23,12 +22,13 @@
     <details class="fn-disclosure fn-quick-capture fab">
       <summary>Quick upload</summary>
       <div class="fn-capture-menu">
-        <button class="btn btn-outline-secondary" type="button" data-capture-picker data-input-id="capture-camera-input"{% if capture_disabled %} disabled{% endif %}>Take photo</button>
+        {% if capture_read_only %}<p class="form-text">Uploads are unavailable in read-only mode.</p>{% endif %}
+        <button class="btn btn-outline-secondary" type="button" data-capture-picker data-input-id="capture-camera-input"{% if capture_read_only %} disabled{% endif %}>Take photo</button>
         <label class="visually-hidden" for="capture-camera-input">Take a receipt photo</label>
-        <input id="capture-camera-input" class="capture-file-input" type="file" name="files" accept="image/*" capture="environment" data-capture-input data-source="camera" data-intent="receipt"{% if capture_disabled %} disabled{% endif %}>
-        <button class="btn btn-outline-secondary" type="button" data-capture-picker data-input-id="capture-files-input"{% if capture_disabled %} disabled{% endif %}>Upload files</button>
+        <input id="capture-camera-input" class="capture-file-input" type="file" name="files" accept="image/*" capture="environment" data-capture-input data-source="camera" data-intent="receipt"{% if capture_read_only %} disabled{% endif %}>
+        <button class="btn btn-outline-secondary" type="button" data-capture-picker data-input-id="capture-files-input"{% if capture_read_only %} disabled{% endif %}>Upload files</button>
         <label class="visually-hidden" for="capture-files-input">Upload receipt files</label>
-        <input id="capture-files-input" class="capture-file-input" type="file" name="files" accept="image/*,application/pdf" multiple data-capture-input data-source="file" data-intent="receipt"{% if capture_disabled %} disabled{% endif %}>
+        <input id="capture-files-input" class="capture-file-input" type="file" name="files" accept="image/*,application/pdf" multiple data-capture-input data-source="file" data-intent="receipt"{% if capture_read_only %} disabled{% endif %}>
         <noscript><a href="/upload">Open upload page</a></noscript>
       </div>
     </details>

@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 from ...config import get_settings
 from ...db import engine, repo_captures, repo_documents, repo_import_runs, repo_jobs
@@ -14,6 +14,7 @@ from ...ingest.storage import (
     ClientCaptureConflict,
     InvalidClientCaptureId,
     capture,
+    verified_replay_status,
 )
 from ..templating import templates
 
@@ -79,9 +80,15 @@ def upload_page(
     )
 
 
+def _require_writable_upload() -> None:
+    if get_settings().read_only:
+        raise HTTPException(403, "read_only")
+
+
 @router.post("/upload", response_class=HTMLResponse)
 async def upload(request: Request, files: list[UploadFile] = File(...)):
     settings = get_settings()
+    _require_writable_upload()
     # Every upload becomes a run so the batch has a durable URL to come back to,
     # even when it is a single file.
     with engine.write_tx(settings.db_path) as conn:
@@ -183,14 +190,27 @@ async def create_capture(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
-        result = capture(
-            raw=raw,
-            original_name=file.filename or "capture",
-            channel="web",
-            declared_mime=file.content_type,
-            client_capture_id=client_capture_id,
-            source_metadata=metadata,
-        )
+        settings = get_settings()
+        if settings.read_only:
+            # A lost ACK is recoverable even while new writes (including blob
+            # repair and replay telemetry) are paused.
+            with engine.read_conn(settings.db_path) as conn:
+                status = verified_replay_status(conn, client_capture_id, raw)
+            if status is None:
+                raise HTTPException(503, "Uploads are paused in read-only mode.")
+            replayed = True
+        else:
+            result = capture(
+                raw=raw,
+                original_name=file.filename or "capture",
+                channel="web",
+                declared_mime=file.content_type,
+                client_capture_id=client_capture_id,
+                source_metadata=metadata,
+            )
+            with engine.read_conn(settings.db_path) as conn:
+                status = repo_captures.submission_status(conn, result["client_capture_id"])
+            replayed = result["replayed"]
     except InvalidClientCaptureId as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ClientCaptureConflict as exc:
@@ -201,21 +221,16 @@ async def create_capture(
             detail="capture original is not durably stored",
         ) from exc
 
-    settings = get_settings()
-    with engine.read_conn(settings.db_path) as conn:
-        status = repo_captures.submission_status(
-            conn, result["client_capture_id"]
-        )
     if status is None:  # commit acknowledgement must never be guessed
         raise HTTPException(status_code=503, detail="durable capture acknowledgement unavailable")
     return JSONResponse(
         {
             **status,
-            "replayed": bool(result.get("replayed")),
+            "replayed": replayed,
             "status_url": str(
                 request.url_for(
                     "capture_status",
-                    client_capture_id=result["client_capture_id"],
+                    client_capture_id=status["client_capture_id"],
                 )
             ),
         }
@@ -233,6 +248,7 @@ def capture_client_event(
     sequence_no: int = Form(1),
 ):
     """Record the phone-observed durable acknowledgement without document data."""
+    _require_writable_upload()
     settings = get_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
@@ -296,6 +312,12 @@ async def share_target_fallback(
     IndexedDB before upload. This fallback still commits each original before
     redirecting and passes opaque capture ids to the status page.
     """
+    if get_settings().read_only:
+        # Unlike the worker, this multipart fallback has no device outbox.
+        return PlainTextResponse(
+            "Read-only mode: no shared files were saved. Keep the originals and share again when uploads resume.",
+            status_code=403,
+        )
     capture_ids: list[str] = []
     metadata = _source_metadata(
         source="share",
