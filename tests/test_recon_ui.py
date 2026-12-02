@@ -205,6 +205,10 @@ def test_recon_page_lists_needs_review_line_and_candidate(app_env):
     assert r.status_code == 200
     assert "jan-statement.pdf" in r.text
     assert "SYNTHETIC MARKET" in r.text
+    # Empty credit and coverage sections must not precede real work.
+    for heading in ("Money in to explain", "Matched vs unmatched spend", "Planning evidence"):
+        assert r.text.index("Confirm match</button>") < r.text.index(f"<h2>{heading}")
+        assert r.text.index("<h2>Reconciled statements") < r.text.index(f"<h2>{heading}")
     assert "weekly groceries" in r.text  # candidate txn description
     assert "SYNTHETIC_CARD_9001" in r.text  # candidate account name
 
