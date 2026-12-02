@@ -158,7 +158,7 @@ def test_recurring_payment_deltas_detect_meaningful_changes_only(app_env):
         {"label": "2026-06", "transaction_ids": card["current_transaction_ids"]},
     ]
     assert card["current_action"] is None
-    assert card["current_action_label"] == "needs review"
+    assert card["current_action_label"] == "open"
 
 
 def test_recurring_views_exclude_unknown_and_transfer_flows(app_env):
@@ -232,10 +232,9 @@ def test_insights_page_renders_recurring_changes(app_env):
     assert "Koodo increased from $46.33 to $52.10" in body
     assert "Your Koodo recurring payment increased by $5.77 (12.5%)" in body
     assert "recurring_price_increase" in body
-    assert "high confidence" in body
+    assert "High confidence" in body
     assert "Suggested action: Review the monthly budget impact" in body
-    assert "Review status:" in body
-    assert "needs review" in body
+    assert "Suggestion status: <strong>open</strong>" in body
     assert 'action="/insights/cards/action"' in body
     assert f'name="card_key" value="{card["card_key"]}"' in body
     assert 'value="accepted"' in body
