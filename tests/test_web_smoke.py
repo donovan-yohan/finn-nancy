@@ -93,11 +93,11 @@ def test_dashboard_discloses_transactions_excluded_from_totals(sample_db, monkey
 
     response = _client(sample_db, monkeypatch).get("/")
     assert response.status_code == 200
-    assert "1 transaction is excluded from these totals because flow meaning or required provenance is incomplete." in response.text
+    assert "1 transaction isn’t in these totals yet." in response.text
     totals = re.search(r'<section class="home-stats"[^>]*>(.*?)</section>', response.text, re.S)
     assert totals is not None
     assert re.findall(r'<a class="stat-number"[^>]*>(.*?)</a>', totals[1]) == ['$0.00', '$0.00', '$0.00']
-    assert "Review excluded movements" in response.text
+    assert "Review transactions" in response.text
     assert 'href="/activity?semantic_review=1&amp;date_from=2026-06-01&amp;date_to=2026-06-30"' in response.text
 
 

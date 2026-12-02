@@ -238,14 +238,34 @@ def assertions_through(
     return dict(by_account)
 
 
-def close_evidence(conn: sqlite3.Connection, *, month: str) -> dict[str, Any]:
+def _exceptions_at_close(conn: sqlite3.Connection, snapshot_id: int) -> list[dict[str, Any]]:
+    # Only the acknowledgement consumed by close_period belongs to the freeze.
+    # Later acknowledgements and withdrawals share the exception, not the receipt.
+    return [dict(row) for row in conn.execute(
+        """SELECT e.id, e.exception_type, e.subject_kind, e.subject_id, e.reason,
+                  e.amount_cents, e.evidence_json != '{}' AS has_evidence,
+                  a.id AS acknowledgement_id, a.actor AS acknowledgement_actor,
+                  a.reason AS acknowledgement_reason
+           FROM period_close_snapshots s
+           JOIN period_close_exceptions e ON e.cycle_id=s.cycle_id
+           LEFT JOIN period_close_acknowledgements a ON a.exception_id=e.id
+               AND a.source_preclose_acknowledgement_id IS NOT NULL AND a.event_kind='acknowledged'
+           WHERE s.id=? ORDER BY e.exception_type, e.subject_kind, e.subject_id, e.id""",
+        (snapshot_id,),
+    )]
+
+
+def close_evidence(conn: sqlite3.Connection, *, month: str, at_close: bool = False) -> dict[str, Any]:
     state = repo_period_policy.get_state(conn, month)
     history = repo_period_policy.list_snapshot_history(conn, month)
-    current_exceptions = repo_period_policy.list_current_exceptions(conn, month)
     current_snapshot = next(
         (dict(row) for row in history if int(row["is_current"]) == 1),
         None,
     )
+    if at_close:
+        exceptions = _exceptions_at_close(conn, current_snapshot["snapshot_id"]) if current_snapshot else []
+    else:
+        exceptions = repo_period_policy.list_current_exceptions(conn, month)
     return {
         "state": "open" if state is None else str(state["state"]),
         "cycle_id": None if state is None else int(state["cycle_id"]),
@@ -256,7 +276,7 @@ def close_evidence(conn: sqlite3.Connection, *, month: str) -> dict[str, Any]:
         ),
         "snapshot_is_current": current_snapshot is not None,
         "snapshot": current_snapshot,
-        "exceptions": current_exceptions,
+        "exceptions": exceptions,
     }
 
 

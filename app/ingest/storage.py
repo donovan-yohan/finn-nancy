@@ -162,6 +162,30 @@ def _ensure_blob(path: Path, raw: bytes, expected_sha256: str) -> bool:
     return True
 
 
+def _replay_document_id(submission, sha256: str) -> int:
+    if submission["sha256"] != sha256:
+        raise ClientCaptureConflict("client_capture_id already belongs to different content")
+    if submission["source_document_id"] is None:
+        raise ClientCaptureConflict("client_capture_id belongs to a removed capture")
+    return int(submission["source_document_id"])
+
+
+def verified_replay_status(conn, client_capture_id: str, raw: bytes) -> dict | None:
+    """Verify an existing receipt without repairing a blob or recording telemetry."""
+    capture_id = normalize_client_capture_id(client_capture_id)
+    if capture_id is None:
+        raise InvalidClientCaptureId("client_capture_id must be a UUID")
+    status = repo_captures.submission_status(conn, capture_id)
+    if status is None:
+        return None
+    sha = hashlib.sha256(raw).hexdigest()
+    doc = repo_documents.get_document(conn, _replay_document_id(status, sha))
+    if (doc is None or doc["sha256"] != sha
+            or not _blob_matches(blob_abspath(doc["storage_ref"]), sha)):
+        raise BlobDurabilityError("capture original is not durably stored")
+    return status
+
+
 def _existing_result(
     conn,
     *,
@@ -227,33 +251,22 @@ def capture(*, raw: bytes, original_name: str, channel: str,
                     if client_capture_id is not None:
                         submission = repo_captures.get_submission(conn, client_capture_id)
                         if submission is not None:
-                            if submission["sha256"] != sha:
-                                raise ClientCaptureConflict(
-                                    "client_capture_id already belongs to different content"
-                                )
-                            if submission["source_document_id"] is None:
-                                raise ClientCaptureConflict(
-                                    "client_capture_id belongs to a removed capture"
-                                )
-                            submission_doc = repo_documents.get_document(
-                                conn, int(submission["source_document_id"])
-                            )
+                            source_document_id = _replay_document_id(submission, sha)
+                            submission_doc = repo_documents.get_document(conn, source_document_id)
                             if submission_doc is None:
                                 raise BlobDurabilityError(
                                     "capture document is missing"
                                 )
                             _claim_deterministic_statement_source(
                                 conn,
-                                source_document_id=int(
-                                    submission["source_document_id"]
-                                ),
+                                source_document_id=source_document_id,
                                 existing_kind=str(submission_doc["kind"]),
                                 forced_kind=forced_kind,
                                 enqueue_ingest=enqueue_ingest,
                             )
                             result = _existing_result(
                                 conn,
-                                source_document_id=int(submission["source_document_id"]),
+                                source_document_id=source_document_id,
                                 sha256=sha,
                                 raw=raw,
                                 client_capture_id=client_capture_id,
@@ -265,15 +278,13 @@ def capture(*, raw: bytes, original_name: str, channel: str,
                             repo_captures.record_replay(
                                 conn,
                                 capture_id=client_capture_id,
-                                source_document_id=int(submission["source_document_id"]),
+                                source_document_id=source_document_id,
                             )
                             if (source_metadata or {}).get("client_attempts") is not None:
                                 repo_captures.record_client_attempts(
                                     conn,
                                     capture_id=client_capture_id,
-                                    source_document_id=int(
-                                        submission["source_document_id"]
-                                    ),
+                                    source_document_id=source_document_id,
                                     lifetime_attempts=int(
                                         source_metadata["client_attempts"]
                                     ),

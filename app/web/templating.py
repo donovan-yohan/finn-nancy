@@ -7,11 +7,13 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 
+from ..config import get_settings
 from .filters import money
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+templates.env.globals["web_capture_read_only"] = lambda: get_settings().read_only
 templates.env.filters["money"] = money
 
 
@@ -31,7 +33,6 @@ def _pending_action_count(context) -> int:
         if cached is not None:
             return cached
     try:
-        from ..config import get_settings
         from ..db import engine, repo_actions
 
         settings = get_settings()

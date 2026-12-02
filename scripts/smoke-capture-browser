@@ -45,7 +45,8 @@ mkdir -p "$DATA_DIR"
   export TELEGRAM_BOT_TOKEN=""
   export TELEGRAM_CHAT_ID=""
   export INBOX_DIR=""
-  exec uv run --project "$REPO" --frozen fn serve --db "$DB_PATH" --addr "$ADDR"
+  exec uv run --project "$REPO" --frozen uvicorn --app-dir "$REPO/tests/browser" \
+    capture_mode_fixture:app --host 127.0.0.1 --port "$port"
 ) >"$SERVER_LOG" 2>&1 &
 SERVER_PID="$!"
 
@@ -72,7 +73,7 @@ fi
   cd "$REPO"
   CHROMIUM_BIN="${CHROMIUM_BIN:-chromium}" \
     node tests/browser/capture_smoke.cjs \
-      "$BASE_URL" app/web/static/icon-192.png
+      "$BASE_URL" app/web/static/icon-192.png "$SMOKE_DIR/read-only"
 )
 
 uv run --project "$REPO" --frozen python - "$DB_PATH" <<'PY'
@@ -89,7 +90,7 @@ try:
           (SELECT COUNT(*) FROM jobs WHERE type='ingest_document')
         """
     ).fetchone()
-    if counts != (22, 22, 22):
+    if counts != (23, 23, 23):
         raise SystemExit(
             "capture retry duplicated a durable effect: "
             f"submissions={counts[0]} documents={counts[1]} ingest_jobs={counts[2]}"

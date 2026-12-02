@@ -43,7 +43,11 @@ def test_upload_page_renders_durable_accessible_capture(app_env):
 
     parser = CaptureControlParser()
     parser.feed(r.text)
-    assert len(parser.capture_buttons) == 2
+    # The page and Quick upload share the camera input; neither owns another submission.
+    assert [button["data-input-id"] for button in parser.capture_buttons].count("capture-camera-input") == 2
+    camera, = (field for field in parser.file_inputs if field.get("id") == "capture-camera-input")
+    assert camera["capture"] == "environment" and camera["data-source"] == "camera"
+    assert camera["accept"] == "image/*" and "multiple" not in camera
     assert all(button.get("type") == "button" for button in parser.capture_buttons)
     assert parser.capture_forms == [
         {
@@ -59,6 +63,74 @@ def test_upload_page_renders_durable_accessible_capture(app_env):
             }
         ]
     assert any(file_input.get("id") == "capture-page-files" for file_input in parser.file_inputs)
+
+
+def test_read_only_disables_new_pickers_but_keeps_outbox_and_status(app_env, monkeypatch):
+    from app.config import get_settings
+
+    client = _client()
+    for read_only in (False, True, False):
+        monkeypatch.setenv("READ_ONLY", str(read_only))
+        get_settings.cache_clear()
+        for path in ("/upload", "/processing", "/insights"):
+            page = client.get(path)
+            assert page.status_code == 200
+            controls = CaptureControlParser()
+            controls.feed(page.text)
+            assert len(controls.capture_buttons) >= 2
+            assert len(controls.file_inputs) >= 2
+            assert all(("disabled" in item) == read_only
+                       for item in controls.capture_buttons + controls.file_inputs)
+            if path == "/upload":
+                assert bool(controls.capture_forms) == (not read_only)
+                assert 'href="/processing"' in page.text
+            if path == "/processing":
+                assert 'id="capture-center"' in page.text
+                assert ('<a class="btn btn-primary" href="/upload">' in page.text) == (not read_only)
+
+
+def test_read_only_capture_writes_wait_for_writable_mode(app_env, monkeypatch, make_jpeg):
+    from app.config import get_settings
+    from app.db import engine
+
+    client = _client()
+    original = ("generated.jpg", make_jpeg(), "image/jpeg")
+    capture_id = str(uuid4())
+    capture = client.post("/captures", data={"client_capture_id": capture_id}, files={"file": original})
+    assert capture.json()["durable"] is True
+    event_url = f"/captures/{capture_id}/client-event"
+
+    def counts():
+        with engine.read_conn(app_env) as conn:
+            return tuple(conn.execute("""SELECT
+                (SELECT COUNT(*) FROM capture_submissions), (SELECT COUNT(*) FROM import_runs),
+                (SELECT COUNT(*) FROM source_documents), (SELECT COUNT(*) FROM jobs),
+                (SELECT COUNT(*) FROM capture_events WHERE event_kind='durable_ack')
+            """).fetchone())
+
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    before = counts()
+    new_id = str(uuid4())
+    refused = client.post("/captures", data={"client_capture_id": new_id}, files={"file": original})
+    assert refused.status_code == 503
+    assert client.get(f"/captures/{new_id}").status_code == 404
+    assert client.post("/upload", files={"files": original}).status_code == 403
+    share = client.post("/share-target", files={"files": original}, follow_redirects=False)
+    assert share.status_code == 403 and "location" not in share.headers
+    assert "share again" in share.text.lower()
+    assert client.post(event_url, data={"duration_ms": 12}).status_code == 403
+    assert counts() == before
+
+    monkeypatch.setenv("READ_ONLY", "false")
+    get_settings.cache_clear()
+    assert client.post("/captures", data={"client_capture_id": new_id}, files={"file": original}).json()["durable"]
+    assert client.post("/upload", files={"files": original}).status_code == 200
+    shared = client.post("/share-target", files={"files": original}, follow_redirects=False)
+    assert shared.status_code == 303
+    assert client.post(event_url, data={"duration_ms": 12}).json() == {"recorded": True}
+    # Distinct occurrences share the original document/job; ordinary upload owns one run.
+    assert counts() == (before[0] + 3, before[1] + 1, before[2], before[3], before[4] + 1)
 
 
 def test_capture_shortcut_context_is_bounded_and_camera_ready(app_env):

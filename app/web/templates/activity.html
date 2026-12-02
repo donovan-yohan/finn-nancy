@@ -7,7 +7,7 @@
   <a class="btn btn-finn" href="/txn/new">Add transaction</a>
 </header>
 
-<form class="tx-filters" action="/activity" method="get"
+<form id="activity-filters" class="tx-filters" action="/activity" method="get"
       hx-get="/transactions" hx-target="#tx" hx-swap="innerHTML"
       hx-trigger="submit, change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms">
   <div class="tx-toolbar">
@@ -19,7 +19,11 @@
     </div>
     <button class="btn btn-outline-secondary" type="submit">Apply filters</button>
     <a class="btn btn-link" href="/activity">Clear filters</a>
+    {% if can_manage_views and not save_error %}
+    <button class="btn btn-outline-secondary" formaction="/activity/save-view" formmethod="post" type="submit"{% if resumed %} autofocus{% endif %}>Save filters for household…</button>
+    {% endif %}
   </div>
+  {% if can_manage_views and save_error %}<p>{{ save_error }} <a href="/activity">Clear filters</a> to save a new view.</p>{% endif %}
   <details class="tx-filter-details"{% if filters.category_id or filters.account_id or filters.flow_kind or filters.date_from or filters.date_to or filters.semantic_review %} open{% endif %}>
     <summary>Filters</summary>
     <div class="tx-filter-fields">
@@ -66,6 +70,30 @@
   {% endif %}
 </form>
 
+<details class="fn-disclosure activity-saved" id="saved-views">
+  <summary>Saved views{% if saved_views %} ({{ saved_views|length }}){% endif %}</summary>
+  {% for view in saved_views %}
+  <div class="activity-view-row">
+    <a class="btn btn-link" href="/activity/views/{{ view.id }}">{{ view.name }}</a>
+    {% if can_manage_views %}
+    <details class="fn-disclosure">
+      <summary aria-label="Manage {{ view.name }}">Manage</summary>
+      <form action="/activity/views/{{ view.id }}/rename" method="post" class="fn-actions">
+        <input type="hidden" name="revision" value="{{ view.revision }}">
+        <label class="form-label" for="rename-{{ view.id }}">View name</label>
+        <input class="form-control" id="rename-{{ view.id }}" name="name" value="{{ view.name }}" maxlength="80" required>
+        <button class="btn btn-outline-secondary" type="submit">Rename</button>
+      </form>
+      <form action="/activity/views/{{ view.id }}/delete" method="post" onsubmit="return confirm('Delete this saved view for everyone in the household?')">
+        <input type="hidden" name="revision" value="{{ view.revision }}">
+        <button class="btn btn-link" type="submit">Delete view</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+  {% else %}<p class="fn-muted">No saved views yet.</p>{% endfor %}
+</details>
+{% if opened_view %}<p class="tx-scope" id="opened-view">Saved view: <strong>{{ opened_view }}</strong></p>{% endif %}
 {% if pending_flow_review_count %}
 <details class="fn-disclosure activity-review">
   <summary>{{ pending_flow_review_count }} {{ 'transaction needs' if pending_flow_review_count == 1 else 'transactions need' }} accounting review</summary>
@@ -91,6 +119,19 @@
   var error = document.getElementById('activity-read-error');
   var loading = document.getElementById('activity-loading');
   var target = document.getElementById('tx');
+  if (location.hash === '#saved-views') document.getElementById('saved-views').open = true;
+  // This submitter navigates with a native POST (also without JavaScript),
+  // not the HTMX result fragment. It includes the live controls, never a cursor.
+  form.addEventListener('submit', function (event) {
+    if (event.submitter?.hasAttribute('formaction')) event.stopImmediatePropagation();
+    else detachView();
+  }, true);
+  function detachView() {
+    var label = document.getElementById('opened-view');
+    if (label) label.hidden = true;
+  }
+  form.addEventListener('input', detachView);
+  form.addEventListener('change', detachView);
   var failedControl = null;
   var appendAnchor = null;
   var activeRead = null;

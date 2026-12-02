@@ -129,3 +129,26 @@ def generated_workspace(root: Path) -> FastAPI:
 
     socket.socket.connect = local_connect
     return app
+
+
+def generated_home_workspace(root: Path) -> FastAPI:
+    """Gate already-rendered March responses in the isolated Home browser task."""
+    import asyncio
+
+    app = generated_workspace(root)
+    hold = root / 'hold-march'
+    receipts = root / 'march-gets'
+
+    @app.middleware('http')
+    async def observe_month(request, call_next):
+        response = await call_next(request)
+        if (request.method == 'GET' and request.url.path == '/'
+                and request.url.query == 'month=2026-03' and response.status_code == 200):
+            with receipts.open('a') as receipt:
+                receipt.write('GET March\n')
+            async with asyncio.timeout(15):
+                while hold.exists():
+                    await asyncio.sleep(.01)
+        return response
+
+    return app

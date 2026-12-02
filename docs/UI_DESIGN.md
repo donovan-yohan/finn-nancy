@@ -2,7 +2,7 @@
 
 ## Foundation and ownership
 
-All 41 current Jinja templates belong to one application-wide foundation, including
+All current Jinja templates belong to one application-wide foundation, including
 secondary destinations and the separate Sandbox app. This is structural adoption,
 not a claim that every financial state, device or browser has been accepted.
 [DESIGN.md](../DESIGN.md) describes the system and portable exports.
@@ -28,7 +28,7 @@ warning, with parity tests against the portable exports. See DESIGN.md.
 | Activity, `activity.css` | `dashboard`, `activity`, `txn_form` | `transactions_partial` |
 | Capture, `capture.css` | `upload`, `processing`, `structured_import`, `import_run` | `_upload_results`, `_doc_status`, `_import_run_status` |
 | Evidence, `evidence.css` | `review`, `recon_review`, `statement_review`, `statement_source` | `_coverage_breakdown` |
-| Close/report, `close-report.css` | `close`, `period_statement` | None |
+| Close/report, `close-report.css` | `close`, `period_statement`, `month_comparison` | None |
 | Nancy, `nancy.css` | `insights`, `categories`, `goals`, `goals_close`, `chat` | None |
 | Management, `manage.css` | `manage`, `backlog`, `approvals` | `_backlog_job` |
 | Banking, `banking.css` | `banking_feed`, `banking_review`, `connections_notice`, `sandbox_shell`, `connections`, `sandbox_activity`, `sandbox_accounts`, `sandbox_overview`, `sandbox_unavailable` | Sandbox children inherit `sandbox_shell` |
@@ -157,8 +157,24 @@ until committed server acknowledgement permits Saved. Stable capture IDs, retrie
 offline reload recovery and server processing continue when Processing is not open.
 A toast is not a durable queue. Suppress an acknowledged local display duplicate
 only when its server record is visible; never suppress a device-owned original.
-Server history is paginated with unfinished documents first. Retry/review remain
-available. Saved does not mean parsed, reconciled, categorized or closed.
+Server history is paginated with unfinished documents first. Before opening a review,
+show the time the file was saved, its stable file number and any receipt merchant
+in both the row and the action’s accessible name. Back to Processing locates the
+original in the current list, even if it moved pages or finished processing; if the
+original left the list, focus an explanation instead of a namesake. Saved does not
+mean parsed, reconciled, categorized or closed.
+
+In read-only mode, new web uploads and client telemetry cannot be committed.
+Processing and the device outbox stay available. An identical POST may recover
+its lost acknowledgement only if the committed ID, submitted bytes and stored
+original agree. Other pending originals use the existing bounded retries; keep
+the original and use Retry if the automatic budget runs out.
+
+An installed share target can retain files locally **after** the service worker
+commits them to the device outbox. If the OS hands a file to the online fallback
+instead, there is no device outbox copy. A refusal before custody cannot preserve
+that handoff or retry it later: keep the original in the source app and share
+again when uploads resume.
 
 Appearance follows the system by default with explicit Light/Dark choices. Its
 non-financial cookie is independent of capture, financial and session storage.
@@ -172,6 +188,18 @@ Buttons name an action, labels identify fields, helpers change entry decisions.
 Keep labels above fields and errors/recovery beside the affected control. Remove
 synonymous eyebrows, duplicate headings, routine enabled-state narration and
 implementation commentary. Do not replace them with decorative badges or panels.
+
+Put the consequence beside the next action. On Home, use “2 transactions aren’t
+in these totals yet.” with “Review transactions” linking to those rows in that
+month. Don’t make people decode “flow meaning or required provenance”; retain the
+actual amount, known accounting flow and linked evidence on each row.
+
+Remove a confirmation when it only repeats a read-only choice: choosing a month
+opens its Home totals without a separate View click. Keep a working GET form
+without JavaScript. Focus, arrow browsing and Back must not submit a new choice.
+Never apply this shortcut to a booking, approval or other write. With a private
+locked `.venv` and task-owned `TMPDIR`, run the generated Chromium task:
+`node tests/browser/workspace_ui.cjs --home-month-only`.
 
 | Term | Meaning |
 | --- | --- |

@@ -6,7 +6,7 @@ from app.db import engine, migrate
 def test_033_adds_versioned_import_and_multiset_identity_schema(tmp_path):
     path = tmp_path / "structured.sqlite"
     applied = migrate.init_db(path)
-    assert applied[-11:] == [
+    assert applied[applied.index("035_merchant_resolution_knowledge.sql"):] == [
         "035_merchant_resolution_knowledge.sql",
         "036_period_policy.sql",
         "037_import_runs.sql",
@@ -17,6 +17,8 @@ def test_033_adds_versioned_import_and_multiset_identity_schema(tmp_path):
         "042_household_onboarding.sql",
         "043_bank_link_checks.sql",
         "044_rogers_alerts.sql",
+        "045_activity_views.sql",
+        "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
     ]
     assert migrate.init_db(path) == []

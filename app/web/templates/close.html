@@ -12,6 +12,9 @@
     {{- formatted -}}
   {%- endif -%}
 {%- endmacro %}
+{% macro policy_link(account_id, month) -%}
+  <a class="close-report-link" href="/manage/accounts/{{ account_id }}/statement-policy?month={{ month }}#policy-review" aria-describedby="policy-account-{{ account_id }}">View account policy</a>
+{%- endmacro %}
 {% block content %}
 <header class="fn-page-head close-hero">
   <div>
@@ -185,6 +188,7 @@
     <div class="close-exception-list">
       {% for item in exceptions %}
       {% set exception_id = item.get('id') %}
+      {% set policy_account = policy_blockers.get(item.subject_id) if item.exception_type == 'missing_statement' else none %}
       <article
         id="close-exception-{{ exception_id or loop.index }}"
         class="close-exception exception-{{ item.exception_type | replace('_', '-') }}"
@@ -194,7 +198,7 @@
         <div class="close-exception-head">
           <div>
             <p class="close-report-label">{{ item.exception_type | replace('_', ' ') }}</p>
-            <h3>{{ item.reason }}</h3>
+            <h3{% if policy_account %} id="policy-account-{{ policy_account }}" tabindex="-1"{% endif %}>{{ item.reason }}</h3>
             {% if item.get('display_title') %}
             <p class="fn-muted close-exception-descriptor">{{ item.get('display_title') }}</p>
             {% endif %}
@@ -228,7 +232,9 @@
           </div>
         </dl>
         <div class="fn-actions close-exception-actions">
-          {% if item.resolution_href %}
+          {% if policy_account %}
+          {{ policy_link(policy_account, selected_month) }}
+          {% elif item.resolution_href %}
           <a class="close-report-link" href="{{ item.resolution_href }}">
             {{ 'View resolution path' if locked else 'Resolve before close' }}
           </a>
@@ -516,7 +522,7 @@
           {% for row in statement_matrix %}
           <tr id="statement-expectation-{{ row.account_id }}">
             <td data-label="Account">
-              <strong>{{ row.account_name }}</strong>
+              <strong{% if (row.account_id ~ ':' ~ selected_month) not in policy_blockers %} id="policy-account-{{ row.account_id }}" tabindex="-1"{% endif %}>{{ row.account_name }}</strong>
               <span class="fn-muted d-block">{{ row.institution or row.account_kind }}</span>
             </td>
             <td data-label="Requirement">{{ row.requirement_state | replace('_', ' ') }}</td>
@@ -530,7 +536,7 @@
             </td>
             <td data-label="Action">
               {% if row.requirement_state == 'unconfigured' %}
-              <a class="close-report-link" href="/manage">Configure policy</a>
+              {{ policy_link(row.account_id, selected_month) }}
               {% elif row.materialized and row.requirement_state == 'required'
                         and row.lifecycle_state == 'expected'
                         and row.document_count == 0 and not locked %}

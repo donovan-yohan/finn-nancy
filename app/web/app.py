@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from ..api.middleware import ApiGuardMiddleware
-from ..api.authority import RequestAuthorityMiddleware, unhandled_error_response
+from ..api.authority import RequestAuthorityMiddleware, configure_server_logging, unhandled_error_response
 from ..api.routes import router as api_router
 from ..api.finance_routes import router as finance_router
 from ..banking.completion import run_link_completion
@@ -22,6 +23,7 @@ from ..db import engine, repo_embeddings
 from ..llm.warm import warm
 from ..workers.runner import run_worker
 from .routes.actions import router as actions_router
+from .routes.activity_views import router as activity_views_router
 from .routes.backlog import router as backlog_router
 from .routes.chat import router as chat_router
 from .routes.close import router as close_router
@@ -114,6 +116,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    configure_server_logging()
     app = FastAPI(title="finn-nancy", docs_url=None, redoc_url=None, lifespan=lifespan)
     settings = get_settings()
     banking = BankingService(
@@ -127,6 +130,8 @@ def create_app() -> FastAPI:
         read_only=lambda: get_settings().read_only,
         home_currency=settings.home_currency,
     )
+    # A server restart invalidates pending confirmations, not saved views.
+    app.state.activity_preview_key = secrets.token_bytes(32)
     app.state.banking_service = banking
     app.state.rogers_mailbox = RogersMailbox()
     app.add_middleware(ApiGuardMiddleware)
@@ -134,6 +139,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(Exception, unhandled_error_response)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(actions_router)
+    app.include_router(activity_views_router)
     app.include_router(backlog_router)
     app.include_router(api_router)
     app.include_router(finance_router)

@@ -174,7 +174,7 @@ def serve(
     host, _, port = bind.rpartition(":")
     from .web.app import create_app
 
-    uvicorn.run(create_app(), host=host or "127.0.0.1", port=int(port))
+    uvicorn.run(create_app(), host=host or "127.0.0.1", port=int(port), access_log=False)
 
 
 @app.command()
