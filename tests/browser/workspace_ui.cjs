@@ -95,9 +95,11 @@ function inspectPage() {
 }
 
 async function main() {
+  const homeOnly=process.argv.includes('--home-month-only');
   const interactionsOnly=process.argv.includes('--interactions-only');
   const sweepOnly=process.argv.includes('--sweep-only');
-  assert.ok(!(interactionsOnly&&sweepOnly),'Choose interactions-only or sweep-only, not both');
+  assert.ok([homeOnly,interactionsOnly,sweepOnly].filter(Boolean).length<=1,'Choose one browser task');
+  if(homeOnly)assert.ok(process.env.TMPDIR,'Set TMPDIR to task-owned scratch');
   // Optional exact manifest routes, not substrings. Default always sweeps every route.
   const requested=process.env.WORKSPACE_ROUTES?JSON.parse(process.env.WORKSPACE_ROUTES):null;
   if(requested)assert.ok(Array.isArray(requested)&&requested.length&&requested.every(v=>typeof v==='string'),'WORKSPACE_ROUTES must be a nonempty JSON string array');
@@ -136,7 +138,7 @@ async function main() {
     }
   };
   function save() {
-    fs.writeFileSync(path.join(artifacts,'workspace-browser.json'),JSON.stringify({kind:'generated Chromium canonical workspace',mode:interactionsOnly?'interactions-only':sweepOnly?'sweep-only':'all',filtered:!!requested,manifestRoutes:manifest?.routes,selectedRoutes:requested||manifest?.routes,cases,issues,errors,external,timedOut},null,2));
+    fs.writeFileSync(path.join(artifacts,'workspace-browser.json'),JSON.stringify({kind:'generated Chromium canonical workspace',mode:homeOnly?'home-month-only':interactionsOnly?'interactions-only':sweepOnly?'sweep-only':'all',filtered:homeOnly||!!requested,manifestRoutes:manifest?.routes,selectedRoutes:homeOnly?['/','/activity']:requested||manifest?.routes,cases,issues,errors,external,timedOut},null,2));
     fs.writeFileSync(path.join(artifacts,'workspace-density.json'),JSON.stringify(density,null,2));
     fs.writeFileSync(path.join(artifacts,'workspace-interactions.json'),JSON.stringify(interactions,null,2));
   }
@@ -225,6 +227,17 @@ async function main() {
     function record(appearance,width,route,state,result) {
       const entry={appearance,width,route,state,...result};cases.push(entry);
       if(result.overflow||result.offenders.length||result.targets.length||result.smallFoundation.length||result.unnamedScrollers.length||result.current!==1||result.main!==1||result.headings!==1||!result.shell||result.legacy||result.appearance!==appearance||result.theme!==appearance||result.bootstrapTheme!==appearance||result.background!==(appearance==='dark'?'rgb(0, 0, 0)':'rgb(255, 255, 255)'))issues.push(entry);
+    }
+    if(homeOnly) {
+      // Include committed WAL pages in the comparison, without checkpointing the fixture.
+      const dbDigest=()=>execFileSync(path.resolve('.venv/bin/python'),['-c',
+        "import hashlib,sqlite3,sys; con=sqlite3.connect(sys.argv[1]+'?mode=ro',uri=True); print(hashlib.sha256(con.serialize()).hexdigest())",
+        require('node:url').pathToFileURL(path.join(root,'data','workspace.sqlite')).href],{encoding:'utf8'}).trim();
+      const before=dbDigest();
+      const result=await require('./home_month.cjs')({cdp,base,click,screenshot});
+      assert.equal(dbDigest(),before);result.unchangedDatabase=before;
+      interactions.push(result);await drain();assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+      console.log(JSON.stringify(result));return;
     }
     // Every actual fixture destination, both appearances, all four viewports.
     for(const appearance of (interactionsOnly?[]:['dark','light'])) {
@@ -330,7 +343,7 @@ async function main() {
     assert.equal(await cdp.eval("document.querySelector('.tx-empty h2').textContent"),'No matching activity.');
     await click('.tx-empty a');await cdp.until("location.pathname==='/activity'&&location.search===''&&document.querySelectorAll('.tx-row').length===50");
     await visit('/');
-    await cdp.eval("document.querySelector('#home-month').value='2026-01';document.querySelector('.home-month').requestSubmit()");
+    await cdp.eval("const month=document.querySelector('#home-month');month.value='2026-01';month.dispatchEvent(new Event('change',{bubbles:true}))");
     await cdp.until("location.search==='?month=2026-01'&&document.readyState==='complete'&&document.querySelector('#home-month')?.value==='2026-01'");
     assert.ok(await cdp.eval("document.querySelector('.home-recent a.btn-link').href.includes('date_from=2026-01-01')"));
     await click('.fn-more > summary');

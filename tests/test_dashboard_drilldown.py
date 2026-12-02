@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 
 from app.api import service
-from app.db import engine, repo_merchant_knowledge as knowledge, views
+from app.db import engine, repo_documents, repo_merchant_knowledge as knowledge, views
 from app.db.repo_merchant_knowledge import Evidence
 
 
@@ -116,3 +116,39 @@ def test_spending_drilldown_does_not_show_income_or_unknown(app_env):
     shown = set(map(int, re.findall(r'id="transaction-(\d+)"', result.text)))
     assert shown == set(ids[:2])
     assert client.get('/activity?report_bucket=not-a-bucket').status_code == 400
+
+
+def test_review_transactions_link_shows_only_exclusions_in_selected_month(app_env):
+    rows = {}
+    for name, month, flow, cents in [
+        ('known purchase', '06', 'purchase', -1200),
+        ('unknown purpose', '06', 'unknown', -7500),
+        ('unlinked refund', '06', 'refund', 300),
+        ('older unknown', '05', 'unknown', -1100),
+    ]:
+        rows[name] = service.record_transaction(
+            amount_cents=cents, posted_on=f'2026-{month}-14', description='Generated ' + name,
+            flow_kind=flow, external_id='review-drill:' + name,
+        )['transaction_id']
+    from app.web.app import create_app
+    client = TestClient(create_app())
+    with engine.write_tx(app_env) as conn:
+        receipt = repo_documents.insert_source_document(
+            conn, kind='receipt', original_name='generated-refund.pdf', storage_ref='generated',
+            sha256='3' * 64, mime_type='application/pdf',
+        )
+        conn.execute('UPDATE transactions SET source_document_id=? WHERE id=?',
+                     (receipt, rows['unlinked refund']))
+    home = client.get('/?month=2026-06')
+    assert '2 transactions aren’t in these totals yet.' in home.text
+    link = re.search(r'href="([^"]+)">Review transactions</a>', home.text)
+    assert link is not None
+    activity = client.get(unescape(link[1]))
+    assert activity.status_code == 200
+    assert set(map(int, re.findall(r'id="transaction-(\d+)"', activity.text))) == {
+        rows['unknown purpose'], rows['unlinked refund'],
+    }
+    assert '<dt>Accounting flow</dt><dd>refund</dd>' in activity.text
+    assert '$3.00 CAD' in activity.text
+    assert f'href="/review/doc/{receipt}/file">Receipt: generated-refund.pdf' in activity.text
+    assert 'Review transactions</a>' not in client.get('/?month=2026-04').text

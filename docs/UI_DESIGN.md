@@ -169,6 +169,18 @@ Keep labels above fields and errors/recovery beside the affected control. Remove
 synonymous eyebrows, duplicate headings, routine enabled-state narration and
 implementation commentary. Do not replace them with decorative badges or panels.
 
+Put the consequence beside the next action. On Home, use “2 transactions aren’t
+in these totals yet.” with “Review transactions” linking to those rows in that
+month. Don’t make people decode “flow meaning or required provenance”; retain the
+actual amount, known accounting flow and linked evidence on each row.
+
+Remove a confirmation when it only repeats a read-only choice: choosing a month
+opens its Home totals without a separate View click. Keep a working GET form
+without JavaScript. Focus, arrow browsing and Back must not submit a new choice.
+Never apply this shortcut to a booking, approval or other write. With a private
+locked `.venv` and task-owned `TMPDIR`, run the generated Chromium task:
+`node tests/browser/workspace_ui.cjs --home-month-only`.
+
 | Term | Meaning |
 | --- | --- |
 | Activity / Transaction | Recorded canonical financial events with validated flow and splits |
