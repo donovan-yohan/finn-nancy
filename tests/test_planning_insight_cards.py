@@ -392,7 +392,8 @@ def test_missing_period_does_not_invent_a_reconcile_target(app_env, envelope):
     review, = Document(client.get("/insights?month=2026-03").text).root.all(
         "section", **{"aria-labelledby": "statement-review-heading"})
     if not envelope:
-        assert not review.all("a") and "Generated unscoped row" in review.text
+        assert not review.all("a")
+        assert f"Line #{line} (review unavailable)" in review.text and "Generated unscoped row" not in review.text
         return
     link, = review.all("a")
     assert link.attrs["href"] == f"/review/statement/{doc}#statement-line-{line}"

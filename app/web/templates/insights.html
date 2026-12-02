@@ -79,7 +79,7 @@
       <p><strong>Needs review</strong> · {{ card.body }}</p>
       {% for note in card.evidence_notes %}<p class="subtle">{{ note }}</p>{% endfor %}
       <div class="fn-actions">
-        {% for label, href in card.review_targets %}
+        {% for label, href in statement_review_navigation[card.card_key] %}
         {% if href %}<a class="fn-link-finn" href="{{ href }}">{{ label }}</a>{% else %}<span>{{ label }}</span>{% endif %}
         {% endfor %}
       </div>

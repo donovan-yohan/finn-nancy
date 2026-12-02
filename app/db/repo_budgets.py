@@ -1,6 +1,7 @@
 """Budget settings and SQL-backed insight read models."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import re
 import unicodedata
@@ -571,18 +572,10 @@ def _build_budget_overrun_card(conn: sqlite3.Connection, row: dict) -> dict:
 def _unmatched_statement_groups(conn: sqlite3.Connection, month: str) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT coverage.*, line.statement_period, expectation.period_month AS linked_period,
-               review.id AS statement_review_id, doc.kind AS document_kind
-        FROM v_statement_coverage_lines coverage
-        JOIN statement_lines line ON line.id=coverage.line_id
-        JOIN source_documents doc ON doc.id=coverage.source_document_id
-        LEFT JOIN statement_expectation_documents link
-          ON link.source_document_id=doc.id AND link.status='active'
-        LEFT JOIN account_statement_expectations expectation ON expectation.id=link.expectation_id
-        LEFT JOIN statement_reviews review ON review.source_document_id=doc.id
-        WHERE coverage.month = ? AND coverage.coverage_bucket = 'unmatched' AND coverage.spend_cents > 0
-        ORDER BY coverage.source_document_id, coverage.spend_cents DESC,
-                 coverage.posted_on DESC, coverage.line_id DESC
+        SELECT source_document_id, document_name, line_id, spend_cents
+        FROM v_statement_coverage_lines
+        WHERE month = ? AND coverage_bucket = 'unmatched' AND spend_cents > 0
+        ORDER BY source_document_id, spend_cents DESC, posted_on DESC, line_id DESC
         """,
         (month,),
     ).fetchall()
@@ -616,7 +609,7 @@ def _unmatched_statement_groups(conn: sqlite3.Connection, month: str) -> list[di
     return out
 
 
-def _statement_review_target(line: dict) -> tuple[str, str | None]:
+def _statement_review_target(line: sqlite3.Row) -> tuple[str, str | None]:
     """Match Reconcile's queue, read-only evidence, or exact document summary."""
     doc, line_id = line["source_document_id"], line["line_id"]
     period = line["linked_period"] or line["statement_period"]
@@ -637,7 +630,29 @@ def _statement_review_target(line: dict) -> tuple[str, str | None]:
     if recon and line["document_kind"] == "statement":
         return f"View statement summary ({period})", f"{recon}#statement-doc-{doc}"
     # A legacy row can lack both a review envelope and a usable period.
-    return f"Line #{line_id}: {line['raw_description']} (review unavailable)", None
+    return f"Line #{line_id} (review unavailable)", None
+
+
+def statement_review_navigation(conn: sqlite3.Connection, cards: list[dict]) -> dict:
+    """Resolve the HTML links separately from the cards used as analyst evidence."""
+    by_card = {card["card_key"]: card["statement_line_ids"] for card in cards
+               if card["reason_code"] == "unmatched_statement"}
+    if not by_card:
+        return {}
+    line_ids = [int(line_id) for ids in by_card.values() for line_id in ids]
+    rows = conn.execute(
+        """SELECT line.id AS line_id, line.source_document_id, line.statement_period, line.match_status,
+                  strftime('%Y-%m', line.posted_on) AS month, expectation.period_month AS linked_period,
+                  review.id AS statement_review_id, doc.kind AS document_kind
+           FROM statement_lines line JOIN source_documents doc ON doc.id=line.source_document_id
+           LEFT JOIN statement_expectation_documents link ON link.source_document_id=doc.id AND link.status='active'
+           LEFT JOIN account_statement_expectations expectation ON expectation.id=link.expectation_id
+           LEFT JOIN statement_reviews review ON review.source_document_id=doc.id
+           WHERE line.id IN (SELECT value FROM json_each(?)) AND line.review_disposition='active'""",
+        (json.dumps(line_ids),),
+    )
+    targets = {str(row["line_id"]): _statement_review_target(row) for row in rows}
+    return {key: list(dict.fromkeys(targets[i] for i in ids)) for key, ids in by_card.items()}
 
 
 def _build_unmatched_statement_card(row: dict) -> dict:
@@ -668,7 +683,6 @@ def _build_unmatched_statement_card(row: dict) -> dict:
         "category_ids": [],
         "transaction_ids": [],
         "statement_line_ids": line_ids,
-        "review_targets": list(dict.fromkeys(_statement_review_target(line) for line in linked_lines)),
         "evidence_notes": [
             f"Top {len(line_ids)} of {line_count} statement lines account for "
             f"{_money(linked_spend_cents)} of {_money(spend_cents)}."
