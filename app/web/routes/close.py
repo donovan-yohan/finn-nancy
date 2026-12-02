@@ -264,6 +264,12 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
         ),
         "snapshot_history": history,
         "snapshot_current": current_snapshot is not None,
+        # Presentation only: keep the stored resolution path and exception token unchanged.
+        "policy_blockers": {
+            item["subject_id"]: item["affected_ids"]["account_id"] for item in exceptions
+            if item["exception_type"] == "missing_statement" and item["subject_kind"] == "account_period"
+            and item["evidence"].get("requirement_state") == "unconfigured"
+        },
         "exceptions": exceptions,
         "exception_count": exception_count,
         "acknowledgement_count": acknowledgement_count,
