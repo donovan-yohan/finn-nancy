@@ -269,6 +269,8 @@ vocabulary, route ownership and verification boundaries.
 ## Do's and Don'ts
 
 - Preserve signed integer cents, validated flow meaning, approved splits and evidence.
+- Name what is missing and link to that exact set: “Review transactions,” not a general inbox.
+- Skip a redundant View click for a read-only month choice; never skip approval for a write.
 - Keep review, reconciliation, approvals, retry, close guards and recovery reachable.
 - Exercise real routes, forms, HTMX fragments and browser states, not only token strings.
 - Test both themes, keyboard focus, local scrolling, long names and enlarged text.
