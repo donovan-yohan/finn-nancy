@@ -218,13 +218,19 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
           })()`), true);
         }
         if (file.startsWith('statement-') && !file.startsWith('statement-blocked-')) {
+          const enter = async () => {
+            for (const type of ['keyDown', 'keyUp']) {
+              await cdp.call('Input.dispatchKeyEvent', {type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
+            }
+          };
           const evidenceHref = await cdp.eval(`(() => {
             const link=document.querySelector('.period-total-link');
-            const href=link.getAttribute('href');
-            link.click();
-            return href;
+            link.focus();
+            return link.getAttribute('href');
           })()`);
+          await enter();
           const evidence = await visibleFragment(cdp, evidenceHref);
+          assert.equal(await cdp.eval('document.activeElement.id'), evidenceHref.slice(1));
           anchors.push({file, width, stage:'evidence', ...evidence});
           await cdp.eval("document.querySelector('.period-source-details').open=false; document.querySelector('.period-source-details summary').focus()");
           await cdp.call('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 49, text: ' ', unmodifiedText: ' ' });
@@ -237,10 +243,12 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
             const row=document.getElementById(href.slice(1));
             const expected={href, heading:row.querySelector('h2').textContent.trim(),
                             amount:row.querySelector('strong').textContent.trim()};
-            link.click();
+            link.focus();
             return expected;
           })()`);
+          await enter();
           const rowTarget = await visibleFragment(cdp, expectedRow.href);
+          assert.equal(await cdp.eval('document.activeElement.id'), expectedRow.href.slice(1));
           assert.equal(rowTarget.heading.text, expectedRow.heading);
           assert.equal(rowTarget.amount.text, expectedRow.amount);
           anchors.push({file, width, stage:'row', ...rowTarget});
@@ -277,6 +285,12 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
             const screenshot = await cdp.call('Page.captureScreenshot', {format:'png', captureBeyondViewport:false});
             fs.writeFileSync(path.join(output,'statement-row-anchor-390.png'),Buffer.from(screenshot.data,'base64'));
           }
+          await cdp.eval(`document.getElementById(${JSON.stringify(expectedRow.href.slice(1))})
+            .querySelector('a[href="#period-totals"]').focus()`);
+          await enter();
+          await until(() => cdp.eval(`location.hash === '#period-totals' && document.activeElement.id === 'period-totals' &&
+            document.querySelector('.period-total-link strong').getBoundingClientRect().bottom <= innerHeight &&
+            document.querySelector('.period-total-link strong').getBoundingClientRect().top >= 0`));
           await cdp.call('Emulation.setEmulatedMedia', {media:'print'});
           const print = await cdp.eval(`(() => {
             const details=document.querySelector('.period-source-details'); details.open=false;

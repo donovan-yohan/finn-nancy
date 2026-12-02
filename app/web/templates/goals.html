@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import role_link %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Goals · Finn Nancy{% endblock %}
 {% block content %}
@@ -16,7 +17,7 @@
         {% endfor %}
       </select>
     </form>
-    <a class="nancy-link" href="/goals/close?month={{ selected_month }}">Goal close</a>
+    {{ role_link('Goal close', '/goals/close?month=' ~ selected_month, 'nancy') }}
   </div>
 </header>
 
@@ -34,7 +35,7 @@
         <div class="goal-card-head">
           <div>
             <p class="eyebrow">{{ goal.kind }} · {{ goal.status }} · {{ goal.payoff.state }}</p>
-            <h3>{{ goal.name }}</h3>
+            <h3 class="fn-role-label" data-fn-role="nancy">{{ goal.name }}</h3>
           </div>
           <span class="db-pill">{{ goal.monthly_contribution_cents | money | replace(',', ',<wbr>') | safe }}/mo</span>
         </div>
@@ -53,6 +54,9 @@
         </p>
         <div class="fn-actions">
           <a class="btn btn-outline-secondary" href="/goals/{{ goal.goal_id }}/edit?month={{ selected_month }}">Edit</a>
+          {% if goal.linked_transaction_id is not none %}
+          {{ role_link('Open linked transaction', '/txn/' ~ goal.linked_transaction_id ~ '/edit', 'finn') }}
+          {% endif %}
           {% if goal.status == 'active' and goal.payoff.state == 'behind' %}
           <form method="post" action="/goals/{{ goal.goal_id }}/catch-up">
             <input type="hidden" name="month" value="{{ selected_month }}">
@@ -89,7 +93,7 @@
         <h2>{{ 'Edit goal' if edit_goal else 'New goal' }}</h2>
       </div>
       {% if edit_goal %}
-      <a class="nancy-link" href="/goals">New goal</a>
+      {{ role_link('New goal', '/goals', 'nancy') }}
       {% endif %}
     </div>
     <form class="goal-form" method="post" action="{{ '/goals/' ~ edit_goal.id if edit_goal else '/goals' }}">
@@ -179,7 +183,7 @@
         <textarea class="form-control" rows="3" name="notes">{{ edit_goal.notes if edit_goal else '' }}</textarea>
       </label>
       <div class="fn-actions span-form">
-        <button class="btn btn-primary" type="submit">{{ 'Save goal' if edit_goal else 'Create goal' }}</button>
+        <button class="btn btn-nancy" type="submit">{{ 'Save goal' if edit_goal else 'Create goal' }}</button>
       </div>
     </form>
   </section>

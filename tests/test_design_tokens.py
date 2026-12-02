@@ -81,6 +81,18 @@ def test_core_palette_is_identical_in_spec_exports_and_runtime():
             assert colors[name] == resolve_token(source, f"{theme}.{runtime}"), (theme, runtime)
 
 
+def test_peer_adapter_warning_exports_match_runtime_without_repinning_upstream():
+    css = (FOUNDATION / "components.css").read_text()
+    exported = json.loads((ROOT / "tokens.json").read_text())["color"]
+    tailwind = json.loads((ROOT / "tailwind.theme.json").read_text())["theme"]["extend"]["colors"]
+    for mode, name in (("light", "light-warning"), ("dark", "warning")):
+        rule = re.search(r'\[data-bs-theme="' + mode + r'"\]\s*\{([^}]+)\}', css)
+        assert rule is not None
+        value = re.search(r"--fn-warning:(#[0-9a-f]{6});", rule[1])
+        assert value is not None
+        assert value[1] == exported[name]["$value"]["hex"].lower() == tailwind[name]
+
+
 @pytest.mark.parametrize("name,runtime", [
     ("heading", "title"), ("section", "heading"), ("body-md", "body"), ("label", "small"),
 ])
