@@ -26,7 +26,7 @@ PAGE_STYLES = {
     "evidence.css": {"review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
     "close-report.css": {"close.html", "period_statement.html", "month_comparison.html"},
     "nancy.css": {"insights.html", "categories.html", "goals.html", "goals_close.html", "chat.html"},
-    "manage.css": {"manage.html", "backlog.html", "approvals.html"},
+    "manage.css": {"manage.html", "backlog.html", "approvals.html", "statement_policy.html"},
     "banking.css": {"banking_feed.html", "banking_review.html", "connections_notice.html",
                     "sandbox_shell.html", "connections.html", "sandbox_activity.html",
                     "sandbox_accounts.html", "sandbox_overview.html", "sandbox_unavailable.html"},
@@ -40,6 +40,7 @@ FRAGMENT_HOSTS = {
     "_coverage_breakdown.html": {"recon_review.html"},
     "_backlog_job.html": {"backlog.html"},
     "_tabbar.html": {"foundation_base.html"},
+    "_statement_policy_form.html": {"manage.html", "statement_policy.html"},
 }
 SHARED = {"base.html", "foundation_base.html", "foundation_macros.html"}
 PAGES = set().union(*PAGE_STYLES.values())
@@ -76,7 +77,7 @@ class Markup(HTMLParser):
 
 def test_all_templates_have_explicit_foundation_or_fragment_ownership():
     actual = {path.name for path in TEMPLATES.glob("*.html")}
-    assert len(INVENTORY) == 42
+    assert len(INVENTORY) == 44
     assert actual == INVENTORY, "Assign new templates to their foundation page or fragment host"
     assert len(PAGES) + len(FRAGMENT_HOSTS) + len(SHARED) == len(INVENTORY)
     for name in PAGES | {"base.html"}:
@@ -114,7 +115,8 @@ def test_each_page_inherits_shared_assets_and_its_composition_sheet():
                    ROOT / "app/banking/web.py", ROOT / "app/plaid_sandbox/web.py"]
     used = {node.value for path in route_files for node in ast.walk(ast.parse(path.read_text()))
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".html")}
-    assert used == (PAGES - {"sandbox_shell.html", "connections_notice.html"}) | (set(FRAGMENT_HOSTS) - {"_tabbar.html", "_coverage_breakdown.html"})
+    include_only = {"_tabbar.html", "_coverage_breakdown.html", "_statement_policy_form.html"}
+    assert used == (PAGES - {"sandbox_shell.html", "connections_notice.html"}) | (set(FRAGMENT_HOSTS) - include_only)
 
 
 @pytest.mark.parametrize("page", sorted(PAGES))

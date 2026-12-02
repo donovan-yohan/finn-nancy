@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Path, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...accounting.contract import FlowKind
@@ -44,6 +45,21 @@ def _ensure_opening_balance_category(conn: sqlite3.Connection) -> int:
         "VALUES ('Opening Balance','transfer','shared','#9AA5B1')"
     )
     return int(cur.lastrowid)
+
+
+def _policy_options() -> dict:
+    return {
+        "can_edit_policy": not get_settings().read_only,
+        "statement_configurations": [
+            item.value for item in repo_statement_expectations.PolicyConfiguration
+        ],
+        "statement_requirement_modes": [
+            item.value for item in repo_statement_expectations.RequirementMode
+        ],
+        "statement_cadences": [
+            item.value for item in repo_statement_expectations.StatementCadence
+        ],
+    }
 
 
 def _context(request: Request) -> dict:
@@ -97,15 +113,7 @@ def _context(request: Request) -> dict:
         "statement_policies": statement_policies,
         "latest_statement_policies": latest_statement_policies,
         "statement_effective_month": statement_effective_month,
-        "statement_configurations": [
-            item.value for item in repo_statement_expectations.PolicyConfiguration
-        ],
-        "statement_requirement_modes": [
-            item.value for item in repo_statement_expectations.RequirementMode
-        ],
-        "statement_cadences": [
-            item.value for item in repo_statement_expectations.StatementCadence
-        ],
+        **_policy_options(),
         "categories": categories,
         "openings": openings,
         "brand": "finn",
@@ -198,6 +206,43 @@ def update_account(account_id: int, name: str = Form(...), institution: str = Fo
     return RedirectResponse("/manage", status_code=303)
 
 
+def _validate_review_month(month: str) -> None:
+    try:
+        normalized = repo_statement_expectations.normalize_month(month)
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid review month") from exc
+    if month != normalized or month > date.today().strftime("%Y-%m"):
+        raise HTTPException(400, "Invalid review month")
+
+
+@router.get("/manage/accounts/{account_id}/statement-policy", response_class=HTMLResponse)
+def close_statement_policy(
+    request: Request, account_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")], month: str,
+):
+    _validate_review_month(month)
+    with engine.read_conn(get_settings().db_path) as conn:
+        conn.execute("BEGIN")  # The policy and prepared requirement describe one read snapshot.
+        account = conn.execute("SELECT id, name FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if account is None:
+            raise HTTPException(404, "Account not found")
+        policy = repo_statement_expectations.policy_for_month(conn, account["id"], month)
+        prepared = conn.execute(
+            "SELECT requirement_state FROM account_statement_expectations WHERE account_id=? AND period_month=?",
+            (account_id, month),
+        ).fetchone()
+        if prepared is not None:
+            requirement = prepared["requirement_state"]
+        elif policy is not None:
+            requirement = repo_statement_expectations.requirement_for_month(dict(policy), month)
+        else:
+            requirement = "unconfigured"
+    return templates.TemplateResponse(request, "statement_policy.html", {
+        "brand": "finn", "active": "more", "a": account, "month": month,
+        "review_policy": policy, "requirement": requirement, "prepared": prepared is not None,
+        **_policy_options(),
+    })
+
+
 @router.post("/manage/accounts/{account_id}/statement-policy")
 def record_statement_policy(
     account_id: int,
@@ -209,8 +254,13 @@ def record_statement_policy(
     active_from: str = Form(""),
     active_to: str = Form(""),
     reason: str = Form(...),
+    month: str | None = None,  # Close navigation context, never a policy input.
 ):
     settings = get_settings()
+    if settings.read_only:
+        raise HTTPException(403, "read_only")
+    if month is not None:
+        _validate_review_month(month)
     requirement_mode, cadence, anchor_month = _canonical_statement_policy_fields(
         configuration_state,
         requirement_mode,
@@ -236,7 +286,8 @@ def record_statement_policy(
         raise HTTPException(409, str(exc)) from exc
     except (ValueError, sqlite3.IntegrityError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    return RedirectResponse("/manage", status_code=303)
+    destination = f"/close?month={month}#policy-account-{account_id}" if month else "/manage"
+    return RedirectResponse(destination, status_code=303)
 
 
 @router.post("/manage/categories")
