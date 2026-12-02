@@ -1,6 +1,7 @@
 """Portal routes: home summary, activity, budgets, insights, health."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from urllib.parse import urlencode
 
@@ -52,6 +53,7 @@ def _activity_context(
     semantic_review: bool,
     cursor: str,
     append: bool,
+    saved_view_id: str | None = None,
     report_bucket: str = "",
     category_resolution: str = "",
 ) -> dict:
@@ -107,13 +109,19 @@ def _activity_context(
         "category_resolution": category_resolution,
         "semantic_review": "1" if semantic_review else "",
     }
-    # Active filters, minus the cursor, so the load-more control carries them forward.
-    filter_qs = urlencode({k: v for k, v in filters.items() if v})
+    if saved_view_id is None:
+        page_path = '/transactions'
+        page_args = {k: v for k, v in filters.items() if v}
+    else:
+        page_path = f'/activity/views/{saved_view_id}'
+        page_args = {}
+    cursor = result['next_cursor']
+    continuation = page_path + '?' + urlencode({'cursor': cursor, **page_args}) if cursor else None
     return {
         **result,
         **options,
         "filters": filters,
-        "filter_qs": filter_qs,
+        "continuation": continuation,
         "append": append,
         "flow_kinds": [item.value for item in FlowKind],
         "pending_flow_review_count": pending_flow_review_count,
@@ -157,7 +165,17 @@ def activity(
 def open_activity_view(request: Request, view_id: str):
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
-        # Validate references and read page one from the same SQLite snapshot.
+        # Pin the definition, live references, ledger rows and split amounts
+        # together for this page (not across requests).
+        try:
+            query = unique_fields(request.query_params)
+        except ValueError as exc:
+            return problem(request, str(exc), 400)
+        cursor = query.get('cursor', '')
+        if query and (query.keys() != {'cursor'} or not re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}:[1-9][0-9]{0,18}', cursor)
+                or int(cursor.split(':')[1]) > 2**63 - 1):
+            return problem(request, 'Invalid saved view page position.', 400)
         conn.execute('BEGIN')
         try:
             name, definition = presets.open_view(conn, view_id)
@@ -167,10 +185,12 @@ def open_activity_view(request: Request, view_id: str):
             return problem(request, str(exc), 409)
         filters = dict.fromkeys(presets.FILTERS, '') | definition
         ctx = _activity_context(conn, **(filters | {'semantic_review': filters['semantic_review'] == '1'}),
-                                cursor='', append=False)
-        ctx.update(saved_views=presets.list_views(conn), can_manage_views=not settings.read_only, opened_view=name)
-    return templates.TemplateResponse(request, 'activity.html', {**ctx, 'active':'activity', 'brand':'finn'},
-                                      headers={'Cache-Control': 'no-store'})
+                                cursor=cursor, append=bool(cursor), saved_view_id=view_id)
+        if not cursor:
+            ctx.update(saved_views=presets.list_views(conn), can_manage_views=not settings.read_only,
+                       opened_view=name, active='activity', brand='finn')
+    template = 'transactions_partial.html' if cursor else 'activity.html'
+    return templates.TemplateResponse(request, template, ctx, headers={'Cache-Control': 'no-store'})
 
 
 @router.get("/categories", response_class=HTMLResponse)

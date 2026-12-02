@@ -18,6 +18,18 @@ from .auth import ValidatedApiToken, match_api_token
 logger = logging.getLogger('uvicorn.error.requests')
 
 
+def _not_raw_ws_handshake(record: logging.LogRecord) -> bool:
+    # Uvicorn logs WS handshake paths on its error logger, even with access_log=False.
+    return not str(record.msg).startswith('%s - "WebSocket %s"')
+
+
+def configure_server_logging() -> None:
+    # Also cover direct `uvicorn app.web.app:app`, which configures logging
+    # before importing this application. RequestAuthority owns access records.
+    logging.getLogger('uvicorn.access').disabled = True
+    logging.getLogger('uvicorn.error').addFilter(_not_raw_ws_handshake)
+
+
 @dataclass(frozen=True)
 class RequestAuthority:
     source: Literal['web_ui', 'api', 'api_rejected']
@@ -111,8 +123,11 @@ class RequestAuthorityMiddleware:
             # Templates, not raw URLs: no financial IDs, query strings, bodies,
             # cookies, credentials, peer addresses or exception details enter logs.
             route = getattr(scope.get('route'), 'path', '<unmatched>')
+            method = scope.get('method', 'WEBSOCKET')
+            if method not in {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT', 'WEBSOCKET'}:
+                method = '<other>'
             event = {'request_id': request_id, 'caller': source,
-                     'method': scope.get('method', 'WEBSOCKET'), 'route': route,
+                     'method': method, 'route': route,
                      'status_code': status_code,
                      'duration_ms': round((monotonic() - started) * 1000, 3)}
             if authority.api_client is not None:

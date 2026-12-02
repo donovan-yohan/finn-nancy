@@ -18,6 +18,7 @@ def test_033_adds_versioned_import_and_multiset_identity_schema(tmp_path):
         "043_bank_link_checks.sql",
         "044_rogers_alerts.sql",
         "045_activity_views.sql",
+        "046_activity_reference_incarnations.sql",
     ]
     assert migrate.init_db(path) == []
 

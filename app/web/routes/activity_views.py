@@ -16,15 +16,6 @@ def _page(request, status=200, **context):
         headers={'Cache-Control': 'no-store'})
 
 
-def _filter_labels(conn, filters):
-    labels = {}
-    for key, table in [('account_id', 'accounts'), ('category_id', 'categories')]:
-        if filters.get(key):
-            row = conn.execute(f'SELECT name FROM {table} WHERE id=?', (filters[key],)).fetchone()
-            labels[key] = row['name'] if row else 'Unavailable'
-    return labels
-
-
 def problem(request, message, status):
     return _page(request, status, error=message)
 
@@ -50,30 +41,30 @@ async def _write_fields(request: Request):
         raise HTTPException(400, str(exc)) from None
 
 
-@router.get('/activity/save-view', response_class=HTMLResponse)
-def prepare_view(request: Request):
-    settings = get_settings()
-    if settings.read_only:
-        return problem(request, 'This workspace is read-only.', 403)
-    with engine.read_conn(settings.db_path) as conn:
+@router.post('/activity/save-view', response_class=HTMLResponse)
+def prepare_view(request: Request, fields: dict = Depends(_write_fields)):
+    with engine.read_conn(get_settings().db_path) as conn:
+        conn.execute('BEGIN')
         try:
-            filters = presets.validated(conn, unique_fields(request.query_params))
+            shown = presets.preview(conn, fields, request.app.state.activity_preview_key)
         except ValueError as exc:
             return problem(request, str(exc), 400)
-        labels = _filter_labels(conn, filters)
-    return _page(request, filters=filters, filter_labels=labels)
+    return _page(request, filters=shown.filters, filter_labels=shown.labels, confirmation=shown.confirmation)
 
 
 @router.post('/activity/views')
 def create_view(request: Request, fields: dict = Depends(_write_fields)):
     name = fields.pop('name', '')
+    confirmation = fields.pop('confirmation', '')
     try:
         with engine.write_tx(get_settings().db_path) as conn:
-            view_id = presets.create(conn, name, fields)
-    except presets.Conflict as exc:
-        with engine.read_conn(get_settings().db_path) as conn:
-            labels = _filter_labels(conn, fields)
-        return _page(request, 409, filters=fields, filter_labels=labels, name=name, error=str(exc))
+            view_id = presets.create(conn, name, fields, confirmation, request.app.state.activity_preview_key)
+    except presets.StalePreview as exc:
+        return problem(request, str(exc), 409)
+    except presets.NameConflict as exc:
+        # Keep the verified preview on name collision; never bless a replacement.
+        return _page(request, 409, filters=exc.shown.filters, filter_labels=exc.shown.labels,
+                     confirmation=exc.shown.confirmation, name=name, error=str(exc))
     except ValueError as exc:
         return problem(request, str(exc), 400)
     return RedirectResponse(f'/activity/views/{view_id}', status_code=303)

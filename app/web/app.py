@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from ..api.middleware import ApiGuardMiddleware
-from ..api.authority import RequestAuthorityMiddleware, unhandled_error_response
+from ..api.authority import RequestAuthorityMiddleware, configure_server_logging, unhandled_error_response
 from ..api.routes import router as api_router
 from ..api.finance_routes import router as finance_router
 from ..banking.completion import run_link_completion
@@ -114,6 +115,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    configure_server_logging()
     app = FastAPI(title="finn-nancy", docs_url=None, redoc_url=None, lifespan=lifespan)
     settings = get_settings()
     banking = BankingService(
@@ -127,6 +129,8 @@ def create_app() -> FastAPI:
         read_only=lambda: get_settings().read_only,
         home_currency=settings.home_currency,
     )
+    # A server restart invalidates pending confirmations, not saved views.
+    app.state.activity_preview_key = secrets.token_bytes(32)
     app.state.banking_service = banking
     app.state.rogers_mailbox = RogersMailbox()
     app.add_middleware(ApiGuardMiddleware)

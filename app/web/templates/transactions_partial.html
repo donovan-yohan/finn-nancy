@@ -57,9 +57,9 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if next_cursor %}
+  {% if continuation %}
   <button class="btn btn-outline-secondary load-more"
-          hx-get="/transactions?cursor={{ next_cursor | urlencode }}{% if filter_qs %}&{{ filter_qs }}{% endif %}"
+          hx-get="{{ continuation }}"
           hx-target="this" hx-swap="outerHTML">Load more</button>
   {% endif %}
 {% if not append %}

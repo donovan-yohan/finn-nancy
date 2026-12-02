@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const {spawn} = require('node:child_process');
+const {spawn,execFileSync} = require('node:child_process');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function freePort() {
   const socket = net.createServer();
@@ -191,7 +191,11 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
       assert.ok(await cdp.eval('parseFloat(getComputedStyle(document.body).fontSize)>=30'));
     }
     // Same generated household, complete native saved-view journey at both widths.
-    const viewCases=[];
+    const viewCases=[], previewRequests=[];
+    cdp.listeners.push(event=>{
+      if(event.method==='Network.requestWillBeSent' && new URL(event.params.request.url).pathname==='/activity/save-view')
+        previewRequests.push([event.params.request.method,new URL(event.params.request.url).search]);
+    });
     await cdp.call('Network.setCookie',{url:base,name:'finn_nancy_theme',value:'light',path:'/'});
     cdp.listeners.push(event=>{
       if(event.method==='Page.javascriptDialogOpening') {
@@ -210,6 +214,8 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
       const all=await ids();
       await click('#saved-views>summary');await click('[formaction="/activity/save-view"]');
       await cdp.until("document.querySelector('#view-visibility')?.textContent.includes('names and search terms')");
+      assert.deepEqual(previewRequests.at(-1),['POST','']);
+      assert.equal(await cdp.eval('location.search'),'');
       await click('#view-name');await cdp.call('Input.insertText',{text:'June market visits'});
       for(const state of ['save','manage']) {
         if(state==='manage') {
@@ -222,6 +228,8 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
           await click('#saved-views>summary');await click('.activity-view-row>a');
           await cdp.until(`location.pathname===${JSON.stringify(url)} && !!document.querySelector('#opened-view')`);
           assert.deepEqual(await ids(),first);
+          const next=new URL(await cdp.eval("document.querySelector('.load-more').getAttribute('hx-get')"),base);
+          assert.equal(next.pathname,url);assert.deepEqual([...next.searchParams.keys()],['cursor']);
           await click('.load-more');await cdp.until("document.querySelectorAll('.tx-row').length===63");
           assert.deepEqual(await ids(),all);
           await click('#saved-views>summary');await click('.activity-view-row summary');
@@ -240,12 +248,35 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
       await cdp.until("document.querySelector('#saved-views')?.textContent.includes('No saved views yet.')");
       viewCases.push({width,firstPage:first.length,totalRows:all.length,saveReopenRenameDelete:true});
     }
+    // Change only a generated, unbooked category, between native preview and confirmation.
+    function categoryGeneration(previous='') {
+      const code=`import sys
+from app.db import engine
+with engine.write_tx(sys.argv[1]) as db:
+    if sys.argv[2]: db.execute('DELETE FROM categories WHERE id=?', (sys.argv[2],))
+    print(db.execute("INSERT INTO categories(id,name,kind) VALUES (?,'Generated preview scope','expense')",
+                     (sys.argv[2] or None,)).lastrowid)`;
+      return execFileSync(path.resolve('.venv/bin/python'),['-c',code,path.join(root,'data','workspace.sqlite'),previous],
+        {env:{PATH:process.env.PATH,PYTHONPATH:process.cwd(),TMPDIR:root},encoding:'utf8'}).trim();
+    }
+    const category=categoryGeneration();
+    await visit('/activity?category_id='+category);
+    await click('#saved-views>summary');await click('[formaction="/activity/save-view"]');
+    await cdp.until("document.querySelector('.activity-view-filters')?.textContent.includes('Generated preview scope')");
+    assert.equal(categoryGeneration(category),category);
+    await click('#view-name');await cdp.call('Input.insertText',{text:'Generated stale confirmation'});
+    await click('main button[type=submit]');
+    await cdp.until("document.querySelector('main [role=alert]')?.textContent.includes('fresh preview')");
+    assert.equal(await cdp.eval("!!document.querySelector('main form')"),false);
+    await visit('/activity');
+    assert.equal(await cdp.eval("document.querySelectorAll('.activity-view-row').length"),0);
+    assert.deepEqual(previewRequests,Array(viewCases.length+1).fill(['POST','']));
     // A DOM acknowledgement can precede the final navigation's stylesheet and
     // script requests. Drain interception before closing its CDP connection.
     await cdp.until("document.readyState==='complete'");
     await cdp.call('Fetch.disable');
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-    fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify({passed:true,cases,viewCases,interactions:['native Enter disclosure','append retains open row','unique cursor rows','focus after append','search input and pointer Clear filters','503 keeps rows','retry exact cursor','invalid dates block request','composed filters retained in cursor','200% extreme cents'],errors,external,ownedRoot:root},null,2));
+    fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify({passed:true,cases,viewCases,staleConfirmationRefused:true,interactions:['native Enter disclosure','append retains open row','unique cursor rows','focus after append','search input and pointer Clear filters','503 keeps rows','retry exact cursor','invalid dates block request','composed filters retained in cursor','200% extreme cents'],errors,external,ownedRoot:root},null,2));
     console.log(JSON.stringify({passed:true,renderCases:cases.length,interactions:10,viewCases,artifacts,ownedRoot:root}));
   } catch (error) {
     console.error(JSON.stringify({errors,external,requests, state:cdp?await cdp.eval("({overflow:[...document.querySelectorAll('main *')].filter(n=>n.getClientRects().length&&n.getBoundingClientRect().right>innerWidth+1).map(n=>({tag:n.tagName,cls:n.className,parent:n.parentElement.outerHTML.slice(0,600),text:n.textContent.slice(0,80),width:n.getBoundingClientRect().width})).slice(0,20),trace:window.activityTrace,path:location.href,error:document.getElementById('activity-read-error')?.outerHTML,loading:document.getElementById('activity-loading')?.outerHTML,rows:document.querySelectorAll('.tx-row').length,buttons:[...document.querySelectorAll('.load-more')].map(n=>n.outerHTML)})"):null}));

@@ -6,6 +6,7 @@
 {% if error %}<p role="alert" class="fn-notice">{{ error }}</p>{% endif %}
 {% if filters is defined %}
 <form action="/activity/views" method="post" class="transaction-form activity-editor">
+  <input type="hidden" name="confirmation" value="{{ confirmation }}">
   {% for key, value in filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
   <div class="fn-field">
     <label class="form-label" for="view-name">View name</label>
@@ -19,7 +20,7 @@
   </dl>{% else %}<p>All activity</p>{% endif %}
   <div class="fn-actions">
     <button class="btn btn-primary" type="submit">Save view</button>
-    <a class="btn btn-link" href="/activity{% if filters %}?{{ filters|urlencode }}{% endif %}">Cancel</a>
+    <a class="btn btn-link" href="/activity">Cancel</a>
   </div>
 </form>
 {% else %}<a class="btn btn-outline-secondary" href="/activity#saved-views">Back to saved views</a>{% endif %}
