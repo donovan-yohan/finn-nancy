@@ -474,6 +474,7 @@ def test_legacy_backfill_is_conservative_exact_and_audited(tmp_path):
         "044_rogers_alerts.sql",
         "045_activity_views.sql",
         "046_activity_reference_incarnations.sql",
+        "047_category_targets.sql",
     ]
     assert migrate.init_db(path) == []
 
@@ -612,6 +613,7 @@ def test_pre_migration_copy_upgrades_to_same_truth_and_preserves_identity(tmp_pa
         "044_rogers_alerts.sql",
         "045_activity_views.sql",
         "046_activity_reference_incarnations.sql",
+        "047_category_targets.sql",
     ]
     assert migrate.init_db(copied) == [
         MIGRATION,
@@ -631,6 +633,7 @@ def test_pre_migration_copy_upgrades_to_same_truth_and_preserves_identity(tmp_pa
         "044_rogers_alerts.sql",
         "045_activity_views.sql",
         "046_activity_reference_incarnations.sql",
+        "047_category_targets.sql",
     ]
 
     def semantic_snapshot(path: Path) -> tuple[list[tuple], list[tuple], list[tuple]]:

@@ -10,7 +10,8 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from ...config import get_settings
 from ...accounting.contract import FlowKind
-from ...db import engine, repo_activity_views as presets, repo_budgets, repo_insight_prose, repo_jobs, views
+from ...db import repo_activity_views as presets
+from ...db import engine, repo_budgets, repo_category_targets, repo_insight_prose, repo_jobs, repo_period_policy, views
 from ...diagnostics import version_payload
 from .activity_views import problem, view_form_fields, unique_fields
 from ..forms import dollars_to_cents
@@ -305,6 +306,16 @@ def insights(request: Request, month: str | None = None):
     with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
         conn.execute("BEGIN")  # Cards and their HTML destinations must describe one snapshot.
         ctx = repo_budgets.insights_context(conn, month)
+        ctx["target_keys"] = repo_category_targets.card_keys(conn, ctx["planning_insight_cards"])
+        ctx["target_month"] = repo_category_targets.next_month()
+        ctx["category_targets"] = repo_category_targets.list_targets(conn)
+        can_plan = (not settings.read_only and ctx['selected_month'] < ctx['target_month']
+                           and not repo_period_policy.is_month_locked(conn, ctx['target_month']))
+        ctx["plan_keys"] = {
+            int(card['category_ids'][0]): ctx['target_keys'][int(card['category_ids'][0])]
+            for card in ctx['planning_insight_cards']
+            if can_plan and card['reason_code'] == 'budget_overrun' and card['comparable']
+        }
         ctx["statement_review_navigation"] = repo_budgets.statement_review_navigation(
             conn, ctx["planning_insight_cards"]
         )

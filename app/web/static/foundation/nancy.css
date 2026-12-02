@@ -12,6 +12,12 @@
 .fn-nancy .nancy-section-head h2 { color:var(--nancy); }
 .fn-nancy .nancy-inline { align-items:end; max-width:640px; }
 .fn-nancy .nancy-period { display:grid; gap:var(--space-2); }
+.target-plan > p { margin-block:var(--space-3); }
+.target-plan .form-control { max-width:16rem; }
+.target-splits { list-style:none; padding:0; }
+.target-splits li { padding-block:var(--space-2); border-bottom:1px solid var(--line); }
+.target-splits .fn-link-finn { padding-inline:0; text-align:start; }
+.target-split-amount { white-space:nowrap; }
 .fn-nancy .nancy-period .form-label { margin:0; }
 .fn-nancy .nancy-inline .form-label { margin-bottom:0; }
 .fn-nancy .nancy-inline .fn-field .form-label { margin-bottom:var(--space-2); }

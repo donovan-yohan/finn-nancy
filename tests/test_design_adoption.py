@@ -25,7 +25,7 @@ PAGE_STYLES = {
     "capture.css": {"upload.html", "processing.html", "structured_import.html", "import_run.html"},
     "evidence.css": {"review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
     "close-report.css": {"close.html", "period_statement.html", "month_comparison.html"},
-    "nancy.css": {"insights.html", "categories.html", "goals.html", "goals_close.html", "chat.html"},
+    "nancy.css": {"category_target.html", "insights.html", "categories.html", "goals.html", "goals_close.html", "chat.html"},
     "manage.css": {"manage.html", "backlog.html", "approvals.html", "statement_policy.html"},
     "banking.css": {"banking_feed.html", "banking_review.html", "connections_notice.html",
                     "sandbox_shell.html", "connections.html", "sandbox_activity.html",
@@ -77,7 +77,7 @@ class Markup(HTMLParser):
 
 def test_all_templates_have_explicit_foundation_or_fragment_ownership():
     actual = {path.name for path in TEMPLATES.glob("*.html")}
-    assert len(INVENTORY) == 45
+    assert len(INVENTORY) == 46
     assert actual == INVENTORY, "Assign new templates to their foundation page or fragment host"
     assert len(PAGES) + len(FRAGMENT_HOSTS) + len(SHARED) == len(INVENTORY)
     for name in PAGES | {"base.html"}:

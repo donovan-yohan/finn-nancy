@@ -27,6 +27,7 @@ from .routes.activity_views import router as activity_views_router
 from .routes.backlog import router as backlog_router
 from .routes.chat import router as chat_router
 from .routes.close import router as close_router
+from .routes.category_targets import router as category_targets_router
 from .routes.dashboard import router as dashboard_router
 from .routes.documents import router as documents_router
 from .routes.goals import router as goals_router
@@ -145,6 +146,7 @@ def create_app() -> FastAPI:
     app.include_router(build_banking_router(banking, app.state.rogers_mailbox))
     app.include_router(chat_router)
     app.include_router(close_router)
+    app.include_router(category_targets_router)
     app.include_router(dashboard_router)
     app.include_router(documents_router)
     app.include_router(goals_router)

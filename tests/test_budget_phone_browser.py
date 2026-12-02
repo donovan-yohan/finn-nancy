@@ -186,7 +186,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
             tab.call('Page.navigate', url=f'{run.origin}/insights?month={run.fixture.month}')
             tab.until("location.pathname === '/insights' && document.readyState === 'complete'")
             tab.evaluate('''[...document.querySelectorAll('a[href="/categories"]')]
-                .find(link => link.textContent.trim() === 'Edit budget').click()''')
+                .find(link => link.textContent.trim() === 'Edit usual budget').click()''')
             tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
             assert tab.evaluate('document.documentElement.dataset.bsTheme') == theme
             if scrollbar == 'classic':
@@ -280,4 +280,159 @@ def test_budget_phone_identity_and_native_save(tmp_path):
         assert not [e for e in tab.events if e.get('method') == 'Runtime.exceptionThrown']
         tab.evaluate(f"location.hash = 'category-{groceries}'")
         tab.sample('390-light-after-reload')
+    assert run.cleanup['process_reaped'] and run.cleanup['root_removed']
+
+@pytest.mark.parametrize('width', [320, 390, 1200])
+def test_one_month_target_from_overrun(tmp_path, width):
+    from datetime import date, timedelta
+    from app.db import engine, repo_category_targets as targets
+    from tests.test_goals import _account, _budget, _category, _expense
+
+    with launch_sandbox('household-v1') as run, _browser(tmp_path) as tab:
+        db = run.manifest_path.parent / 'state/ledger.sqlite'
+        source = (date.today().replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
+        future = targets.next_month()
+
+        def accounting():
+            with engine.read_conn(db) as c:
+                return {table: [tuple(row) for row in c.execute(f'SELECT * FROM {table} ORDER BY rowid')]
+                        for table in ('accounts', 'transactions', 'transaction_splits', 'budgets', 'goals', 'goal_ledger')}
+
+        with engine.write_tx(db) as c:
+            cat = _category(c, 'Garden supplies')
+            account = _account(c)
+            _budget(c, cat, 5000)
+            _budget(c, cat, 5500, future)  # Later than the last month with spending.
+            _expense(c, account_id=account, category_id=cat, posted_on=source+'-05', amount_cents=6500, external_id='garden-source')
+            seeds = _category(c, 'Seed packets')
+            mixed = _category(c, 'Market basket')
+            foreign = c.execute("INSERT INTO accounts(name,kind,currency) VALUES ('Euro card','credit','EUR')").lastrowid
+            assert foreign is not None
+            for category in [seeds, mixed]:
+                _budget(c, category, 5000)
+                _expense(c, account_id=account, category_id=category, posted_on=source+'-05',
+                         amount_cents=6500, external_id=f'cad-{category}')
+            euro_txn = _expense(c, account_id=foreign, category_id=mixed, posted_on=source+'-07',
+                                amount_cents=1107, external_id='basket-eur')
+        baseline = accounting()
+        tab.call('Page.enable')
+        tab.call('Network.enable')
+        tab.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
+        tab.call('Page.navigate', url=f'{run.origin}/')
+        card = f"document.querySelector('[data-card-key=\"budget_overrun:{cat}:{source}\"]')"
+
+        def click(expr):
+            tab.until(f'!!({expr})')
+            x, y = tab.evaluate(f"""(() => {{const el={expr}, before=el.getBoundingClientRect();
+              if (before.top<0 || before.bottom>innerHeight) el.scrollIntoView({{block:'center',behavior:'instant'}});
+              const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+              if (!el.contains(document.elementFromPoint(x,y))) throw Error('Action is obscured');
+              return [x,y]}})()""")
+            for event in ('mousePressed', 'mouseReleased'):
+                tab.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
+
+        def arrival(expr):
+            # A native fragment can focus immediately but scroll smoothly for several frames.
+            tab.until(f"""(() => {{ const el={expr}; if (!el || document.activeElement !== el) return false;
+                const top=el.getBoundingClientRect().top;
+                return Math.abs(top) <= 1 && new Promise(resolve => requestAnimationFrame(() =>
+                    requestAnimationFrame(() => resolve(Math.abs(el.getBoundingClientRect().top-top)<0.5)))); }})()""")
+
+        click("document.querySelector('nav a[href=\"/insights\"]')")
+        tab.until(f'{card} != null')
+        assert tab.evaluate("document.querySelector('#nancy-month').value") == source
+        # Commit an explicit future choice; it must not be replaced by the entry default.
+        tab.evaluate(f"(() => {{ const m=document.querySelector('#nancy-month'); m.value='{future}'; m.dispatchEvent(new Event('change')) }})()")
+        tab.until(f"location.search === '?month={future}' && document.querySelector('#nancy-month')?.value === '{future}'")
+        assert not tab.evaluate(f'!!{card}')
+        tab.evaluate(f"(() => {{ const m=document.querySelector('#nancy-month'); m.value='{source}'; m.dispatchEvent(new Event('change')) }})()")
+        tab.until(f'{card} != null')
+        row = "[...document.querySelectorAll('.budget-row')].find(r => r.querySelector('.nancy-category').textContent === 'Garden supplies')"
+        names = [node.get('name', {}).get('value') for node in tab.call('Accessibility.getFullAXTree')['nodes']
+                 if not node['ignored'] and node['role']['value'] == 'link']
+        for label in ['Garden supplies', 'Seed packets', 'Market basket']:
+            assert names.count(f'Inspect spending for {label}') == 1
+            assert names.count(f'Plan next month for {label}') == (2 if label != 'Market basket' else 0)
+        assert 'Plan next month' not in names and 'Inspect spending' not in names
+        basket = f"document.querySelector('[data-card-key=\"budget_overrun:{mixed}:{source}\"]')"
+        assert not tab.evaluate(f"{basket}.innerText.includes('$')")
+        click(f"{basket}.querySelector('a[href$=spending]')")
+        tab.until("document.querySelector('#spending[open]') != null")
+        assert tab.evaluate("document.querySelector('main h1').innerText") == 'Market basket'
+        assert tab.evaluate("[...document.querySelectorAll('.target-split-amount')].map(el=>el.innerText)") == ['65.00 CAD', '11.07 EUR']
+        assert tab.evaluate(f"!!document.querySelector('#spending a[href=\"/txn/{euro_txn}/edit\"]') && !document.querySelector('#target-amount')")
+        assert tab.evaluate("[...document.querySelectorAll('#spending a')].every(a=>a.innerText.startsWith('Edit transaction:'))")
+        assert tab.evaluate("[...document.querySelectorAll('.target-split-amount')].every(a=>a.getClientRects().length===1)")
+        tab.sample(f'target-{width}-currency')
+        click("document.querySelector('main a[href^=\"/insights?month\"]')")
+        arrival(basket)
+        click(f"{card}.querySelector('a[href$=spending]')")
+        tab.until("document.querySelector('#spending[open] a')?.innerText.includes('split #')")
+        assert not tab.evaluate("!!document.querySelector('#target-amount')")
+        click("document.querySelector('main a[href^=\"/insights?month\"]')")
+        tab.until(f'{card} != null')
+        arrival(card)
+        tab.sample(f'target-{width}-card-return')
+        tab.evaluate(f"{row}.scrollIntoView({{block:'center',behavior:'instant'}})")
+        tab.sample(f'target-{width}-row')
+        click(f"{row}.querySelector('a')")
+        tab.until("document.querySelector('#target-amount') != null")
+        cancel = "document.querySelector('form a[href^=\"/insights\"]')"
+        rect = tab.evaluate(f'({cancel}).getBoundingClientRect().toJSON()')
+        assert min(rect['height'], rect['width']) >= 48
+        assert tab.evaluate('document.documentElement.clientWidth') == width
+        assert rect['bottom'] <= 844 and rect['top'] >= 0
+        assert tab.evaluate("document.querySelector('#target-amount').getBoundingClientRect().width <= 256")
+        tab.sample(f'target-{width}-editor')
+        click("document.querySelector('#target-amount')")
+        tab.call('Input.insertText', text='70.00')
+        for selector in ['button[name=month]', 'form a[href^="/insights"]']:
+            tab.key('Tab', 'Tab', 9)
+            assert tab.evaluate(f'document.activeElement.matches({json.dumps(selector)}) && document.activeElement.matches(":focus-visible")')
+        tab.evaluate(f"{cancel}.scrollIntoView({{block:'center',behavior:'instant'}})")
+        assert tab.evaluate(f"{cancel}.getBoundingClientRect().bottom <= innerHeight")
+        if destination := os.environ.get('BUDGET_BROWSER_EVIDENCE_DIR'):
+            (Path(destination) / f'target-{width}-actions.json').write_text(json.dumps({
+                'width': width, 'cancel_px': [rect['width'], rect['height']],
+                'links': [n for n in names if n.startswith(('Plan next month', 'Inspect spending'))],
+            }, indent=2))
+        tab.sample(f'target-{width}-cancel')
+        click(cancel)
+        arrival(row)
+        with engine.read_conn(db) as c:
+            assert not targets.list_targets(c)
+        assert accounting() == baseline
+        click(f"{card}.querySelector('a[href^=\"/insights/overrun\"]')")
+        tab.until("document.querySelector('#target-amount')?.value === ''")
+        assert tab.evaluate('document.documentElement.scrollWidth === document.documentElement.clientWidth')
+        click("document.querySelector('#target-amount')")
+        tab.call('Input.insertText', text='85.23')
+        click("document.querySelector('button[name=month]')")
+        tab.until("location.pathname.startsWith('/insights/targets/') && document.body?.innerText.includes('No qualifying category activity yet')")
+        month = tab.evaluate("location.pathname.split('/').at(-1)")
+        assert month == future and tab.evaluate("document.querySelector('h2[role=status]').innerText.startsWith('Target saved: Garden supplies for ')")
+        tab.sample(f'target-{width}-receipt')
+        assert accounting() == baseline
+        with engine.read_conn(db) as c:
+            plan, = targets.list_targets(c)
+            assert (plan['name'], plan['target_month'], plan['revision'], plan['amount_cents']) == ('Garden supplies', future, 1, 8523)
+        with engine.write_tx(db) as c:
+            _expense(c, account_id=account, category_id=cat, posted_on=month+'-05', amount_cents=6500, external_id='garden-target')
+            _budget(c, cat, 10000, source)  # The originating card no longer exists.
+        click("document.querySelector('main a[href$=\"#one-month-targets\"]')")
+        arrival("document.querySelector('#one-month-targets')")
+        tab.until("location.pathname === '/insights' && document.querySelector('a[href^=\"/insights/targets/\"]') != null")
+        assert not tab.evaluate(f'!!{card}')
+        click("document.querySelector('a[href^=\"/insights/targets/\"]')")
+        tab.until("document.body?.innerText.includes('observed spending is unchanged')")
+        tab.call('Page.reload', ignoreCache=True)
+        tab.until("document.readyState === 'complete' && document.body?.innerText.includes('$20.23 under target')")
+        assert not tab.evaluate("document.body?.innerText.includes('Target saved:')")
+        click("document.querySelector('#spending summary')")
+        assert tab.evaluate("document.querySelector('#spending').open && document.querySelector('#spending li').innerText.includes('65.00 CAD')")
+        assert tab.evaluate('document.documentElement.scrollWidth === document.documentElement.clientWidth')
+        tab.sample(f'target-{width}-result')
+        requests = [e['params']['request'] for e in tab.events if e.get('method') == 'Network.requestWillBeSent']
+        assert len([r for r in requests if r['method'] == 'POST']) == 1
+        assert not [r for r in requests if r['url'].startswith(('http:', 'https:')) and not r['url'].startswith(run.origin+'/')]
     assert run.cleanup['process_reaped'] and run.cleanup['root_removed']

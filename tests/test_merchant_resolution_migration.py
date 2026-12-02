@@ -36,6 +36,7 @@ def test_035_adds_immutable_scoped_merchant_knowledge_schema(tmp_path):
         "044_rogers_alerts.sql",
         "045_activity_views.sql",
         "046_activity_reference_incarnations.sql",
+        "047_category_targets.sql",
     ]
     assert migrate.init_db(path) == []
     with engine.read_conn(path) as conn:
@@ -112,6 +113,7 @@ def test_035_backfills_legacy_aliases_as_unverified_and_freezes_bypass(
         "044_rogers_alerts.sql",
         "045_activity_views.sql",
         "046_activity_reference_incarnations.sql",
+        "047_category_targets.sql",
     ]
 
     with engine.write_tx(path) as conn:

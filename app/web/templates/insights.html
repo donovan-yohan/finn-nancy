@@ -1,5 +1,8 @@
 {% extends "foundation_base.html" %}
 {% from "foundation_macros.html" import role_link %}
+{% macro plan_link(key, name, from_row=false) -%}
+{{ role_link('Plan next month', '/insights/overrun/' ~ key ~ '/' ~ selected_month ~ '/' ~ target_month ~ ('?entry=budget' if from_row else ''), 'nancy', name) }}
+{%- endmacro %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Insights · Finn Nancy{% endblock %}
 {% block content %}
@@ -21,6 +24,12 @@
   </form>
 </header>
 
+{% if category_targets %}
+<section class="nancy-section" id="one-month-targets" aria-labelledby="target-list-title" tabindex="-1">
+  <h2 id="target-list-title">One-month targets · All months</h2>
+  <ul>{% for t in category_targets %}<li>{{ role_link(t.name ~ ' · ' ~ t.target_month, '/insights/targets/' ~ t.category_key ~ '/' ~ t.target_month ~ '?list_month=' ~ selected_month, 'nancy') }} · {{ t.amount_cents | money }} {{ t.currency }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
 {% if not budget_rows and not runway and not planning_insight_cards and not subscription_watchlist and not recurring and not recurring_deltas and not trends and not top_merchants %}
 <p class="subtle">No activity yet. <a href="/upload">Upload a receipt or statement</a> to get started.</p>
 {% else %}
@@ -49,15 +58,16 @@
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div><h2>Budget vs actual</h2></div>
-      {{ role_link('Edit budget', '/categories', 'nancy') }}
+      {{ role_link('Edit usual budget', '/categories', 'nancy') }}
     </div>
     {% if budget_rows %}
     <div class="budget-list">
       {% for row in budget_rows %}
-      <article class="budget-row">
+      <article class="budget-row"{% if row.category_id in target_keys %} id="budget-{{ target_keys[row.category_id] }}" tabindex="-1"{% endif %}>
         <div>
           <p><b class="nancy-category">{{ row.category_name }}</b></p>
           <p class="subtle">{{ row.actual_cents | money | replace(',', ',<wbr>') | safe }} of {{ row.budget_cents | money | replace(',', ',<wbr>') | safe }}</p>
+          {% if row.category_id in plan_keys %}{{ plan_link(plan_keys[row.category_id], row.category_name, true) }}{% endif %}
         </div>
         <div class="budget-meter {{ 'over' if row.remaining_cents < 0 else '' }}" aria-hidden="true">
           <i style="width: {{ row.progress_width }}"></i>
@@ -97,7 +107,7 @@
     {% if suggestions %}
     <div class="insight-card-list">
       {% for card in suggestions %}
-      <article class="insight-card insight-{{ card.severity_class }}" data-card-key="{{ card.card_key }}">
+      <article class="insight-card insight-{{ card.severity_class }}" data-card-key="{{ card.card_key }}"{% if card.reason_code == 'budget_overrun' %} id="overrun-{{ target_keys[card.category_ids[0]|int] }}" tabindex="-1"{% endif %}>
         <div class="insight-card-copy">
           <p class="nancy-label">{{ card.confidence_label | capitalize }} confidence</p>
           <h3>{{ card.title }}</h3>
@@ -105,9 +115,10 @@
           {% for note in card.evidence_notes | default([]) %}
           <p class="subtle">{{ note }}</p>
           {% endfor %}
-          <p class="subtle">Suggested action: {{ card.suggested_action }}</p>
+          {% if card.reason_code != 'budget_overrun' or card.comparable %}<p class="subtle">Suggested action: {{ card.suggested_action }}</p>{% endif %}
           <p class="subtle">Suggestion status: <strong>{{ card.current_action_label }}</strong></p>
         </div>
+        {% if card.reason_code == 'budget_overrun' %}<details class="fn-disclosure"><summary>Linked records</summary>{% endif %}
         <div class="insight-evidence">
           {% if card.transaction_evidence_groups %}
           <span class="db-pill evidence-pill">
@@ -126,7 +137,7 @@
           <span class="db-pill evidence-pill">
             <span>Transactions</span>
             {% for txn_id in card.transaction_ids %}
-            <a href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a>
+            <a href="/txn/{{ txn_id }}/edit">{{ 'Edit ' if card.reason_code == 'budget_overrun' }}#{{ txn_id }}</a>
             {% endfor %}
           </span>
           {% endif %}
@@ -155,12 +166,18 @@
           <span class="db-pill evidence-pill">
             <span>Categories</span>
             {% for cat_id in card.category_ids %}
-            {{ role_link('#' ~ cat_id, '/categories#category-' ~ cat_id, 'nancy') }}
+            {{ role_link(('Edit budget #' if card.reason_code == 'budget_overrun' else '#') ~ cat_id, '/categories#category-' ~ cat_id, 'nancy') }}
             {% endfor %}
           </span>
           {% endif %}
         </div>
+        {% if card.reason_code == 'budget_overrun' %}</details>{% endif %}
         <div class="fn-actions">
+          {% if card.reason_code == 'budget_overrun' %}
+          {% if card.category_ids[0]|int in plan_keys %}{{ plan_link(plan_keys[card.category_ids[0]|int], card.category_name) }}{% endif %}
+          {{ role_link('Inspect spending', '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/spending', 'finn', card.category_name) }}
+          <details class="fn-disclosure"><summary>Suggestion status</summary>
+          {% endif %}
           <form class="fn-actions" method="post" action="/insights/cards/action">
             <input type="hidden" name="card_key" value="{{ card.card_key }}">
             <input type="hidden" name="month" value="{{ selected_month }}">
@@ -168,6 +185,7 @@
             <button class="btn btn-outline-secondary" type="submit" name="action" value="dismissed">Dismiss</button>
             <button class="btn btn-outline-secondary" type="submit" name="action" value="snoozed">Snooze</button>
           </form>
+          {% if card.reason_code == 'budget_overrun' %}</details>{% endif %}
         </div>
       </article>
       {% endfor %}
