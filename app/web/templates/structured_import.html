@@ -6,7 +6,9 @@
 {% block content %}
 <header class="fn-page-head">
   <div>
-    <h1>Import statement rows</h1>
+    {% if processing_back %}<h1 id="selected-file" tabindex="-1">{{ import_context.source_name }}</h1>
+    <a class="fn-capture-link" href="{{ processing_back }}">Back to Processing</a>
+    {% else %}<h1>Import statement rows</h1>{% endif %}
   </div>
   <nav class="fn-actions" aria-label="Statement workflow">
     <a class="btn btn-outline-secondary" href="/review">Review queue</a>
