@@ -10,7 +10,7 @@
 </header>
 
 <section class="fn-capture-upload" aria-label="Upload files">
-  {% if read_only %}
+  {% if capture_read_only %}
   <p>Uploads are unavailable in read-only mode.</p>
   {% else %}
   {# Explicit shortcuts keep their own source and intent; the shared picker is for receipts. #}

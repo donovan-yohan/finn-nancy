@@ -6,7 +6,7 @@
 {% block content %}
 <header class="fn-page-head">
   <h1>Processing</h1>
-  <a class="btn btn-primary" href="/upload">Upload files</a>
+  {% if not capture_read_only %}<a class="btn btn-primary" href="/upload">Upload files</a>{% endif %}
 </header>
 <div class="fn-capture-stack">
   <section id="capture-center" class="capture-center fn-capture-section" aria-labelledby="capture-center-title" hidden>

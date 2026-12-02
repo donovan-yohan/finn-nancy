@@ -596,7 +596,7 @@ async function main() {
         "  configurable: true,",
         "  get: function () { return undefined; }",
         "});",
-        "window.__capturePostIds = [];",
+        "window.__capturePostIds = []; window.__ackEventStatus = [];",
         "window.__dropFirstCaptureAck = true;",
         "const originalFetch = window.fetch.bind(window);",
         "window.fetch = async function (input, init) {",
@@ -605,18 +605,23 @@ async function main() {
         "  if (method === 'POST' && target.pathname === '/captures') {",
         "    const captureId = init.body.get('client_capture_id');",
         "    window.__capturePostIds.push(captureId);",
-        "    if (window.__dropFirstCaptureAck) {",
+        "    const committed = await originalFetch(input, init);",
+        "    if (committed.ok && window.__dropFirstCaptureAck) {",
         "      window.__dropFirstCaptureAck = false;",
-        "      const committed = await originalFetch(input, init);",
         "      await committed.clone().json();",
         "      throw new DOMException('simulated acknowledgement loss', 'AbortError');",
         "    }",
+        "    return committed;",
         "  }",
-        "  return originalFetch(input, init);",
+        "  const response = await originalFetch(input, init);",
+        "  if (target.pathname.endsWith('/client-event')) window.__ackEventStatus.push(response.status);",
+        "  return response;",
         "};",
         "return true;",
       ].join("\n")
     );
+    const readOnlyMarker = process.argv[4]; // wrapper-owned temp dir, not an HTTP switch
+    fs.writeFileSync(readOnlyMarker, "", {flag: "wx"});
     const reconnectedAt = Date.now();
     await cdp.call("Network.emulateNetworkConditions", {
       offline: false,
@@ -630,6 +635,13 @@ async function main() {
       "window.dispatchEvent(new Event('online')); return navigator.onLine;"
     );
 
+    const retained = await waitForValue(cdp, `
+      const r = await FinnCaptureStore.getCapture(${JSON.stringify(pending.id)});
+      return {state:r.state, automatic:r.autoRetry, bytes:r.file?.size, detail:r.lastError};
+    `, r => r.state === "retry" && r.detail.includes("read-only"), 5_000);
+    assert.equal(retained.automatic, true);
+    assert.equal(retained.bytes, pending.fileSize);
+    fs.unlinkSync(readOnlyMarker); // the page's scheduled retry may now commit
     const lostAcknowledgement = await waitForValue(
       cdp,
       [
@@ -642,13 +654,14 @@ async function main() {
         "};",
       ].join("\n"),
       function (value) {
-        return value && value.state === "retry" && value.postIds.length === 1 && /timed out/.test(value.error);
+        return value && value.state === "retry" && value.postIds.length === 2 && /timed out/.test(value.error);
       },
       5_000
     );
     assert.equal(lostAcknowledgement.fileSize, pending.fileSize);
     assert.match(lostAcknowledgement.error, /timed out/);
-    assert.deepEqual(lostAcknowledgement.postIds, [pending.id]);
+    assert.deepEqual(lostAcknowledgement.postIds, [pending.id, pending.id]);
+    fs.writeFileSync(readOnlyMarker, "", {flag: "wx"}); // replay must not need a write
 
     const acknowledged = await waitForValue(
       cdp,
@@ -672,7 +685,10 @@ async function main() {
     const acknowledgementMs = Date.now() - reconnectedAt;
     assert.equal(acknowledged.id, pending.id);
     assert.ok(acknowledged.documentId > 0);
-    assert.deepEqual(acknowledged.postIds, [pending.id, pending.id]);
+    assert.deepEqual(acknowledged.postIds, [pending.id, pending.id, pending.id]);
+    await waitForValue(cdp, "return window.__ackEventStatus;", statuses => statuses.includes(403), 5_000);
+    assert.equal(await evaluate(cdp, `return (await FinnCaptureStore.getCapture(${JSON.stringify(pending.id)})).onlineAckTelemetryRecorded;`), false);
+    fs.unlinkSync(readOnlyMarker);
     assert.ok(
       acknowledgementMs <= 10_000,
       "durable acknowledgement exceeded 10 seconds"
@@ -753,10 +769,62 @@ async function main() {
     assert.equal(await evaluate(cdp, "return document.querySelector('#capture-center') === null;"), true);
     assert.equal(await evaluate(cdp, "return document.querySelector('#toast').childElementCount;"), 0);
 
+    // Isolate the worker from page timers: no page submission or manual Retry.
+    // A real share POST takes device custody even though the server is paused.
+    const inertLoaded = cdp.event("Page.loadEventFired");
+    await cdp.call("Page.navigate", {url: baseUrl + "/static/capture-store.js"});
+    await inertLoaded;
+    // The readback client has IndexedDB access but no page outbox drainer.
+    await evaluate(cdp, `await new Promise((resolve, reject) => {
+      const script = document.createElement('script'); script.src = '/static/capture-store.js';
+      script.onload = resolve; script.onerror = reject; document.head.append(script);
+    });`);
+    fs.writeFileSync(readOnlyMarker, "", {flag: "wx"});
+    const registrationEvent = cdp.event("ServiceWorker.workerRegistrationUpdated");
+    await cdp.call("ServiceWorker.enable");
+    const registrations = (await registrationEvent).registrations;
+    const registrationId = registrations.find(r => r.scopeURL === baseUrl + "/").registrationId;
+    const wakeWorker = () => cdp.call("ServiceWorker.dispatchSyncEvent", {
+      origin: baseUrl, registrationId, tag: "finn-capture-outbox", lastChance: false,
+    });
+    await evaluate(cdp, `
+      window.workerCasePagePosts = 0;
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (input === '/captures' && init?.method === 'POST') window.workerCasePagePosts++;
+        return originalFetch(input, init);
+      };
+      const form = new FormData();
+      form.append('files', new File(['generated worker original'], 'worker.txt'));
+      const response = await fetch('/share-target', {method:'POST',body:form});
+      if (!response.ok || new URL(response.url).searchParams.get('shared') !== '1') throw Error('share not queued');
+    `);
+    await wakeWorker();
+    const workerRecord = `const r = (await FinnCaptureStore.listCaptures()).find(r => r.name === 'worker.txt');`;
+    const waiting = await waitForValue(cdp, workerRecord + `
+      return r && {id:r.id,state:r.state,automatic:r.autoRetry,original:await r.file?.text(),error:r.lastError};
+    `, r => r?.state === 'retry', 5_000);
+    assert.equal(waiting.automatic, true);
+    assert.equal(waiting.original, 'generated worker original');
+    assert.match(waiting.error, /read-only/);
+    fs.unlinkSync(readOnlyMarker);
+    await wakeWorker();
+    const recovered = await waitForValue(cdp, workerRecord + `
+      return r && {id:r.id, released:r.file === null, doc:r.serverDocumentId, durable:r.durableAt};
+    `, r => r?.released, 5_000);
+    assert.equal(recovered.id, waiting.id);
+    assert.ok(recovered.doc && recovered.durable);
+    const receipt = await (await fetch(baseUrl + '/captures/' + waiting.id)).json();
+    assert.equal(receipt.source_document_id, recovered.doc);
+    assert.equal(receipt.channel, 'share');
+    assert.equal(await evaluate(cdp, 'return window.workerCasePagePosts;'), 0);
+
     console.log(
       JSON.stringify(
         {
           result: "pass",
+          read_only_page_retry_and_lost_ack: true,
+          read_only_worker_share_recovered: true,
           page_batch_records: pendingBatch.records,
           page_batch_durable_statuses: batchServerStatuses.durable,
           client_capture_id: pending.id,

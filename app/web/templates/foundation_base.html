@@ -1,3 +1,7 @@
+{# Only the workspace exposes device capture; sandbox renders need no runtime capture settings. #}
+{% set capture_read_only = read_only|default(false)
+  or (overview is defined and overview.read_only|default(false))
+  or (not sandbox_candidate and web_capture_read_only is defined and web_capture_read_only()) -%}
 <!doctype html>
 <html lang="en">
 <head>
