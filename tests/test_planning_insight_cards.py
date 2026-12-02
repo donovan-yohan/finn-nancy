@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from html import unescape
+from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.accounting import flows
@@ -131,6 +133,7 @@ def _insert_statement_line(
     description: str,
     amount_cents: int,
     row_hash: str,
+    statement_period: str | None = None,
     match_status: str = "unmatched",
     matched_transaction_id: int | None = None,
 ) -> int:
@@ -149,7 +152,7 @@ def _insert_statement_line(
             amount_cents,
             "CAD",
             0,
-            posted_on[:7],
+            posted_on[:7] if statement_period is None else statement_period,
             row_hash,
             match_status,
             matched_transaction_id,
@@ -304,7 +307,7 @@ def test_unmatched_statement_card_aggregates_and_renders_inspectable_links(app_e
     unmatched_card = [c for c in cards if c["card_key"] == f"unmatched_statement:{doc_id}:2026-06"][0]
     assert unmatched_card["title"] == "Unmatched statement spend: coverage-june.pdf"
     assert unmatched_card["body"] == "1 unmatched line totaling $40.00 in coverage-june.pdf for 2026-06."
-    assert unmatched_card["suggested_action"] == "Review unmatched lines in Reconcile"
+    assert unmatched_card["suggested_action"] == "Inspect the statement evidence"
     assert unmatched_card["statement_line_ids"] == [str(line_id)]
 
     insights = _client().get("/insights?month=2026-06")
@@ -317,6 +320,86 @@ def test_unmatched_statement_card_aggregates_and_renders_inspectable_links(app_e
     target = recon_page.text[recon_page.text.index(f'id="line-{line_id}"'):]
     assert "NEW MERCHANT" in target
     assert "coverage-june.pdf" in target
+
+
+@pytest.mark.parametrize("status,period,linked,destination", [
+    ("needs_review", "2026-06", False, "queue"),
+    ("needs_review", "2026-06", True, "queue"),
+    ("unmatched", "2026-05", True, "evidence"),
+    ("unmatched", "2026-05", False, "summary"),
+    ("unmatched", "2026-06", True, "summary"),
+])
+def test_review_link_owns_scoped_statement_evidence(app_env, status, period, linked, destination):
+    from app.db import repo_statement_expectations as expectations
+    from tests.test_design_nancy import Document
+    from tests.test_statement_expectations import _account, _prepare, _required_policy
+
+    filename = "generated-statement.pdf"
+    description = "Generated May posting"
+    with engine.write_tx(app_env) as conn:
+        _insert_month_marker(conn, month="2026-05", suffix="posting")
+        account = _account(conn)
+        doc = _insert_statement_doc(conn, filename)
+        line = _insert_statement_line(conn, doc_id=doc, account_id=account, posted_on="2026-05-29",
+                                      statement_period="" if linked else period, description=description, amount_cents=-4075,
+                                      row_hash="review-target", match_status=status)
+        if linked:
+            _required_policy(conn, account)
+            # An operator can attach a row with an unknown statement period:
+            # its active expectation, not its posting date, then owns the scope.
+            expectation = _prepare(conn, account, period)
+            _, attached = expectations.attach_document(conn, expectation["id"], doc,
+                                                       actor="test", reason="generated statement")
+            assert attached
+
+    client = _client()
+    review, = Document(client.get("/insights?month=2026-05").text).root.all(
+        "section", **{"aria-labelledby": "statement-review-heading"})
+    link, = review.all("a")
+    href = link.attrs["href"]
+    target = client.get(href)
+    assert target.status_code == 200
+    page = Document(target.text).root
+    assert urlsplit(href).query == f"month={period}"
+    anchor = urlsplit(href).fragment
+    assert len(page.all(id=anchor)) == 1, href
+    node, = page.all(id=anchor)
+    assert filename in node.text
+    if destination == "summary":
+        assert not page.all(id=f"line-{line}")
+        assert "statement summary" in link.text.lower() and "line" not in link.text.lower()
+        assert node.all("form", action=f"/recon/doc/{doc}/rerun")
+    else:
+        assert anchor == f"line-{line}" and description in node.text and "40.75" in node.text
+        assert link.text == f"{'Review' if destination == 'queue' else 'View'} line #{line}"
+        assert bool(node.all("form", action=f"/recon/line/{line}/promote")) == (destination == "queue")
+    if period != "2026-05":
+        assert not Document(client.get("/recon?month=2026-05").text).root.all(id=f"line-{line}")
+
+
+@pytest.mark.parametrize("envelope", [True, False])
+def test_missing_period_does_not_invent_a_reconcile_target(app_env, envelope):
+    from tests.test_design_nancy import Document
+
+    with engine.write_tx(app_env) as conn:
+        doc = _insert_statement_doc(conn, "generated-no-period.pdf")
+        line = _insert_statement_line(conn, doc_id=doc, account_id=1, posted_on="2026-03-19",
+                                      statement_period="", description="Generated unscoped row",
+                                      amount_cents=-1357, row_hash="no-period")
+        if envelope:
+            conn.execute("INSERT INTO statement_reviews(source_document_id) VALUES (?)", (doc,))
+    client = _client()
+    review, = Document(client.get("/insights?month=2026-03").text).root.all(
+        "section", **{"aria-labelledby": "statement-review-heading"})
+    if not envelope:
+        assert not review.all("a") and "Generated unscoped row" in review.text
+        return
+    link, = review.all("a")
+    assert link.attrs["href"] == f"/review/statement/{doc}#statement-line-{line}"
+    target = client.get(link.attrs["href"])
+    assert target.status_code == 200 and "generated-no-period.pdf" in target.text
+    node, = Document(target.text).root.all(id=f"statement-line-{line}")
+    assert "Generated unscoped row" in node.text and "13.57" in node.text
 
 
 def test_planning_decisions_never_settle_statement_review(app_env):
@@ -377,8 +460,7 @@ def test_statement_only_future_month_does_not_shift_planning_defaults(app_env):
         assert repo_budgets.budget_management_context(conn)["selected_month"] == "2026-03"
         insights_ctx = repo_budgets.insights_context(conn)
         assert insights_ctx["selected_month"] == "2026-03"
-        assert insights_ctx["months"][0] == "2026-03"
-        assert "2027-01" not in insights_ctx["months"]
+        assert "2026-03" in insights_ctx["months"]
         recon_months = repo_budgets.reconciliation_months(conn)
         assert recon_months[0] == "2027-01"
         assert "2026-03" in recon_months
@@ -389,10 +471,17 @@ def test_statement_only_future_month_does_not_shift_planning_defaults(app_env):
     assert "Actuals from 2026-03" in categories.text
     assert "Actuals from 2027-01" not in categories.text
 
-    insights = client.get("/insights")
-    assert insights.status_code == 200
-    assert '<option value="2026-03" selected' in insights.text
-    assert 'value="2027-01"' not in insights.text
+    explicit = client.get("/insights?month=2027-01")
+    assert explicit.status_code == 200
+    assert '<option value="2027-01" selected' in explicit.text
+    assert "future-import.pdf" in explicit.text
+    assert f'href="/recon?month=2027-01#line-{line_id}"' in explicit.text
+    for query in ("", "?month=invalid", "?month=2030-08", "?month=2026-03"):
+        insights = client.get(f"/insights{query}")
+        assert insights.status_code == 200
+        assert '<option value="2026-03" selected' in insights.text
+        assert '<option value="2027-01"' in insights.text
+        assert "future-import.pdf" not in insights.text
 
     recon = client.get("/recon?month=2027-01")
     assert recon.status_code == 200
@@ -792,7 +881,7 @@ def test_unmatched_statement_cards_are_bounded_and_honest_about_truncation(app_e
     assert card["body"] == "10 unmatched lines totaling $100.45 in flood-june.pdf for 2026-06."
     assert len(card["statement_line_ids"]) == 8
     assert card["evidence_notes"] == [
-        "Evidence links show top 8 of 10 statement lines totaling $80.44 of $100.45."
+        "Top 8 of 10 statement lines account for $80.44 of $100.45."
     ]
 
     page = _client().get("/insights?month=2026-06")

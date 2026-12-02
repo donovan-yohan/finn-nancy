@@ -79,8 +79,8 @@
       <p><strong>Needs review</strong> · {{ card.body }}</p>
       {% for note in card.evidence_notes %}<p class="subtle">{{ note }}</p>{% endfor %}
       <div class="fn-actions">
-        {% for line_id in card.statement_line_ids %}
-        <a class="fn-link-finn" href="/recon?month={{ selected_month }}#line-{{ line_id }}">Review line #{{ line_id }}</a>
+        {% for label, href in card.review_targets %}
+        {% if href %}<a class="fn-link-finn" href="{{ href }}">{{ label }}</a>{% else %}<span>{{ label }}</span>{% endif %}
         {% endfor %}
       </div>
     </article>

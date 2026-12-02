@@ -5,6 +5,8 @@ import sqlite3
 import re
 import unicodedata
 
+from .repo_statement_expectations import normalize_month
+
 DEFAULT_BIG_TICKET_THRESHOLD_CENTS = 30_000
 SUBSCRIPTION_WATCHLIST_DECISIONS = {
     "subscription": "marked subscription",
@@ -569,12 +571,18 @@ def _build_budget_overrun_card(conn: sqlite3.Connection, row: dict) -> dict:
 def _unmatched_statement_groups(conn: sqlite3.Connection, month: str) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT *
-        FROM v_statement_coverage_lines
-        WHERE month = ?
-          AND coverage_bucket = 'unmatched'
-          AND spend_cents > 0
-        ORDER BY source_document_id, spend_cents DESC, posted_on DESC, line_id DESC
+        SELECT coverage.*, line.statement_period, expectation.period_month AS linked_period,
+               review.id AS statement_review_id, doc.kind AS document_kind
+        FROM v_statement_coverage_lines coverage
+        JOIN statement_lines line ON line.id=coverage.line_id
+        JOIN source_documents doc ON doc.id=coverage.source_document_id
+        LEFT JOIN statement_expectation_documents link
+          ON link.source_document_id=doc.id AND link.status='active'
+        LEFT JOIN account_statement_expectations expectation ON expectation.id=link.expectation_id
+        LEFT JOIN statement_reviews review ON review.source_document_id=doc.id
+        WHERE coverage.month = ? AND coverage.coverage_bucket = 'unmatched' AND coverage.spend_cents > 0
+        ORDER BY coverage.source_document_id, coverage.spend_cents DESC,
+                 coverage.posted_on DESC, coverage.line_id DESC
         """,
         (month,),
     ).fetchall()
@@ -608,6 +616,30 @@ def _unmatched_statement_groups(conn: sqlite3.Connection, month: str) -> list[di
     return out
 
 
+def _statement_review_target(line: dict) -> tuple[str, str | None]:
+    """Match Reconcile's queue, read-only evidence, or exact document summary."""
+    doc, line_id = line["source_document_id"], line["line_id"]
+    period = line["linked_period"] or line["statement_period"]
+    try:
+        scoped = normalize_month(period) == period
+    except ValueError:
+        scoped = False
+    recon = f"/recon?month={period}" if scoped else None
+    if recon:
+        if line["match_status"] == "needs_review":
+            return f"Review line #{line_id}", f"{recon}#line-{line_id}"
+        # The read-only evidence table is limited to cards in the posting month
+        # whose document is actively linked to that same expectation period.
+        if line["linked_period"] == line["month"]:
+            return f"View line #{line_id}", f"{recon}#line-{line_id}"
+    if line["statement_review_id"] is not None:
+        return f"View line #{line_id}", f"/review/statement/{doc}#statement-line-{line_id}"
+    if recon and line["document_kind"] == "statement":
+        return f"View statement summary ({period})", f"{recon}#statement-doc-{doc}"
+    # A legacy row can lack both a review envelope and a usable period.
+    return f"Line #{line_id}: {line['raw_description']} (review unavailable)", None
+
+
 def _build_unmatched_statement_card(row: dict) -> dict:
     """Build a planning insight card for unmatched statement lines."""
     doc_id = row["source_document_id"]
@@ -632,13 +664,14 @@ def _build_unmatched_statement_card(row: dict) -> dict:
         "current_action_label": "needs review",
         "confidence_label": "medium",
         "severity_class": "negative",
-        "suggested_action": "Review unmatched lines in Reconcile",
+        "suggested_action": "Inspect the statement evidence",
         "category_ids": [],
         "transaction_ids": [],
         "statement_line_ids": line_ids,
+        "review_targets": list(dict.fromkeys(_statement_review_target(line) for line in linked_lines)),
         "evidence_notes": [
-            f"Evidence links show top {len(line_ids)} of {line_count} statement lines "
-            f"totaling {_money(linked_spend_cents)} of {_money(spend_cents)}."
+            f"Top {len(line_ids)} of {line_count} statement lines account for "
+            f"{_money(linked_spend_cents)} of {_money(spend_cents)}."
         ] if len(line_ids) < line_count else [],
     }
 
@@ -883,8 +916,15 @@ def set_subscription_watchlist_decision(
 
 
 def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict:
-    months = available_months(conn)
-    selected_month = month if month in months else (months[0] if months else "")
+    ledger_months = available_months(conn)
+    review_months = (row[0] for row in conn.execute(
+        """SELECT DISTINCT month FROM v_statement_coverage_lines
+           WHERE coverage_bucket='unmatched' AND spend_cents>0 AND month IS NOT NULL"""
+    ))
+    months = sorted(set(ledger_months).union(review_months), reverse=True)
+    selected_month = (
+        month if month is not None and month in months else (ledger_months[0] if ledger_months else "")
+    )
 
     budget_rows = [
         dict(r)
