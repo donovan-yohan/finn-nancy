@@ -186,7 +186,7 @@ def processing_review(request: Request, doc_id: int, selection: str, page: Proce
         doc = repo_documents.processing_document(conn, doc_id)
         target = review_target(doc) if doc is not None else None
         if doc is not None and target and target.key == selection:
-            back += f"#file-{file_key(doc)}"
+            back = f"/processing?file_id={doc_id}&source={file_key(doc)}#returned-file"
             if target.kind == "receipt":
                 return _render_review(request, conn, _queue_items(conn, [doc]), back)
             if target.kind == "statement":

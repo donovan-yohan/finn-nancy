@@ -1,6 +1,9 @@
 """File-specific handoffs, with real review material and no worker or provider."""
 from html import unescape
 import re
+from urllib.parse import urlsplit
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -46,6 +49,12 @@ def test_processing_links_only_to_the_selected_material(app_env):
         assert observer.execute("PRAGMA data_version").fetchone()[0] == version
 
 
+def back_link(editor):
+    match = re.search(r'href="([^"]+)">Back to Processing</a>', editor)
+    assert match
+    return unescape(match[1])
+
+
 def receipt(conn, name, sha, *, status="needs_review", merchant="Generated market"):
     from app.ingest.schemas import ExtractedReceipt
 
@@ -77,6 +86,11 @@ def test_processing_reads_selected_files_in_one_query(empty_db):
         assert repo_documents.processing_capture_document(conn, oldest, "generated-ack") == page[0]
         assert repo_documents.processing_capture_document(conn, newest, "generated-ack") is None
         assert len(statements) == 4
+        for index, doc in enumerate((newest, oldest, done)):
+            location = repo_documents.processing_location(conn, doc)
+            assert location is not None and location["ahead"] == index
+            assert set(location.keys()) == {"id", "sha256", "storage_ref", "ahead"}
+        assert len(statements) == 7
 
 
 def test_processing_rechecks_material_and_never_replaces_a_missing_selection(app_env):
@@ -134,11 +148,87 @@ def test_processing_poll_exposes_new_review_beyond_page_one(app_env):
     assert "File no longer available" in client.get(device_status + "-unknown").text
     review = client.get(url)
     assert f'action="/review/{extraction}/approve"' in review.text
-    assert 'href="/processing?page=2#file-' in review.text
+    assert f'data-server-document-id="{doc}"' in client.get(back_link(review.text)).text
     with engine.write_tx(app_env) as conn:
         repo_documents.set_status(conn, doc, "processed")
     assert client.get(url).status_code == 409
     assert "Processed" in client.get(poll).text and "Review receipt" not in client.get(poll).text
+
+
+@pytest.mark.parametrize("device", [False, True], ids=["server", "device"])
+def test_return_resolves_current_page_and_original_incarnation(app_env, device):
+    client = TestClient(create_app())
+    with engine.write_tx(app_env) as conn:
+        doc, _ = receipt(conn, "receipt.png", "a" * 64)
+        conn.execute("""INSERT INTO capture_submissions(client_capture_id,source_document_id,sha256,channel)
+                        VALUES ('generated-device',?,?,'web')""", (doc, "a" * 64))
+        for i in range(50):
+            repo_documents.insert_source_document(conn, kind="other", original_name="receipt.png",
+                storage_ref=f"gen-{i}", sha256=f"{i:064x}", mime_type="text/plain")
+    if device:
+        fragment = client.get(f"/processing/{doc}/status?capture_id=generated-device").text
+        match = re.search(r'href="([^"]+)"', fragment)
+        assert match
+        open_link = unescape(match[1])
+    else:
+        open_link = handoff(client.get("/processing?page=2").text, doc)
+    back = back_link(client.get(open_link).text)
+    anchor = urlsplit(back).fragment
+
+    def exact(page):
+        html = client.get(back).text
+        assert f'Page {page}</span>' in html
+        assert f'id="{anchor}" tabindex="-1" data-server-document-id="{doc}"' in html
+
+    exact(2)
+    with engine.write_tx(app_env) as conn:
+        newer = conn.execute("SELECT max(id) FROM source_documents").fetchone()[0]
+        repo_documents.set_status(conn, newer, "processed")
+    exact(1)
+    with engine.write_tx(app_env) as conn:
+        repo_documents.set_status(conn, newer, "staged")
+        repo_documents.set_status(conn, doc, "processed")
+    exact(2)  # Completed originals are still on the server list.
+    with engine.write_tx(app_env) as conn:
+        conn.execute("DELETE FROM capture_submissions WHERE source_document_id=?", (doc,))
+        conn.execute("DELETE FROM ingest_extractions WHERE source_document_id=?", (doc,))
+        conn.execute("DELETE FROM source_documents WHERE id=?", (doc,))
+    for replacement in [False, True]:
+        if replacement:
+            with engine.write_tx(app_env) as conn:
+                conn.execute("""INSERT INTO source_documents(id,kind,original_name,storage_ref,sha256,mime_type)
+                                VALUES (?,'receipt','receipt.png','other',?,'image/png')""", (doc, "b" * 64))
+        html = client.get(back).text
+        assert f'id="{anchor}" tabindex="-1"' in html
+        assert "This file is no longer in Processing." in html
+        assert f'id="{anchor}" tabindex="-1" data-server-document-id=' not in html
+
+
+def test_same_name_summaries_identify_files_before_open(app_env):
+    client = TestClient(create_app())
+    with engine.write_tx(app_env) as conn:
+        docs = []
+        for i, merchant in enumerate(["Generated <North>", "Generated South", "Generated South", ""]):
+            doc, ext = receipt(conn, "receipt.png", f"{i:064x}", merchant=merchant)
+            saved = repo_documents.get_document(conn, doc)
+            assert saved is not None
+            docs.append((doc, merchant, f'Saved {saved["created_at"]} UTC'))
+            conn.execute("""UPDATE ingest_extractions SET extracted_json=json_set(extracted_json,
+                         '$.line_items', json('[{"description":"private-line-item"}]')) WHERE id=?""", (ext,))
+            conn.execute("""INSERT INTO capture_submissions(client_capture_id,source_document_id,sha256,channel)
+                            VALUES (?,?,?,'web')""", (f"generated-{i}", doc, f"{i:064x}"))
+    listing = client.get("/processing").text
+    for i, (doc, merchant, saved_at) in enumerate(docs):
+        for card in [row(listing, doc), client.get(f"/processing/{doc}/status?capture_id=generated-{i}").text]:
+            visible = unescape(re.sub(r"<[^>]+>", " ", card))
+            action = re.search(r'aria-label="([^"]+)"', card)
+            assert action
+            label = unescape(action[1])
+            assert merchant in visible and merchant in label
+            assert saved_at in visible and saved_at in label
+            assert f"File #{doc}" in visible and f"File #{doc}" in label
+            assert "receipt.png" in label and "Review receipt" in label
+            assert "private-line-item" not in card and "<North>" not in card
 
 
 def test_resolved_latest_extraction_does_not_resurrect_an_older_pending_one(app_env):

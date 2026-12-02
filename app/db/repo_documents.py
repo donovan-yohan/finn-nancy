@@ -57,10 +57,14 @@ def processing_capture_document(conn: sqlite3.Connection, doc_id: int, capture_i
     return _processing_rows(conn, "capture", doc_id=doc_id, capture_id=capture_id).fetchone()
 
 
-def unfinished_file_page(conn: sqlite3.Connection, doc_id: int, page_size: int) -> int:
-    ahead = conn.execute("""SELECT count(*) FROM source_documents WHERE id>?
-                            AND status IN ('staged','needs_review')""", (doc_id,)).fetchone()[0]
-    return 1 + ahead // page_size
+def processing_location(conn: sqlite3.Connection, doc_id: int) -> sqlite3.Row | None:
+    """Count only keys ahead in Processing's unfinished-first, descending-id order."""
+    return conn.execute("""SELECT d.id, d.sha256, d.storage_ref,
+        CASE WHEN d.status IN ('staged','needs_review') THEN
+            (SELECT count(*) FROM source_documents WHERE id>d.id AND status IN ('staged','needs_review'))
+        ELSE
+            (SELECT count(*) FROM source_documents WHERE id>d.id OR status IN ('staged','needs_review'))
+        END AS ahead FROM source_documents d WHERE d.id=?""", (doc_id,)).fetchone()
 
 
 def insert_source_document(conn: sqlite3.Connection, *, kind: str, original_name: str,

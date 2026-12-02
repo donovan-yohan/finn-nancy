@@ -392,8 +392,9 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  // A cached Home page is neither this file's review nor its status fragment.
-  if (url.pathname.startsWith("/processing/")) return;
+  // A cached shell cannot resolve an exact file, its editor, or its status.
+  if (url.pathname.startsWith("/processing/") ||
+      (url.pathname === "/processing" && url.searchParams.has("file_id"))) return;
 
   if (url.pathname.startsWith("/static/") || url.pathname === "/manifest.webmanifest") {
     event.respondWith(cacheFirst(request));

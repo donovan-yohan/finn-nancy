@@ -19,10 +19,11 @@
   </section>
   <section class="fn-capture-section" aria-labelledby="uploaded-heading">
     <div class="fn-capture-section-head"><h2 id="uploaded-heading">Saved on server</h2><a class="btn btn-outline-secondary" href="/processing?page={{ page }}">Refresh</a></div>
+    {% if file_missing %}<p class="fn-capture-notice" id="returned-file" tabindex="-1">This file is no longer in Processing.</p>{% endif %}
     <noscript><p class="fn-muted">Device-pending uploads need JavaScript. Uploaded files are listed below.</p></noscript>
     <div class="capture-status-list" id="server-document-list">
       {% for doc in documents %}
-      <article class="capture-status-item" id="file-{{ doc.file_key }}" tabindex="-1" data-server-document-id="{{ doc.id }}">
+      <article class="capture-status-item" id="{{ 'returned-file' if selected_file == doc.id else 'file-' ~ doc.file_key }}" tabindex="-1" data-server-document-id="{{ doc.id }}">
         <div class="capture-status-copy">
           <strong>{{ doc.original_name }}</strong>
           {% set failure = extraction_failure(doc) %}

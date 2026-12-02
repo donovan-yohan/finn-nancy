@@ -157,8 +157,12 @@ until committed server acknowledgement permits Saved. Stable capture IDs, retrie
 offline reload recovery and server processing continue when Processing is not open.
 A toast is not a durable queue. Suppress an acknowledged local display duplicate
 only when its server record is visible; never suppress a device-owned original.
-Server history is paginated with unfinished documents first. Retry/review remain
-available. Saved does not mean parsed, reconciled, categorized or closed.
+Server history is paginated with unfinished documents first. Before opening a review,
+show the time the file was saved, its stable file number and any receipt merchant
+in both the row and the action’s accessible name. Back to Processing locates the
+original in the current list, even if it moved pages or finished processing; if the
+original left the list, focus an explanation instead of a namesake. Saved does not
+mean parsed, reconciled, categorized or closed.
 
 In read-only mode, new web uploads and client telemetry cannot be committed.
 Processing and the device outbox stay available. An identical POST may recover

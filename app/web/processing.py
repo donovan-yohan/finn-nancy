@@ -19,6 +19,7 @@ ProcessingPage = Annotated[int, Query(ge=1, le=2**63 // PROCESSING_PAGE_SIZE)]
 class ReviewTarget(NamedTuple):
     kind: str
     key: str
+    merchant: str = ""
 
 
 def _key(*parts) -> str:
@@ -33,13 +34,15 @@ def file_key(doc) -> str:
 def review_target(doc) -> ReviewTarget | None:
     if doc["status"] != "needs_review" or repo_documents.extraction_failure(doc):
         return None
+    merchant = ""
     if doc["kind"] == "receipt" and doc["doc_kind"] == "receipt":
         if doc["import_id"] or doc["review_id"]:
             return None  # Conflicting review material; do not select a different editor.
         try:
-            ExtractedReceipt.model_validate_json(doc["extracted_json"])
+            receipt = ExtractedReceipt.model_validate_json(doc["extracted_json"])
         except ValueError:
             return None
+        merchant = receipt.merchant.strip()
         kind, material, revision = "receipt", doc["extraction_id"], doc["extracted_json"]
     elif doc["kind"] == "statement" and doc["import_status"] in {"preview_ready", "needs_review"}:
         kind, material, revision = "import", doc["import_id"], doc["import_revision"]
@@ -47,7 +50,7 @@ def review_target(doc) -> ReviewTarget | None:
         kind, material, revision = "statement", doc["review_id"], doc["review_revision"]
     else:
         return None
-    return ReviewTarget(kind, _key(file_key(doc), kind, material, revision))
+    return ReviewTarget(kind, _key(file_key(doc), kind, material, revision), merchant)
 
 
 def file_row(doc):
