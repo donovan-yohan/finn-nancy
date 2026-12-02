@@ -142,6 +142,8 @@ _ROW_STATE = '''id => {
             rects[2].x + rects[2].width / 2, rects[2].y + rects[2].height / 2)),
         saveOneLine: saveText.height <= parseFloat(getComputedStyle(save).lineHeight),
         actualOneLine: new Set(amountRects.map(r => r.top)).size === 1,
+        targetFits: fields[1].scrollWidth <= fields[1].clientWidth
+            && fields[1].getBoundingClientRect().right <= target.getBoundingClientRect().right,
         targetLabelVisible: targetLabel.getBoundingClientRect().width > 1,
         touch: [fields[0], fields[1], fields[2].labels[0], save].map(n => {
             const r = n.getBoundingClientRect(); return Math.min(r.width, r.height);
@@ -180,7 +182,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
             tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
             assert tab.evaluate('document.documentElement.dataset.bsTheme') == theme
 
-        for width in (390, 320, 768, 848, 1440):
+        for width in (390, 320, 768, 847, 848, 849, 1440):
             for theme in ('light', 'dark'):
                 visit(width, theme)
                 tab.sample(f'{width}-{theme}-entry')
@@ -200,8 +202,10 @@ def test_budget_phone_identity_and_native_save(tmp_path):
                 assert edited['visible'] and edited['saveHit'] and edited['saveOneLine'], edited
                 assert edited['form'] == [f'budget-{home}'] * 4, edited
                 assert min(edited['touch']) >= 48, edited
+                assert edited['actualOneLine'], (width, theme, edited['actual'])
+                assert edited['targetFits'], (width, theme, edited['target'])
                 if width < 848:
-                    assert edited['targetLabelVisible'] and edited['actualOneLine'], edited
+                    assert edited['targetLabelVisible'], edited
                 else:
                     assert edited['cellLefts'] == neighbor['cellLefts'], edited
                     assert len(set(edited['cellLefts'])) == 6 and len(set(edited['cellTops'])) == 1, edited
