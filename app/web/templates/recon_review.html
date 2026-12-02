@@ -646,7 +646,7 @@
         </thead>
         <tbody>
           {% for doc in doc_summaries %}
-          <tr>
+          <tr id="statement-doc-{{ doc.id }}">
             <td>{{ doc.original_name }}</td>
             <td>{{ doc.status }}</td>
             <td>{{ doc.counts.matched or 0 }}</td>
