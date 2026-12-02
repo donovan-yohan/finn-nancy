@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import role_link %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Insights · Finn Nancy{% endblock %}
 {% block content %}
@@ -7,7 +8,7 @@
   <div>
     <h1>Insights</h1>
     {% if selected_month %}
-    <p><a class="nancy-link" href="/statements?month={{ selected_month }}">View statement</a></p>
+    <p>{{ role_link('View statement', '/statements?month=' ~ selected_month, 'finn') }}</p>
     {% endif %}
   </div>
   <form class="fn-field nancy-period" method="get" action="/insights">
@@ -48,7 +49,7 @@
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div><h2>Budget vs actual</h2></div>
-      <a class="nancy-link" href="/categories">Edit budget</a>
+      {{ role_link('Edit budget', '/categories', 'nancy') }}
     </div>
     {% if budget_rows %}
     <div class="budget-list">
@@ -70,23 +71,42 @@
     {% endif %}
   </section>
 
+  {% set review_cards = planning_insight_cards | selectattr('reason_code', 'equalto', 'unmatched_statement') | list %}
+  {% if review_cards %}
+  <section class="fn-section" aria-labelledby="statement-review-heading">
+    <div class="fn-section-head"><h2 class="fn-role-label" data-fn-role="finn" id="statement-review-heading">Statement review</h2></div>
+    {% for card in review_cards %}
+    <article class="insight-card">
+      <p><strong>Needs review</strong> · {{ card.body }}</p>
+      {% for note in card.evidence_notes %}<p class="subtle">{{ note }}</p>{% endfor %}
+      <div class="fn-actions">
+        {% for label, href in statement_review_navigation[card.card_key] %}
+        {% if href %}{{ role_link(label, href, 'finn') }}{% else %}<span>{{ label }}</span>{% endif %}
+        {% endfor %}
+      </div>
+    </article>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% set suggestions = planning_insight_cards | rejectattr('reason_code', 'equalto', 'unmatched_statement') | list %}
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div><h2>Planning suggestions</h2></div>
     </div>
-    {% if planning_insight_cards %}
+    {% if suggestions %}
     <div class="insight-card-list">
-      {% for card in planning_insight_cards %}
+      {% for card in suggestions %}
       <article class="insight-card insight-{{ card.severity_class }}" data-card-key="{{ card.card_key }}">
         <div class="insight-card-copy">
-          <p class="nancy-label">{{ card.reason_code }} · {{ card.confidence_label }} confidence</p>
+          <p class="nancy-label">{{ card.confidence_label | capitalize }} confidence</p>
           <h3>{{ card.title }}</h3>
           <p>{{ card.body }}</p>
           {% for note in card.evidence_notes | default([]) %}
           <p class="subtle">{{ note }}</p>
           {% endfor %}
           <p class="subtle">Suggested action: {{ card.suggested_action }}</p>
-          <p class="subtle">Review status: <strong>{{ card.current_action_label }}</strong></p>
+          <p class="subtle">Suggestion status: <strong>{{ card.current_action_label }}</strong></p>
         </div>
         <div class="insight-evidence">
           {% if card.transaction_evidence_groups %}
@@ -135,7 +155,7 @@
           <span class="db-pill evidence-pill">
             <span>Categories</span>
             {% for cat_id in card.category_ids %}
-            <a href="/categories#category-{{ cat_id }}">#{{ cat_id }}</a>
+            {{ role_link('#' ~ cat_id, '/categories#category-' ~ cat_id, 'nancy') }}
             {% endfor %}
           </span>
           {% endif %}
@@ -144,7 +164,7 @@
           <form class="fn-actions" method="post" action="/insights/cards/action">
             <input type="hidden" name="card_key" value="{{ card.card_key }}">
             <input type="hidden" name="month" value="{{ selected_month }}">
-            <button class="btn btn-outline-secondary" type="submit" name="action" value="accepted">Accept suggestion</button>
+            <button class="btn btn-nancy" type="submit" name="action" value="accepted">Mark as accepted</button>
             <button class="btn btn-outline-secondary" type="submit" name="action" value="dismissed">Dismiss</button>
             <button class="btn btn-outline-secondary" type="submit" name="action" value="snoozed">Snooze</button>
           </form>
@@ -368,7 +388,7 @@
         {% if insight_prose %}
         <button class="btn btn-outline-secondary" type="submit">Regenerate</button>
         {% else %}
-        <button class="btn btn-primary" type="submit" {% if not selected_month %}disabled{% endif %}>Generate summary</button>
+        <button class="btn btn-nancy" type="submit" {% if not selected_month %}disabled{% endif %}>Generate summary</button>
         {% endif %}
       </form>
     </div>

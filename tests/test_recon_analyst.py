@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -822,6 +823,48 @@ def test_recon_analyst_llm_output_rejects_unknown_kind():
         AnalystOutput.model_validate({"findings": [finding], "proposed_actions": []})
     with pytest.raises(ValidationError):
         AnalystOutput.model_validate({"findings": [], "proposed_actions": [action]})
+
+
+def test_planning_and_synthesis_prompts_exclude_web_review_navigation(empty_db):
+    from tests.test_planning_insight_cards import _insert_statement_line as stage
+
+    ids = _seed_recon_analyst_fixture(empty_db)
+    sentinel = "GENERATED-RAW-DESCRIPTION-SENTINEL"
+    # The analyst reviews one document. Its monthly planning cards also cover
+    # this other document, whose raw rows are not part of the statement audit.
+    with engine.write_tx(empty_db) as conn:
+        doc = _insert_doc(conn, "generated-review-navigation.pdf")
+        legacy = stage(conn, doc_id=doc, account_id=ids["account_id"], posted_on="2026-06-01",
+                       statement_period="", description=sentinel, amount_cents=-2000, row_hash="legacy")
+        queued = stage(conn, doc_id=doc, account_id=ids["account_id"], posted_on="2026-06-02",
+                       match_status="needs_review", description="Generated queued row", amount_cents=-1000,
+                       row_hash="queued")
+
+    # Capture the actual serialized human messages at the offline model boundary.
+    captured = []
+
+    class CaptureModel(_FakeReconLLM):
+        def next(self, schema, messages):
+            role, content = messages[-1]
+            assert role == "human"
+            captured.append(content)
+            return super().next(schema, messages)
+
+    review = review_reconciliation(empty_db, source_document_id=ids["doc_id"], llm_factory=lambda: CaptureModel(ids))
+    assert review.findings and review.statement_run.source_document_id == ids["doc_id"]
+    assert len(captured) == 5
+    payloads = [json.loads(content) for content in captured]
+    planning, = [p["evidence"] for p in payloads if "planning_cards" in p.get("evidence", {})]
+    synthesis, = [p for p in payloads if "evidence_bundle" in p]
+    assert synthesis["evidence_bundle"]["planning"] == planning
+    card, = [c for c in planning["planning_cards"] if c["card_key"] == f"unmatched_statement:{doc}:2026-06"]
+    assert card["statement_line_ids"] == [legacy, queued] and card["evidence_notes"] == []
+    assert "generated-review-navigation.pdf" in card["body"] and "$30.00" in card["body"]
+    assert {legacy, queued} <= set(planning["allowed_ids"]["statement_line_ids"])
+    for content in captured:
+        for forbidden in (sentinel, "review_targets", "statement_review_navigation", "review unavailable",
+                          "Review line #", "View line #", "View statement summary", "/recon?month=", "/review/statement/"):
+            assert forbidden not in content
 
 
 def test_recon_analyst_offline_contract_returns_typed_review(empty_db):

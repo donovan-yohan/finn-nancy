@@ -91,7 +91,6 @@
 .fn-nancy .insight-card,.fn-nancy .goal-card { min-width:0; padding-block:var(--space-6); border-bottom:1px solid var(--line); }
 .fn-nancy :is(.insight-card,.goal-card):first-child { padding-top:0; }
 .fn-nancy .insight-card-copy { display:grid; gap:var(--space-2); max-width:65ch; overflow-wrap:anywhere; }
-.fn-nancy .insight-card-copy h3 { color:var(--nancy); }
 .fn-nancy .insight-evidence,.fn-nancy .source-list { display:flex; flex-wrap:wrap; align-items:start; gap:var(--space-2); margin-block:var(--space-3); }
 .fn-nancy .evidence-group { display:inline-flex; flex-wrap:wrap; gap:var(--space-2); }
 .fn-nancy .evidence-pill a { display:inline-flex; align-items:center; min-height:var(--control); }
