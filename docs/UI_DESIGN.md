@@ -9,7 +9,7 @@ not a claim that every financial state, device or browser has been accepted.
 
 Runtime load order in `foundation_base.html` is local Bootstrap **5.3.8**, generated
 `foundation/tokens.css`, shared `foundation/components.css`, then page composition.
-The canonical values are `app/web/static/foundation/tokens.json`, grouped into
+The pinned base values are `app/web/static/foundation/tokens.json`, grouped into
 `global`, `light` and `dark`. `SOURCE.json` pins the imported token/CSS/vendor
 snapshot. `base.html` only extends the shared foundation. The retired `app.css`
 must not return as a dependency. No CDN, external font or Bootstrap JS is loaded.
@@ -18,8 +18,9 @@ Native HTML, HTMX and existing feature scripts retain interaction ownership.
 The root `tokens.json` and `tailwind.theme.json` are portable exports from DESIGN.md,
 not runtime inputs or a second palette. Regeneration and the upstream runtime
 adapter boundary are documented there. Do not hand-edit exporter output or invent
-an in-repository runtime generator. Keep the canonical JSON, generated CSS,
-portable exports and provenance hashes consistent when changing tokens.
+an in-repository runtime generator. Keep the snapshot and its provenance hashes intact without the upstream tool.
+The shared `components.css` peer adapter adds derived interaction roles and
+warning, with parity tests against the portable exports. See DESIGN.md.
 
 | Composition owner | Full-page templates | Shared/returned fragments |
 | --- | --- | --- |
@@ -57,12 +58,12 @@ Use black/white canvases and neutral gray surfaces. No navy, gradients, glow,
 glass blur or floating card shadows. Text/semantic foregrounds must reach **4.5:1**
 on canvas, surface and hover fills in both themes. Control boundaries and visible
 focus must reach **3:1** against adjacent surfaces. Focus is an opaque 3px
-`--focus` outline with 3px offset. Do not substitute separator gray for a control
+`--fn-focus-ring` outline with 3px offset (neutral ink; CanvasText in forced colors). Do not substitute separator gray for a control
 boundary or remove focus to simplify a screen.
 
 Use Bootstrap buttons, fields, native selects, checks and tables through the
-shared adapter, not copied page-local primitive systems. Primary action is blue,
-alternatives outline, quiet navigation a real link. Keep native disabled/required
+shared adapter, not copied page-local primitive systems. Primary actions take the role of the action; alternatives are neutral outline,
+quiet navigation a real link. Keep native disabled/required
 semantics, visible labels, contextual validation and confirmations. Reuse `fn-*`
 page headers, action rows, toolbars, disclosures, state messages and table wrappers.
 Feature CSS owns financial composition and generated feature markup, not global
@@ -94,6 +95,41 @@ the page itself must reflow. The PDF source lens preserves normalized bounding-b
 coordinates, row-to-region links and source-image aspect. Keep accessible frame
 names, page links, revision/fingerprint/operation fields, approvals and captured
 Undo authority. A successful bank read does not prove statement completeness.
+
+### Peer role selector API
+
+| Need | Compose | Contract |
+| --- | --- | --- |
+| Filled action | `.btn.btn-finn` or `.btn.btn-nancy` | Native submit, button or destination link. Same geometry and state hierarchy; `.btn.btn-primary` is legacy Finn. For secondary or administrative actions use neutral `.btn-outline-secondary`. |
+| Task heading / label | `.fn-role-label[data-fn-role]` | Put the role on the heading or label itself. Do not tint a container of amounts. |
+| Quiet handoff | `.fn-link-finn` / `.fn-link-nancy` or `role_link(label, href, role)` from `foundation_macros.html` | Name the destination. Nancy → statement/transaction evidence is Finn; Nancy → Goals is Nancy. Inline prose links can use a plain native anchor instead. |
+| Current location | `.fn-nav a[aria-current="page"]` | Server/owner declares the actual page; an underline marks it without changing its explicit role. Existing `.fn-nancy` nav links retain orange. Use `data-fn-role` on new role-specific nav anchors. |
+| Persistent toggle | `button.fn-choice[data-fn-role][aria-pressed]` | Feature owns the boolean and activation, with a stable label. Do not use for navigation, or infer state from focus. Keep native radio/checkbox/select for mutually exclusive or form choices. |
+| Warning / error | `.fn-status[data-kind="warning"]` or `.fn-status[data-kind="error"]` | Attach to explicit text; do not use a role color as a severity signal. Use native validation and the existing status/alert patterns when announcing updates. |
+
+```jinja
+{% from "foundation_macros.html" import role_link %}
+<div class="fn-actions">
+  <button class="btn btn-nancy" type="submit">Save goal</button>
+  {{ role_link('Open linked transaction', '/txn/' ~ transaction_id ~ '/edit', 'finn') }}
+</div>
+```
+
+See the real Goals/Goal close and Activity paths. Pair role-specific controls with
+`.fn-actions` (8px wrapping gap), `.fn-stack` (16px composition gap) and `.fn-field`
+(visible label, 8px to the control). Action insets are 12px block / 16px inline;
+editable fields use 12px on both axes (selects reserve 36px at the arrow end).
+Button/choice/role-link hit areas are at least 48×48px; let content grow rather
+than hard-coding height. Keep enough surrounding room for the offset ring.
+
+Pointer/touch activation leaves focus with the browser; the persisted underline
+marks what was selected. Tab/Shift-Tab also show an independent neutral outline.
+Do not add a blur handler, emulate keyboard focus with selection CSS, or suppress
+visible focus on editable fields. Forced colors keep the underline and a system
+outline; exact role hues are not required in that mode. Run the executable
+specimen with `scripts/test -s tests/test_ui_theme_browser.py -k peer` (isolated
+Chromium, synthetic shell, desktop/phone and both themes; PNGs in pytest's temp
+paths). This exercises presentation only, never financial submission.
 
 ## Navigation and capture
 

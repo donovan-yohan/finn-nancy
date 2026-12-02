@@ -40,7 +40,7 @@
   {% endif %}
   {% if semantic_review_count %}
   <p class="home-review">
-    {{ semantic_review_count }} {{ 'transaction is' if semantic_review_count == 1 else 'transactions are' }} excluded from these totals because flow meaning or required provenance is incomplete.
+    <span class="fn-status" data-kind="warning">{{ semantic_review_count }} {{ 'transaction is' if semantic_review_count == 1 else 'transactions are' }} excluded from these totals because flow meaning or required provenance is incomplete.</span>
     <a href="/activity?semantic_review=1&amp;date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}">Review excluded movements</a>
   </p>
   {% endif %}

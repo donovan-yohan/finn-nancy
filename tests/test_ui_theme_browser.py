@@ -70,6 +70,34 @@ def generated_theme_site(tmp_path):
       </div>
       {% endblock %}''').render(sandbox_candidate=False, request=request("/focus"))
     (site / "focus").write_text(focus_html)
+    specimen = templates.from_string('''{% extends "base.html" %}
+      {% block content %}
+      <header class="fn-page-head"><h1>Peer role specimen</h1></header>
+      {% for role, title, action, link, amount in [
+        ('finn', 'Finn · Recorded facts', 'Confirm match', 'View statement', '−$12.34'),
+        ('nancy', 'Nancy · Planning', 'Save goal', 'Review goal plan', '$120.00')
+      ] %}
+      <section class="fn-section fn-stack">
+        <h2 class="fn-role-label" data-fn-role="{{ role }}">{{ title }}</h2>
+        <p><span class="fn-money">{{ amount }}</span></p>
+        <div class="fn-actions">
+          <button class="btn btn-{{ role }}" id="{{ role }}-primary">{{ action }}</button>
+          <button class="fn-choice" data-fn-role="{{ role }}" id="{{ role }}-choice" type="button"
+                  aria-pressed="false" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') === 'false')">Include {{ role }} example</button>
+          <a class="fn-link-{{ role }}" id="{{ role }}-link" href="#specimen-notes">{{ link }}</a>
+        </div>
+      </section>
+      {% endfor %}
+      <section class="fn-section fn-stack" id="specimen-notes">
+        <div class="fn-editor">
+          <div class="fn-field"><label class="form-label" for="peer-notes">Notes</label>
+            <input class="form-control" id="peer-notes" value="abcd"></div>
+        </div>
+        <p class="fn-status" data-kind="warning">Warning: evidence incomplete.</p>
+        <p class="fn-status" data-kind="error">Error: no statement selected.</p>
+      </section>
+      {% endblock %}''').render(sandbox_candidate=False, request=request("/insights"))
+    (site / "peer-roles").write_text(specimen)
     return site
 
 
@@ -152,3 +180,12 @@ def test_workspace_keyboard_focus_uses_accessible_theme_color(
 ):
     output = run_browser(generated_theme_site, tmp_path, "focus-" + mode)
     assert '"keyboardTargets":9' in output
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+@pytest.mark.parametrize("viewport", ["desktop", "phone"])
+def test_peer_roles_keep_selection_focus_and_native_entry_independent(
+    generated_theme_site, tmp_path, mode, viewport,
+):
+    output = run_browser(generated_theme_site, tmp_path, f"peer-{mode}-{viewport}")
+    assert '"peerRoles":2' in output
+    print(output, end="")
