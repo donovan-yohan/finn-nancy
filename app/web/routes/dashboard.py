@@ -267,7 +267,11 @@ def update_big_ticket_threshold(amount: str = Form("0")):
 def insights(request: Request, month: str | None = None):
     settings = get_settings()
     with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
+        conn.execute("BEGIN")  # Cards and their HTML destinations must describe one snapshot.
         ctx = repo_budgets.insights_context(conn, month)
+        ctx["statement_review_navigation"] = repo_budgets.statement_review_navigation(
+            conn, ctx["planning_insight_cards"]
+        )
         ctx["insight_prose"] = (
             repo_insight_prose.get(conn, ctx["selected_month"], "household", "monthly_summary")
             if ctx["selected_month"]
