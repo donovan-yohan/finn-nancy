@@ -109,6 +109,21 @@ def test_foundation_routes_preserve_native_controls(client, route, title, name):
         assert any(label.attrs.get("for") == control.attrs.get("id") and control.attrs.get("id") or control in label.all() for label in labels)
 
 
+def test_insights_and_budget_links_name_the_work_at_their_destination(client):
+    insights = Document(client.get("/insights?month=2026-03").text).root
+    current, = insights.all("nav", **{"aria-label": "primary"})[0].all("a", **{"aria-current": "page"})
+    assert current.text == "Insights" and "fn-nancy" in current.attrs["class"].split()
+    for label, href, role in [("Edit budget", "/categories", "nancy"),
+                              ("View statement", "/statements?month=2026-03", "finn")]:
+        link, = [a for a in insights.all("a", href=href) if a.text == label]
+        assert f"fn-link-{role}" in link.attrs["class"].split()
+    budget = Document(client.get("/categories").text).root
+    link, = [a for a in budget.all("a", href="/insights") if a.text == "View insights"]
+    assert "fn-link-nancy" in link.attrs["class"].split()
+    threshold, = budget.all("form", action="/categories/settings/big-ticket")[0].all("button")
+    assert threshold.text == "Save threshold" and "btn-nancy" in threshold.attrs["class"].split()
+
+
 def test_budget_forms_keep_external_form_ownership_and_round_trip(client, app_env):
     _post(client, "/categories/members", {"name": "Generated Nancy Owner"})
     with engine.read_conn(app_env) as conn:
@@ -191,14 +206,16 @@ def test_suggestion_acceptance_is_explicit_and_does_not_change_splits(client, ap
     doc = Document(page.text).root
     proposal = doc.all("form", action="/insights/cards/action")[0]
     assert [n.attrs["value"] for n in proposal.all("button")] == ["accepted", "dismissed", "snoozed"]
-    assert "Accept suggestion" in proposal.text
+    assert "Mark as accepted" in proposal.text
     key = proposal.all("input", name="card_key")[0].attrs["value"]
     with engine.read_conn(app_env) as conn:
         before = [tuple(n) for n in conn.execute("SELECT * FROM transaction_splits ORDER BY id")]
+        budgets = [tuple(n) for n in conn.execute("SELECT * FROM budgets ORDER BY id")]
     _post(client, "/insights/cards/action", {"card_key": key, "month": "2026-03", "action": "accepted"})
     with engine.read_conn(app_env) as conn:
         assert repo_budgets.planning_insight_cards(conn, "2026-03")[0]["current_action"] == "accepted"
         assert [tuple(n) for n in conn.execute("SELECT * FROM transaction_splits ORDER BY id")] == before
+        assert [tuple(n) for n in conn.execute("SELECT * FROM budgets ORDER BY id")] == budgets
 
 
 def test_chat_preserves_configuration_and_recovery_hooks(client, monkeypatch):

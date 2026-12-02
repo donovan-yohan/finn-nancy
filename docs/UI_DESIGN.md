@@ -61,9 +61,12 @@ focus must reach **3:1** against adjacent surfaces. Focus is an opaque 3px
 boundary or remove focus to simplify a screen.
 
 Use Bootstrap buttons, fields, native selects, checks and tables through the
-shared adapter, not copied page-local primitive systems. Primary action is blue,
-alternatives outline, quiet navigation a real link. Keep native disabled/required
-semantics, visible labels, contextual validation and confirmations. Reuse `fn-*`
+shared adapter, not copied page-local primitive systems. Choose the role by the
+work: `.btn-finn` for bookkeeping, `.btn-nancy` for planning. Either role may
+be the main action. Use neutral outlines for alternatives and administration;
+use `.fn-link-finn` and `.fn-link-nancy` for task links on mixed screens.
+Underline the current navigation destination independently of its role color.
+Keep native disabled/required semantics, visible labels, contextual validation and confirmations. Reuse `fn-*`
 page headers, action rows, toolbars, disclosures, state messages and table wrappers.
 Feature CSS owns financial composition and generated feature markup, not global
 resets or alternate token definitions.

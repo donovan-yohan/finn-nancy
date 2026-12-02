@@ -316,7 +316,7 @@ PLANNING_CARD_ACTIONS = {
     "dismissed": "dismissed",
     "snoozed": "snoozed",
 }
-DEFAULT_PLANNING_CARD_ACTION_LABEL = "needs review"
+DEFAULT_PLANNING_CARD_ACTION_LABEL = "open"
 
 
 def _build_card_key(
@@ -337,6 +337,8 @@ def set_planning_insight_card_action(
     card_key = card_key.strip()
     if not card_key:
         raise ValueError("card key is required")
+    if card_key.startswith("unmatched_statement:"):
+        raise ValueError("Review unmatched statement lines in Reconcile")
     action = action.strip().lower()
     if action not in PLANNING_CARD_ACTIONS:
         raise ValueError("invalid action")
@@ -439,24 +441,6 @@ def _transaction_evidence_note(evidence: dict, month_label: str) -> str:
         f"Evidence links show top {linked} of {count} transactions from {month_label} "
         f"netting {_money(evidence['linked_net_cents'])} of "
         f"{_money(evidence['net_cents'])} total."
-    )
-
-
-def _statement_line_evidence_note(
-    *,
-    line_count: int,
-    linked_count: int,
-    total_spend_cents: int,
-    linked_spend_cents: int,
-) -> str:
-    if linked_count == line_count:
-        return (
-            f"Evidence links cover all {_plural(line_count, 'statement line')} "
-            f"totaling {_money(total_spend_cents)}."
-        )
-    return (
-        f"Evidence links show top {linked_count} of {line_count} statement lines "
-        f"totaling {_money(linked_spend_cents)} of {_money(total_spend_cents)}."
     )
 
 
@@ -644,20 +628,18 @@ def _build_unmatched_statement_card(row: dict) -> dict:
             f"in {document_name} for {month}."
         ),
         "reason_code": "unmatched_statement",
+        "current_action": None,
+        "current_action_label": "needs review",
         "confidence_label": "medium",
         "severity_class": "negative",
-        "suggested_action": "Add receipts or categorize transactions",
+        "suggested_action": "Review unmatched lines in Reconcile",
         "category_ids": [],
         "transaction_ids": [],
         "statement_line_ids": line_ids,
         "evidence_notes": [
-            _statement_line_evidence_note(
-                line_count=line_count,
-                linked_count=len(line_ids),
-                total_spend_cents=spend_cents,
-                linked_spend_cents=linked_spend_cents,
-            )
-        ],
+            f"Evidence links show top {len(line_ids)} of {line_count} statement lines "
+            f"totaling {_money(linked_spend_cents)} of {_money(spend_cents)}."
+        ] if len(line_ids) < line_count else [],
     }
 
 
@@ -817,7 +799,9 @@ def planning_insight_cards(
         if card:
             cards.append(card)
 
-    return _apply_planning_action_fields(conn, cards)
+    # Preserve historical dispositions, but never project them onto bookkeeping review.
+    _apply_planning_action_fields(conn, [c for c in cards if c["reason_code"] != "unmatched_statement"])
+    return cards
 
 
 def planning_statement_evidence_lines(conn: sqlite3.Connection, month: str) -> list[dict]:

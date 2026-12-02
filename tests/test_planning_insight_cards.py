@@ -255,7 +255,7 @@ def test_planning_cards_include_recurring_budget_overrun_and_category_trend(app_
     assert koodo_card["severity_class"] == "negative"
     assert koodo_card["suggested_action"] == "Review the monthly budget impact"
     assert koodo_card["current_action"] is None
-    assert koodo_card["current_action_label"] == "needs review"
+    assert koodo_card["current_action_label"] == "open"
     assert koodo_card["previous_transaction_ids"]
     assert koodo_card["current_transaction_ids"]
     assert koodo_card["transaction_evidence_groups"][0]["label"] == "2026-05"
@@ -304,7 +304,7 @@ def test_unmatched_statement_card_aggregates_and_renders_inspectable_links(app_e
     unmatched_card = [c for c in cards if c["card_key"] == f"unmatched_statement:{doc_id}:2026-06"][0]
     assert unmatched_card["title"] == "Unmatched statement spend: coverage-june.pdf"
     assert unmatched_card["body"] == "1 unmatched line totaling $40.00 in coverage-june.pdf for 2026-06."
-    assert unmatched_card["suggested_action"] == "Add receipts or categorize transactions"
+    assert unmatched_card["suggested_action"] == "Review unmatched lines in Reconcile"
     assert unmatched_card["statement_line_ids"] == [str(line_id)]
 
     insights = _client().get("/insights?month=2026-06")
@@ -317,6 +317,45 @@ def test_unmatched_statement_card_aggregates_and_renders_inspectable_links(app_e
     target = recon_page.text[recon_page.text.index(f'id="line-{line_id}"'):]
     assert "NEW MERCHANT" in target
     assert "coverage-june.pdf" in target
+
+
+def test_planning_decisions_never_settle_statement_review(app_env):
+    from app.close.checklist import build_checklist
+    from tests.test_design_nancy import Document
+
+    _seed_planning_cards_fixture(app_env)
+    with engine.write_tx(app_env) as conn:
+        doc = _insert_statement_doc(conn, "review-june.pdf", status="needs_review")
+        line = _insert_statement_line(conn, doc_id=doc, account_id=1, posted_on="2026-06-09",
+                                      description="Generated review", amount_cents=-4075,
+                                      row_hash="generated-review", match_status="needs_review")
+        key = f"unmatched_statement:{doc}:2026-06"
+        # An older UI offered planning actions on this same line. Keep its history,
+        # but never use that history as the current evidence review state.
+        conn.execute("INSERT INTO planning_insight_card_actions(card_key, action) VALUES (?, 'dismissed')", (key,))
+        checklist = build_checklist(conn, "2026-06")
+        assert checklist["has_blocking_statement_expectations"]
+    client = _client()
+    for action in ("dismissed", "snoozed", "accepted"):
+        page = Document(client.get("/insights?month=2026-06").text).root
+        review, = page.all("section", **{"aria-labelledby": "statement-review-heading"})
+        assert "Needs review" in review.text and "review-june.pdf" in review.text and "$40.75" in review.text
+        assert review.all("a", href=f"/recon?month=2026-06#line-{line}")
+        assert not review.all("form") and "dismissed" not in review.text
+        suggestions, = [s for s in page.all("section") if any(h.text == "Planning suggestions" for h in s.all("h2"))]
+        assert "review-june.pdf" not in suggestions.text
+        planning_key = suggestions.all("input", name="card_key")[0].attrs["value"]
+        for target, expected in [(planning_key, 303), (key, 400)]:
+            result = client.post("/insights/cards/action", follow_redirects=False,
+                                 data={"card_key": target, "month": "2026-06", "action": action})
+            assert result.status_code == expected
+        with engine.read_conn(app_env) as conn:
+            assert build_checklist(conn, "2026-06") == checklist
+            assert conn.execute("SELECT match_status FROM statement_lines WHERE id=?", (line,)).fetchone()[0] == "needs_review"
+            assert conn.execute("SELECT action FROM planning_insight_card_actions WHERE card_key=?", (key,)).fetchone()[0] == "dismissed"
+            cards = repo_budgets.planning_insight_cards(conn, "2026-06")
+            assert next(c for c in cards if c["card_key"] == key)["current_action"] is None
+            assert next(c for c in cards if c["card_key"] == planning_key)["current_action"] == action
 
 
 def test_statement_only_future_month_does_not_shift_planning_defaults(app_env):
@@ -374,8 +413,8 @@ def test_planning_cards_action_persists_and_updates_target_card_label(app_env):
     before_page = client.get("/insights?month=2026-06")
     before_segment = _article_segment(before_page.text, card_key)
     assert "Groceries Test budget overrun" in before_segment
-    assert "Review status: <strong>needs review</strong>" in before_segment
-    assert "Review status: <strong>snoozed</strong>" not in before_segment
+    assert "Suggestion status: <strong>open</strong>" in before_segment
+    assert "Suggestion status: <strong>snoozed</strong>" not in before_segment
 
     action = client.post(
         "/insights/cards/action",
@@ -401,7 +440,7 @@ def test_planning_cards_action_persists_and_updates_target_card_label(app_env):
     updated_page = client.get("/insights?month=2026-06")
     updated_segment = _article_segment(updated_page.text, card_key)
     assert "Groceries Test budget overrun" in updated_segment
-    assert "Review status: <strong>snoozed</strong>" in updated_segment
+    assert "Suggestion status: <strong>snoozed</strong>" in updated_segment
 
 
 def test_insights_page_renders_planning_cards_with_evidence_links(app_env):

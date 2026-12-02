@@ -15,6 +15,9 @@ h1 { font-size:var(--title); font-weight:650; line-height:1.2; letter-spacing:-.
 h2 { font-size:var(--heading); font-weight:650; line-height:1.4; }
 h3 { font-size:1rem; font-weight:600; }
 a { color:var(--finn); text-underline-offset:3px; }
+.fn-link-finn,.fn-link-nancy { display:inline-flex; align-items:center; min-height:var(--control); padding-block:var(--space-2); }
+.fn-link-finn { color:var(--finn); }
+.fn-link-nancy { color:var(--nancy); }
 [hidden] { display:none !important; }
 .fn-muted,.form-text { color:var(--muted); }
 .fn-nancy { color:var(--ink); }
@@ -31,7 +34,7 @@ a { color:var(--finn); text-underline-offset:3px; }
 }
 .fn-nav a:hover,.fn-nav summary:hover { background:var(--hover); }
 .fn-nav a[aria-current],.fn-more>summary.is-active { color:var(--finn); text-decoration:underline; }
-.fn-nav .fn-nancy { color:var(--nancy); }
+.fn-nav a.fn-nancy { color:var(--nancy); }
 .fn-nav summary { cursor:pointer; list-style:none; }
 .fn-nav summary::-webkit-details-marker { display:none; }
 .fn-more>summary::after,.fn-disclosure>summary::after { content:'⌄'; margin-left:var(--space-2); }
@@ -61,7 +64,15 @@ a { color:var(--finn); text-underline-offset:3px; }
 .form-text,.invalid-feedback { margin-top:var(--space-2); font-size:var(--small); overflow-wrap:anywhere; }
 .btn,.form-control,.form-select { min-height:var(--control); font-size:inherit; border-radius:var(--radius); }
 .btn { padding:10px 16px; display:inline-flex; align-items:center; justify-content:center; font-weight:500; white-space:normal; }
-.btn-primary { --bs-btn-bg:var(--finn); --bs-btn-color:var(--on-finn); --bs-btn-border-color:var(--finn); --bs-btn-hover-bg:var(--finn); --bs-btn-hover-color:var(--on-finn); --bs-btn-hover-border-color:var(--finn); --bs-btn-active-bg:var(--finn); --bs-btn-active-color:var(--on-finn); --bs-btn-active-border-color:var(--finn); --bs-btn-disabled-bg:var(--finn); --bs-btn-disabled-color:var(--on-finn); --bs-btn-disabled-border-color:var(--finn); }
+/* Legacy primary remains Finn; role and emphasis are independent choices. */
+.btn-primary,.btn-finn,.btn-nancy {
+  --fn-action-bg:var(--finn); --fn-action-ink:var(--on-finn);
+  --bs-btn-bg:var(--fn-action-bg); --bs-btn-color:var(--fn-action-ink); --bs-btn-border-color:var(--fn-action-bg);
+  --bs-btn-hover-bg:var(--fn-action-bg); --bs-btn-hover-color:var(--fn-action-ink); --bs-btn-hover-border-color:var(--fn-action-bg);
+  --bs-btn-active-bg:var(--fn-action-bg); --bs-btn-active-color:var(--fn-action-ink); --bs-btn-active-border-color:var(--fn-action-bg);
+  --bs-btn-disabled-bg:var(--fn-action-bg); --bs-btn-disabled-color:var(--fn-action-ink); --bs-btn-disabled-border-color:var(--fn-action-bg);
+}
+.btn-nancy { --fn-action-bg:var(--nancy); --fn-action-ink:var(--canvas); }
 .btn-outline-secondary { --bs-btn-color:var(--ink); --bs-btn-border-color:var(--control-line); --bs-btn-hover-bg:var(--hover); --bs-btn-hover-color:var(--ink); --bs-btn-hover-border-color:var(--control-line); --bs-btn-active-bg:var(--hover); --bs-btn-active-color:var(--ink); --bs-btn-active-border-color:var(--control-line); --bs-btn-disabled-color:var(--muted); --bs-btn-disabled-border-color:var(--line); }
 .btn-link { --bs-btn-color:var(--finn); --bs-btn-hover-color:var(--finn); --bs-btn-active-color:var(--finn); }
 .btn:disabled { cursor:not-allowed; }
