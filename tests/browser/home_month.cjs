@@ -2,7 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function homeMonth({cdp, base, click, screenshot}) {
+module.exports = async function homeMonth({cdp, base, click, screenshot, data}) {
   const requests = [], results = [];
   cdp.listeners.push(message => {
     if (message.method !== 'Network.requestWillBeSent') return;
@@ -110,6 +110,8 @@ module.exports = async function homeMonth({cdp, base, click, screenshot}) {
     assert.equal(navigations().length,start+1);
     await back(js);
   }
+  const recovery = await require('./home_month_recovery.cjs')({cdp, base, data, click, key,
+    march, tabToMonth, el, view, navigations});
   assert.deepEqual(requests.filter(r=>r.method!=='GET'),[]);
-  return {monthTasks:results, keyboard:['no JS View','enhanced Enter'], writes:0};
+  return {monthTasks:results, keyboard:['no JS View','enhanced Enter'], recovery, writes:0};
 };

@@ -109,7 +109,8 @@ async function main() {
   const artifacts = path.join(root,'artifacts'); fs.mkdirSync(artifacts);
   console.log('ARTIFACTS '+artifacts);
   const port = await freePort(), debug = await freePort(), base = `http://127.0.0.1:${port}`;
-  const code = "import sys; from pathlib import Path; import uvicorn; from tests.browser.workspace_ui_fixture import generated_workspace; uvicorn.run(generated_workspace(Path(sys.argv[1])),host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level='warning',access_log=False)";
+  const fixture=homeOnly?'generated_home_workspace':'generated_workspace';
+  const code = `import sys; from pathlib import Path; import uvicorn; from tests.browser.workspace_ui_fixture import ${fixture}; uvicorn.run(${fixture}(Path(sys.argv[1])),host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level='warning',access_log=False)`;
   const server = spawn(path.resolve('.venv/bin/python'),['-c',code,path.join(root,'data'),String(port)],{
     env:{PATH:process.env.PATH,PYTHONPATH:process.cwd(),TMPDIR:root,STRICT_LOCAL_MODE:'true',PLAID_ENABLED:'false'},detached:true,stdio:['ignore','ignore','pipe']});
   let serverErrors='';server.stderr.on('data',data=>serverErrors+=data);
@@ -234,7 +235,7 @@ async function main() {
         "import hashlib,sqlite3,sys; con=sqlite3.connect(sys.argv[1]+'?mode=ro',uri=True); print(hashlib.sha256(con.serialize()).hexdigest())",
         require('node:url').pathToFileURL(path.join(root,'data','workspace.sqlite')).href],{encoding:'utf8'}).trim();
       const before=dbDigest();
-      const result=await require('./home_month.cjs')({cdp,base,click,screenshot});
+      const result=await require('./home_month.cjs')({cdp,base,click,screenshot,data:path.join(root,'data')});
       assert.equal(dbDigest(),before);result.unchangedDatabase=before;
       interactions.push(result);await drain();assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
       console.log(JSON.stringify(result));return;

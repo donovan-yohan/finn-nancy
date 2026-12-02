@@ -100,7 +100,13 @@
   // Some native selects emit change on each closed-picker arrow or typeahead.
   // Leave those previews on the page; Enter or View confirms the month.
   let browsing = false;
-  month.addEventListener('keydown', event => {
+  form.addEventListener('keydown', event => {
+    // Holding Enter on the picker or View is one activation, even on a slow GET.
+    if (event.key === 'Enter' && event.repeat) {
+      event.preventDefault();
+      return;
+    }
+    if (event.target !== month) return;
     browsing = /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(event.key) ||
       (event.key.length === 1 && event.key !== ' ');
     // An open menu owns Enter: its highlighted option isn't committed yet.
@@ -113,7 +119,9 @@
   month.addEventListener('keyup', () => { browsing = false; });
   month.addEventListener('pointerdown', () => { browsing = false; });
   month.addEventListener('change', () => {
-    view.hidden = month.value === displayed || !browsing;
+    // A submit can be canceled or stopped without replacing this document.
+    // Keep View usable until the server-rendered totals match the selection.
+    view.hidden = month.value === displayed;
     if (month.value !== displayed && !browsing) form.requestSubmit();
   });
   // A restored history entry shows its server-rendered month, not the departed choice.
