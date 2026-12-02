@@ -39,6 +39,23 @@
   <div id="toast" aria-live="polite"></div>
   <div id="capture-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
   <script>
+    // A pointer re-click can leave :focus-visible on the already focused control.
+    // Mark only the activated non-editor, not the page or the next focus target.
+    document.addEventListener('click', function (event) {
+      var control = document.activeElement;
+      if (event.isTrusted && event.detail > 0 && control && control.contains(event.target) &&
+          !control.isContentEditable && control.matches(
+            'button.fn-choice, :is(button,a):is(.btn-primary,.btn-finn,.btn-nancy), ' +
+            'a.fn-link-finn, a.fn-link-nancy, .fn-nav a, .fn-nav summary'
+          )) {
+        control.setAttribute('data-fn-pointer-activation', '');
+      }
+    }, true);
+    function restoreFocusPaint(event) {
+      if (event.target instanceof Element) event.target.removeAttribute('data-fn-pointer-activation');
+    }
+    document.addEventListener('keydown', restoreFocusPaint, true);
+    document.addEventListener('focusout', restoreFocusPaint, true);
     document.body.addEventListener('htmx:afterOnLoad', function () {
       var open = document.querySelector('details.fab[open]');
       if (open) open.open = false;
