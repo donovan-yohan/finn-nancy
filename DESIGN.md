@@ -12,6 +12,7 @@ colors:
   inset: "#1a1a1a"
   border: "#333333"
   control-line: "#797979"
+  warning: "#f4d35e"
   danger: "#ff6b6b"
   on-finn: "#000000"
   focus: "#52a8ff"
@@ -24,6 +25,7 @@ colors:
   light-control-line: "#7c7c7c"
   light-facts: "#0064d9"
   light-interpretation: "#bc4700"
+  light-warning: "#735700"
   light-danger: "#b42323"
   light-on-finn: "#ffffff"
   light-focus: "#0064d9"
@@ -101,6 +103,22 @@ components:
     textColor: "{colors.light-on-finn}"
     rounded: "{rounded.sm}"
     height: 48px
+  nancy-primary-dark:
+    backgroundColor: "{colors.secondary}"
+    textColor: "{colors.neutral}"
+    rounded: "{rounded.sm}"
+    height: 48px
+  nancy-primary-light:
+    backgroundColor: "{colors.light-interpretation}"
+    textColor: "{colors.light-canvas}"
+    rounded: "{rounded.sm}"
+    height: 48px
+  warning-dark:
+    backgroundColor: "{colors.panel}"
+    textColor: "{colors.warning}"
+  warning-light:
+    backgroundColor: "{colors.light-panel}"
+    textColor: "{colors.light-warning}"
   error-dark:
     backgroundColor: "{colors.panel}"
     textColor: "{colors.danger}"
@@ -117,7 +135,7 @@ pages share the same application foundation. Sandbox remains a separate transpor
 and explicitly identified data context, not the scope of this design system.
 Imported observations are not booked transactions.
 
-The runtime authority is `app/web/static/foundation/tokens.json`, with explicit
+The upstream runtime snapshot is `app/web/static/foundation/tokens.json`, with explicit
 `global`, `light` and `dark` groups. Its generated `tokens.css` and unchanged
 Bootstrap 5.3.8 CSS load before the shared `components.css` adapter in
 `foundation_base.html`. Feature sheets compose those primitives; they must not
@@ -133,22 +151,27 @@ adapter retain that contract. Their historical color names map to
 foundation roles: primary/facts = finn, secondary/interpretation = nancy,
 neutral/canvas = canvas, text = ink, panel = surface, inset = hover, border = line.
 `tests/test_design_tokens.py` enforces that mapping in both themes, including type,
-spacing, control size, focus and control boundaries.
+spacing, control size, the legacy focus alias and control boundaries.
 
 Regenerate the portable exports with the existing `@google/design.md` 0.4.0 CLI:
 
 ```sh
-npx --offline @google/design.md lint DESIGN.md
-npx --offline @google/design.md export --format dtcg DESIGN.md > tokens.json
-npx --offline @google/design.md export --format json-tailwind DESIGN.md > tailwind.theme.json
+npx --offline @google/design.md@0.4.0 lint DESIGN.md
+npx --offline @google/design.md@0.4.0 export --format dtcg DESIGN.md > tokens.json
+npx --offline @google/design.md@0.4.0 export --format json-tailwind DESIGN.md > tailwind.theme.json
 ```
 
 The foundation snapshot and Bootstrap hashes are pinned in
 `app/web/static/foundation/SOURCE.json`. The snapshot's upstream
 `build_reference.py` JSON-to-CSS adapter is not installed in this repository.
 Do not claim a local regeneration command or edit generated runtime CSS by hand.
-A token change must update the canonical JSON, regenerate with the upstream
-adapter, review the pinned hashes and reconcile this specification/exports.
+Changes to snapshot values require that upstream tool and an intentional re-pin.
+The local peer adapter in `foundation/components.css` is additive: it consumes
+unchanged `--finn` and `--nancy`, derives their interaction shades and neutral
+focus, and authors one independent warning value per theme. The warning values
+are checked against these portable exports. No upstream hashes were changed.
+The snapshot's `focus`/`light-focus` export names remain for compatibility; the
+web focus ring uses the neutral text token instead.
 
 ## Colors
 
@@ -162,9 +185,10 @@ alone never means income.
 Use theme-specific accents on the actual canvas, surface and hover backgrounds.
 Normal text, including muted/semantic text, must meet 4.5:1. Control boundaries and
 visible focus must meet 3:1 against adjacent surfaces. Separator lines are not
-control boundaries. Danger has its own explicit label and role; color alone does
-not communicate error or approval. The primary button uses `on-finn`, not a
-hard-coded white foreground in dark mode.
+control boundaries. Warning (ochre) and danger (red) have independent, textual
+meaning. Finn and Nancy have the same filled action hierarchy and sizing; their
+button foregrounds are white in light and black in dark. Rest, hover, press and
+selection stay within the assigned role hue; disabled controls are neutral.
 
 ## Typography
 
@@ -196,7 +220,8 @@ never hide money or consequential warnings to satisfy a density target.
 
 Use one-pixel separators and restrained surface changes. Evidence is attached to
 its row. No decorative elevation. The shared visible focus is an opaque 3px
-`--focus` outline with 3px offset. Do not override it with translucent outlines.
+`--fn-focus-ring` (neutral ink, system CanvasText in forced colors) outline with
+3px offset. Current/pressed selection uses an underline that survives focus loss.
 Normal-flow navigation must not obscure evidence anchors. Motion is limited to
 100ms feedback; reduced motion sets durations to zero and disables smooth scrolling.
 

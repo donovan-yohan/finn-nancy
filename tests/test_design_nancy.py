@@ -185,6 +185,22 @@ def test_goal_create_edit_pause_and_allocation_sources(client, app_env):
         assert conn.execute("SELECT status FROM goals WHERE id=?", (goal_id,)).fetchone()[0] == "paused"
 
 
+def test_goals_and_activity_render_peer_actions_and_link_existing_evidence(client, app_env):
+    with engine.write_tx(app_env) as conn:
+        conn.execute("""INSERT INTO goals(name,kind,target_cents,start_month,linked_transaction_id)
+                     VALUES ('Generated evidence goal','savings_target',10000,'2026-03',3)""")
+        conn.execute("""INSERT INTO goals(name,kind,target_cents,start_month)
+                     VALUES ('Generated unlinked goal','savings_target',10000,'2026-03')""")
+    goals = Document(client.get("/goals?month=2026-03").text).root
+    handoffs = goals.all("a", href="/txn/3/edit")
+    assert len(handoffs) == 1 and "fn-link-finn" in handoffs[0].attrs["class"].split()
+    assert client.get(handoffs[0].attrs["href"]).status_code == 200
+    goal_actions = {button.text.strip(): button.attrs.get("class", "").split() for button in goals.all("button")}
+    assert "btn-nancy" in goal_actions["Create goal"]
+    activity = Document(client.get("/activity").text).root
+    assert "btn-finn" in activity.all("a", href="/txn/new")[0].attrs["class"].split()
+
+
 def test_suggestion_acceptance_is_explicit_and_does_not_change_splits(client, app_env):
     _post(client, "/categories/5/budget", {"amount": "1.00"})
     page = client.get("/insights?month=2026-03")

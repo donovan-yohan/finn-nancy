@@ -23,3 +23,7 @@
   {% if caller is defined %}<div class="fn-actions">{{ caller() }}</div>{% endif %}
 </div>
 {%- endmacro %}
+{# A quiet, native role handoff; the role describes the destination, not its parent. #}
+{% macro role_link(label, href, role) -%}
+<a{% if role in ('finn', 'nancy') %} class="fn-link-{{ role }}"{% endif %} href="{{ href }}">{{ label }}</a>
+{%- endmacro %}

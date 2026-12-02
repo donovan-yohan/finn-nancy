@@ -276,7 +276,7 @@ def test_shared_foundation_has_spacing_flat_surfaces_and_accessible_controls():
         assert "gradient(" not in text and "blur(" not in text, sheet
     assert re.search(r"\.btn,\.form-control,\.form-select\s*\{[^}]*min-height:\s*var\(--control\)", css)
     assert '--control: 48px;' in tokens
-    assert ':focus-visible { outline:3px solid var(--focus) !important; outline-offset:3px;' in css
+    assert ':focus-visible { outline:3px solid var(--fn-focus-ring) !important; outline-offset:3px;' in css
     assert '[hidden] { display:none !important; }' in css
     assert '.theme-control' in css
     reports = (foundation / "close-report.css").read_text()
@@ -326,4 +326,4 @@ def test_control_boundaries_and_visible_focus_are_distinguishable_from_panels(mo
             assert (levels[1] + .05) / (levels[0] + .05) >= 3, (mode, boundary, surface)
     css = (ROOT / "app/web/static/foundation/components.css").read_text()
     assert re.search(r"\.form-control,\.form-select\s*\{[^}]*border-color:var\(--control-line\)", css)
-    assert ':focus-visible { outline:3px solid var(--focus) !important; outline-offset:3px;' in css
+    assert ':focus-visible { outline:3px solid var(--fn-focus-ring) !important; outline-offset:3px;' in css
