@@ -70,6 +70,7 @@ def upload_page(
         {
             "active": "",
             "brand": "finn",
+            "read_only": get_settings().read_only,
             "capture_mode": resolved_mode,
             "capture_intent": resolved_intent,
             "server_capture_ids": capture_id,
@@ -79,9 +80,15 @@ def upload_page(
     )
 
 
+def _require_writable_upload() -> None:
+    if get_settings().read_only:
+        raise HTTPException(403, "read_only")
+
+
 @router.post("/upload", response_class=HTMLResponse)
 async def upload(request: Request, files: list[UploadFile] = File(...)):
     settings = get_settings()
+    _require_writable_upload()
     # Every upload becomes a run so the batch has a durable URL to come back to,
     # even when it is a single file.
     with engine.write_tx(settings.db_path) as conn:
@@ -165,6 +172,7 @@ async def create_capture(
     the original acknowledgement; reusing the id for different bytes is a
     conflict rather than a second capture.
     """
+    _require_writable_upload()
     raw = await file.read()
     if not 1 <= client_attempts <= 1000:
         raise HTTPException(status_code=422, detail="client_attempts must be between 1 and 1000")

@@ -43,7 +43,11 @@ def test_upload_page_renders_durable_accessible_capture(app_env):
 
     parser = CaptureControlParser()
     parser.feed(r.text)
-    assert len(parser.capture_buttons) == 2
+    # The page and Quick upload share the camera input; neither owns another submission.
+    assert [button["data-input-id"] for button in parser.capture_buttons].count("capture-camera-input") == 2
+    camera, = (field for field in parser.file_inputs if field.get("id") == "capture-camera-input")
+    assert camera["capture"] == "environment" and camera["data-source"] == "camera"
+    assert camera["accept"] == "image/*" and "multiple" not in camera
     assert all(button.get("type") == "button" for button in parser.capture_buttons)
     assert parser.capture_forms == [
         {
@@ -59,6 +63,38 @@ def test_upload_page_renders_durable_accessible_capture(app_env):
             }
         ]
     assert any(file_input.get("id") == "capture-page-files" for file_input in parser.file_inputs)
+
+
+def test_read_only_upload_has_no_write_entrypoint(app_env, monkeypatch, make_jpeg):
+    from app.config import get_settings
+    from app.db import engine
+
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    client = _client()
+    page = client.get("/upload")
+    assert page.status_code == 200
+    controls = CaptureControlParser()
+    controls.feed(page.text)
+    assert not controls.capture_forms
+    assert all("disabled" in item for item in controls.capture_buttons + controls.file_inputs)
+    assert 'href="/processing"' in page.text
+
+    def write_counts():
+        with engine.read_conn(app_env) as conn:
+            return tuple(conn.execute("""SELECT
+                (SELECT COUNT(*) FROM capture_submissions), (SELECT COUNT(*) FROM import_runs),
+                (SELECT COUNT(*) FROM source_documents), (SELECT COUNT(*) FROM jobs)
+            """).fetchone())
+
+    before = write_counts()
+    original = ("generated.jpg", make_jpeg(), "image/jpeg")
+    capture_id = str(uuid4())
+    for path, field in [("/captures", "file"), ("/upload", "files")]:
+        response = client.post(path, data={"client_capture_id": capture_id}, files={field: original})
+        assert response.status_code == 403 and response.json()["detail"] == "read_only"
+    assert client.get(f"/captures/{capture_id}").status_code == 404
+    assert write_counts() == before
 
 
 def test_capture_shortcut_context_is_bounded_and_camera_ready(app_env):

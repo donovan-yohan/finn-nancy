@@ -246,6 +246,36 @@ async function main() {
       ].join("\n"),
     });
 
+    // Enter via Home's primary Upload link; never open More or scroll to a picker.
+    await navigate(cdp, baseUrl + "/", false);
+    const loaded = cdp.event("Page.loadEventFired");
+    await evaluate(cdp, `document.querySelector('.fn-nav > a[href="/upload"]').click();`);
+    await loaded;
+    const photoPoint = await waitForValue(cdp, `
+      const button = document.querySelector('main [data-capture-picker]');
+      if (!button || button.hidden) return null;
+      const r = button.getBoundingClientRect(), x = r.x + r.width/2, y = r.y + r.height/2;
+      return {x, y, fits: !scrollY && r.top >= 0 && r.bottom <= innerHeight &&
+        r.left >= 0 && r.right <= innerWidth && r.height >= 44 &&
+        document.elementFromPoint(x, y) === button && !document.querySelector('.fn-more').open};
+    `, Boolean, 5_000);
+    assert.ok(photoPoint.fits, "Take photo must be tappable in the first viewport");
+    const uploadAx = await cdp.call("Accessibility.getFullAXTree");
+    assert.ok(uploadAx.nodes.some(n => n.role?.value === "button" && n.name?.value === "Take photo"));
+    await evaluate(cdp, `
+      document.querySelector('#capture-camera-input').addEventListener('cancel', e => {
+        window.cameraCancelled = e.isTrusted;
+      }, {once: true});
+    `);
+    await cdp.call("Page.setInterceptFileChooserDialog", {enabled: true, cancel: true});
+    const opened = cdp.event("Page.fileChooserOpened");
+    await cdp.call("Input.dispatchTouchEvent", {type: "touchStart", touchPoints: [{x: photoPoint.x, y: photoPoint.y}]});
+    await cdp.call("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
+    assert.equal((await opened).mode, "selectSingle");
+    await waitForValue(cdp, "return window.cameraCancelled;", Boolean, 5_000);
+    assert.equal(await evaluate(cdp, "return (await FinnCaptureStore.listCaptures()).length;"), 0);
+    await cdp.call("Page.setInterceptFileChooserDialog", {enabled: false});
+
     const url = baseUrl + "/upload?mode=camera&intent=receipt";
     await navigate(cdp, url, false);
     const uploadTargets = await captureTouchTargets(cdp, '[data-capture-form] input[type="file"], [data-capture-form] button');

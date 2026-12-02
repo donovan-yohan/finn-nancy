@@ -835,10 +835,10 @@
 
   function bindCaptureInputs() {
     document.querySelectorAll("[data-capture-picker]").forEach(function (button) {
-      button.addEventListener("click", function () {
-        const input = element(button.dataset.inputId);
-        if (input) input.click();
-      });
+      const input = element(button.dataset.inputId);
+      if (!input || input.disabled) return;
+      button.addEventListener("click", function () { input.click(); });
+      if (button.hasAttribute("data-show-when-bound")) button.hidden = false;
     });
     document.querySelectorAll("[data-capture-input]").forEach(function (input) {
       input.addEventListener("change", async function () {
