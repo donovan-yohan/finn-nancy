@@ -28,7 +28,7 @@ class StalePreview(Conflict):
         super().__init__('The filters changed or the preview expired. Open a fresh preview before saving.')
 
 
-REFERENCES = [('account_id', 'accounts', 'account'), ('category_id', 'categories', 'category')]
+REFERENCES = (('account_id', 'account'), ('category_id', 'category'))
 
 
 def validated(conn, raw: object) -> dict[str, str]:
@@ -42,13 +42,18 @@ def validated(conn, raw: object) -> dict[str, str]:
         if not term or len(term) > 500 or not term.isprintable():
             raise ValueError('Use a search term of 1 to 500 printable characters.')
         values['q'] = term
-    for key, table, label in REFERENCES:
-        if key in values:
-            value = values[key]
-            if not re.fullmatch(r'[1-9][0-9]{0,18}', value) or not conn.execute(
-                f'SELECT 1 FROM {table} WHERE id=?', (value,)
-            ).fetchone():
-                raise ReferenceUnavailable(f'The selected {label} is not available.')
+    for key, label in REFERENCES:
+        if key not in values:
+            continue
+        value = values[key]
+        if not re.fullmatch(r'[1-9][0-9]{0,18}', value):
+            raise ReferenceUnavailable(f'The selected {label} is not available.')
+        if key == 'account_id':
+            row = conn.execute('SELECT 1 FROM accounts WHERE id=?', (value,)).fetchone()
+        else:
+            row = conn.execute('SELECT 1 FROM categories WHERE id=?', (value,)).fetchone()
+        if row is None:
+            raise ReferenceUnavailable(f'The selected {label} is not available.')
     for key in ('date_from', 'date_to'):
         if key in values:
             try:
@@ -115,12 +120,17 @@ def preview(conn, raw, key: bytes) -> Preview:
     filters = validated(conn, raw)
     labels = {}
     incarnations = {}
-    for field, table, label in REFERENCES:
+    for field, label in REFERENCES:
         if field not in filters:
             continue
-        row = conn.execute(f"""SELECT r.name,i.incarnation FROM {table} r
-                              JOIN activity_reference_incarnations i ON i.{field}=r.id
-                              WHERE r.id=?""", (filters[field],)).fetchone()
+        if field == 'account_id':
+            row = conn.execute("""SELECT a.name,i.incarnation FROM accounts a
+                                  JOIN activity_reference_incarnations i ON i.account_id=a.id
+                                  WHERE a.id=?""", (filters[field],)).fetchone()
+        else:
+            row = conn.execute("""SELECT c.name,i.incarnation FROM categories c
+                                  JOIN activity_reference_incarnations i ON i.category_id=c.id
+                                  WHERE c.id=?""", (filters[field],)).fetchone()
         if row is None:
             raise ReferenceUnavailable(f'The selected {label} is not available.')
         labels[field], incarnations[field] = row
