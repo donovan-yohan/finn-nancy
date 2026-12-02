@@ -94,7 +94,7 @@
 
   <details class="fn-disclosure manage-group" id="statement-policies">
     <summary><h2>Account statement policies</h2></summary>
-    <p class="fn-muted manage-context">Saving appends a prospective policy version; already prepared months keep their audited snapshot.</p>
+    <p class="fn-muted manage-context">{% if can_edit_policy %}Saving appends a prospective policy version; already prepared months keep their audited snapshot.{% else %}Statement policies are read-only.{% endif %}</p>
     {% for a in accounts %}
     {% set p = statement_policies.get(a.id) %}
     {% set latest = latest_statement_policies.get(a.id) %}
@@ -102,7 +102,11 @@
       <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></summary>
       {% if p %}<p class="fn-muted manage-context">Current for {{ statement_effective_month }}: {{ p.configuration_state }}{% if p.requirement_mode %} · {{ p.requirement_mode }}{% endif %}{% if p.cadence %} · {{ p.cadence }}{% endif %}</p>{% endif %}
       {% if latest and latest.effective_from_month > statement_effective_month %}<p class="fn-muted manage-context">Future from {{ latest.effective_from_month }}: {{ latest.configuration_state }}{% if latest.requirement_mode %} · {{ latest.requirement_mode }}{% endif %}{% if latest.cadence %} · {{ latest.cadence }}{% endif %}</p>{% endif %}
+      {% if can_edit_policy %}
       {% include "_statement_policy_form.html" %}
+      {% elif p %}
+      <p class="fn-muted manage-context">Effective from {{ p.effective_from_month }}{% if p.anchor_month %} · anchor month {{ p.anchor_month }}{% endif %}{% if p.active_from %} · active from {{ p.active_from }}{% endif %}{% if p.active_to %} · active to {{ p.active_to }}{% endif %}</p>
+      {% endif %}
     </details>
     {% endfor %}
   </details>

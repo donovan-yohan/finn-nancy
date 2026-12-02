@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.db import engine, repo_statement_expectations as policies
 from app.web.app import create_app
 from tests.test_design_close import document, one
@@ -47,6 +47,60 @@ def test_named_policy_navigation_is_read_only(app_env, web, account, month, name
     assert one(form, "input", name="reason").attrs.get("value", "") == ""
     assert one(form, "button").text == "Save policy"
     one(page, "a", href=f"/close?month={month}#policy-account-{account}")
+    assert snapshot(app_env) == before
+
+
+@pytest.mark.parametrize("query", ["", "?month=2026-06"])
+def test_policy_save_respects_runtime_read_only(app_env, web, monkeypatch, query):
+    endpoint = f"/manage/accounts/1/statement-policy{query}"
+    data = {"effective_from_month": "2026-05", "configuration_state": "configured",
+            "requirement_mode": "required", "cadence": "quarterly", "anchor_month": "5",
+            "reason": "Generated explicit change for an open month"}
+    before = snapshot(app_env)
+    with monkeypatch.context() as readonly:
+        readonly.setenv("READ_ONLY", "true")
+        get_settings.cache_clear()
+        # Refuse before acquiring the writer, not merely by rolling it back.
+        readonly.setattr(engine, "write_tx", lambda *_: pytest.fail("read-only policy opened a writer"))
+        refused = web.post(endpoint, data=data, follow_redirects=False)
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == "read_only"
+    assert snapshot(app_env) == before
+
+    monkeypatch.setenv("READ_ONLY", "false")
+    get_settings.cache_clear()
+    saved = web.post(endpoint, data=data, follow_redirects=False)
+    assert saved.status_code == 303
+    assert saved.headers["location"] == ("/close?month=2026-06#policy-account-1" if query else "/manage")
+    with engine.read_conn(app_env) as conn:
+        policy = policies.policy_for_month(conn, 1, "2026-05")
+        assert policy is not None
+        assert (policy["cadence"], policy["effective_from_month"], policy["reason"]) == (
+            "quarterly", "2026-05", data["reason"],
+        )
+        audit = conn.execute("SELECT reason FROM statement_expectation_audit "
+                             "WHERE policy_id=? AND event_kind='policy_recorded'", (policy["id"],)).fetchall()
+        assert [row["reason"] for row in audit] == [data["reason"]]
+
+
+def test_read_only_policy_views_keep_policy_without_editors(app_env, web, monkeypatch):
+    with engine.write_tx(app_env) as conn:
+        policies.record_policy(conn, account_id=3, effective_from_month="2026-05",
+                               configuration_state="configured", requirement_mode="required",
+                               cadence="quarterly", anchor_month=5, active_from="2026-05-08",
+                               active_to="2027-05-08", actor="fixture", reason="generated")
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    before = snapshot(app_env)
+    scoped = document(web.get(blocker_link(web, "2026-06", 1)))
+    assert "Policy for 2026-06: unconfigured" in scoped.text
+    one(scoped, "a", href="/close?month=2026-06#policy-account-1")
+    assert "Proposed change" not in scoped.text and not scoped.find_all("form", method="post")
+    group = one(document(web.get("/manage")), id="statement-policies")
+    assert "Day-to-day checking" in group.text and "unconfigured" in group.text
+    assert "SYNTHETIC_CARD_9001" in group.text and "configured · required · quarterly" in group.text
+    assert "Effective from 2026-05 · anchor month 5 · active from 2026-05-08 · active to 2027-05-08" in group.text
+    assert not group.find_all("form") and "Save policy" not in group.text
     assert snapshot(app_env) == before
 
 

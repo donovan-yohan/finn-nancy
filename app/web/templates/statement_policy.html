@@ -7,7 +7,7 @@
 {% if prepared %}<p>Prepared requirement for {{ month }}: {{ requirement | replace('_', ' ') }}.</p>{% endif %}
 {% if requirement != 'unconfigured' %}<p>The missing-policy blocker is no longer active.</p>{% endif %}
 <nav class="fn-actions" aria-label="Monthly close"><a class="fn-link-finn" href="/close?month={{ month }}#policy-account-{{ a.id }}">Back to {{ month }} close</a></nav>
-{% if requirement == 'unconfigured' %}
+{% if can_edit_policy and requirement == 'unconfigured' %}
 <section class="manage-section" aria-labelledby="proposed-policy">
   <h2 id="proposed-policy">Proposed change</h2>
   <p>This won’t change requirements for months already prepared.</p>

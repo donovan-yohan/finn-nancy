@@ -49,6 +49,7 @@ def _ensure_opening_balance_category(conn: sqlite3.Connection) -> int:
 
 def _policy_options() -> dict:
     return {
+        "can_edit_policy": not get_settings().read_only,
         "statement_configurations": [
             item.value for item in repo_statement_expectations.PolicyConfiguration
         ],
@@ -255,9 +256,11 @@ def record_statement_policy(
     reason: str = Form(...),
     month: str | None = None,  # Close navigation context, never a policy input.
 ):
+    settings = get_settings()
+    if settings.read_only:
+        raise HTTPException(403, "read_only")
     if month is not None:
         _validate_review_month(month)
-    settings = get_settings()
     requirement_mode, cadence, anchor_month = _canonical_statement_policy_fields(
         configuration_state,
         requirement_mode,
