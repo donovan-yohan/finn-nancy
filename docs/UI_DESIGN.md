@@ -115,6 +115,10 @@ Undo authority. A successful bank read does not prove statement completeness.
 </div>
 ```
 
+On Insights, “View statement” and Statement review links lead to Finn evidence;
+“Edit budget” and Budget’s “View insights” lead to Nancy planning. Marking a
+suggestion as accepted changes its planning status, not the ledger or statement review.
+
 See the real Goals/Goal close and Activity paths. Pair role-specific controls with
 `.fn-actions` (8px wrapping gap), `.fn-stack` (16px composition gap) and `.fn-field`
 (visible label, 8px to the control). Action insets are 12px block / 16px inline;
