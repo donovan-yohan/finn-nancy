@@ -1,0 +1,31 @@
+{% extends "foundation_base.html" %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/activity.css">{% endblock %}
+{% block title %}Saved Activity view · Finn Nancy{% endblock %}
+{% block content %}
+<header class="fn-page-head"><h1>{{ 'Save Activity view' if filters is defined else 'Saved view unavailable' }}</h1></header>
+{% if error %}<p role="alert" class="fn-notice">{{ error }}</p>{% endif %}
+{% if filters is defined %}
+{% macro preview_fields() %}
+  <input type="hidden" name="confirmation" value="{{ confirmation }}">
+  {% for key, value in filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+{% endmacro %}
+<form id="cancel-preview" action="/activity/resume" method="post">{{ preview_fields() }}</form>
+<form action="/activity/views" method="post" class="transaction-form activity-editor">
+  {{ preview_fields() }}
+  <div class="fn-field">
+    <label class="form-label" for="view-name">View name</label>
+    <input class="form-control" id="view-name" name="name" value="{{ name|default('') }}" maxlength="80" required autofocus aria-describedby="view-visibility">
+  </div>
+  <p id="view-visibility">Everyone in this household workspace can see saved names and search terms, and can rename or delete views. Saves these filters, not a copy of the transactions.</p>
+  {% if filters %}<dl class="activity-view-filters">
+    {% for key, label in [('q','Search'), ('date_from','From'), ('date_to','To'), ('account_id','Account'), ('category_id','Category'), ('flow_kind','Accounting flow'), ('semantic_review','Review'), ('report_bucket','Report scope'), ('category_resolution','Category scope')] if filters.get(key) %}
+      <div><dt>{{ label }}</dt><dd>{% if key == 'account_id' or key == 'category_id' %}{{ filter_labels[key] }}{% elif key == 'semantic_review' %}Needs accounting review{% elif key == 'category_resolution' %}Accepted contributions{% elif key == 'report_bucket' %}{{ 'Money out' if filters[key] == 'expense' else 'Income' }}{% else %}{{ filters[key]|replace('_',' ') if key == 'flow_kind' else filters[key] }}{% endif %}</dd></div>
+    {% endfor %}
+  </dl>{% else %}<p>All activity</p>{% endif %}
+  <div class="fn-actions">
+    <button class="btn btn-primary" type="submit">Save shared view</button>
+    <button class="btn btn-link" type="submit" form="cancel-preview">Cancel</button>
+  </div>
+</form>
+{% else %}<a class="btn btn-outline-secondary" href="/activity#saved-views">Back to saved views</a>{% endif %}
+{% endblock %}

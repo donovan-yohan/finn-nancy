@@ -12,6 +12,14 @@
 .tx-filter-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:var(--space-4); background:var(--surface); border:1px solid var(--line); padding:var(--space-4); margin-top:var(--space-3); }
 .tx-filter-wide { grid-column:1/-1; }
 .tx-scope { margin-bottom:var(--space-4); }
+.activity-view-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr)); gap:var(--space-3); }
+.activity-view-filters dt { font-weight:normal; color:var(--muted); }
+.activity-view-filters dd { margin:0; overflow-wrap:anywhere; }
+.activity-saved { margin-bottom:var(--space-4); }
+.activity-saved>summary { width:fit-content; }
+.activity-view-row { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--space-3); border-top:1px solid var(--line); padding-block:var(--space-2); }
+.activity-view-row .btn-link,.tx-scope { white-space:normal; overflow-wrap:anywhere; }
+.activity-view-row .form-control { width:auto; max-width:100%; }
 .activity-review { border-top:1px solid var(--line); margin-bottom:var(--space-4); }
 .activity-review>summary { font-weight:600; color:var(--ink); }
 .activity-review>p { max-width:65ch; }
