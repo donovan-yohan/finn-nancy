@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import role_link %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Insights · Finn Nancy{% endblock %}
 {% block content %}
@@ -7,7 +8,7 @@
   <div>
     <h1>Insights</h1>
     {% if selected_month %}
-    <p><a class="fn-link-finn" href="/statements?month={{ selected_month }}">View statement</a></p>
+    <p>{{ role_link('View statement', '/statements?month=' ~ selected_month, 'finn') }}</p>
     {% endif %}
   </div>
   <form class="fn-field nancy-period" method="get" action="/insights">
@@ -48,7 +49,7 @@
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div><h2>Budget vs actual</h2></div>
-      <a class="fn-link-nancy" href="/categories">Edit budget</a>
+      {{ role_link('Edit budget', '/categories', 'nancy') }}
     </div>
     {% if budget_rows %}
     <div class="budget-list">
@@ -73,14 +74,14 @@
   {% set review_cards = planning_insight_cards | selectattr('reason_code', 'equalto', 'unmatched_statement') | list %}
   {% if review_cards %}
   <section class="fn-section" aria-labelledby="statement-review-heading">
-    <div class="fn-section-head"><h2 id="statement-review-heading">Statement review</h2></div>
+    <div class="fn-section-head"><h2 class="fn-role-label" data-fn-role="finn" id="statement-review-heading">Statement review</h2></div>
     {% for card in review_cards %}
     <article class="insight-card">
       <p><strong>Needs review</strong> · {{ card.body }}</p>
       {% for note in card.evidence_notes %}<p class="subtle">{{ note }}</p>{% endfor %}
       <div class="fn-actions">
         {% for label, href in statement_review_navigation[card.card_key] %}
-        {% if href %}<a class="fn-link-finn" href="{{ href }}">{{ label }}</a>{% else %}<span>{{ label }}</span>{% endif %}
+        {% if href %}{{ role_link(label, href, 'finn') }}{% else %}<span>{{ label }}</span>{% endif %}
         {% endfor %}
       </div>
     </article>
@@ -154,7 +155,7 @@
           <span class="db-pill evidence-pill">
             <span>Categories</span>
             {% for cat_id in card.category_ids %}
-            <a class="fn-link-nancy" href="/categories#category-{{ cat_id }}">#{{ cat_id }}</a>
+            {{ role_link('#' ~ cat_id, '/categories#category-' ~ cat_id, 'nancy') }}
             {% endfor %}
           </span>
           {% endif %}

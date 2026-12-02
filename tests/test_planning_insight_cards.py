@@ -357,6 +357,9 @@ def test_review_link_owns_scoped_statement_evidence(app_env, status, period, lin
         "section", **{"aria-labelledby": "statement-review-heading"})
     link, = review.all("a")
     href = link.attrs["href"]
+    heading, = review.all("h2", id="statement-review-heading")
+    assert heading.attrs["data-fn-role"] == "finn" and "fn-role-label" in heading.attrs["class"].split()
+    assert "fn-link-finn" in link.attrs["class"].split()
     target = client.get(href)
     assert target.status_code == 200
     page = Document(target.text).root

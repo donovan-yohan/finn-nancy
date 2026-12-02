@@ -51,13 +51,12 @@
 .fn-nancy .insight-card,.fn-nancy .goal-card { min-width:0; padding-block:var(--space-6); border-bottom:1px solid var(--line); }
 .fn-nancy :is(.insight-card,.goal-card):first-child { padding-top:0; }
 .fn-nancy .insight-card-copy { display:grid; gap:var(--space-2); max-width:65ch; overflow-wrap:anywhere; }
-.fn-nancy #statement-review-heading { color:var(--finn); }
 .fn-nancy .insight-evidence,.fn-nancy .source-list { display:flex; flex-wrap:wrap; align-items:start; gap:var(--space-2); margin-block:var(--space-3); }
 .fn-nancy .evidence-group { display:inline-flex; flex-wrap:wrap; gap:var(--space-2); }
 .fn-nancy .evidence-pill a { display:inline-flex; align-items:center; min-height:var(--control); }
 .fn-nancy .goal-card { display:grid; gap:var(--space-3); }
 .fn-nancy .goal-card-head { display:flex; flex-wrap:wrap; align-items:start; justify-content:space-between; gap:var(--space-3); }
-.fn-nancy .goal-card-head h3 { color:var(--nancy); overflow-wrap:anywhere; }
+.fn-nancy .goal-card-head h3 { overflow-wrap:anywhere; }
 .fn-nancy .goal-card-head>div { min-width:0; }
 .fn-nancy .goal-money-row { display:flex; flex-wrap:wrap; gap:var(--space-3) var(--space-6); font-variant-numeric:tabular-nums; }
 .fn-nancy .goal-form { max-width:640px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-4); }

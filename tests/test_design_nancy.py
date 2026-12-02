@@ -118,10 +118,15 @@ def test_insights_and_budget_links_name_the_work_at_their_destination(client):
         link, = [a for a in insights.all("a", href=href) if a.text == label]
         assert f"fn-link-{role}" in link.attrs["class"].split()
     budget = Document(client.get("/categories").text).root
+    current, = budget.all("nav", **{"aria-label": "More destinations"})[0].all("a", **{"aria-current": "page"})
+    assert current.text == "Budget" and current.attrs["href"] == "/categories"
+    assert "fn-nancy" in current.attrs["class"].split()
     link, = [a for a in budget.all("a", href="/insights") if a.text == "View insights"]
     assert "fn-link-nancy" in link.attrs["class"].split()
     threshold, = budget.all("form", action="/categories/settings/big-ticket")[0].all("button")
     assert threshold.text == "Save threshold" and "btn-nancy" in threshold.attrs["class"].split()
+    owner, = budget.all("form", action="/categories/members")[0].all("button")
+    assert owner.text == "Add owner" and "btn-outline-secondary" in owner.attrs["class"].split()
 
 
 def test_budget_forms_keep_external_form_ownership_and_round_trip(client, app_env):
@@ -198,6 +203,22 @@ def test_goal_create_edit_pause_and_allocation_sources(client, app_env):
     assert "Activate" in client.get("/goals?month=2026-03").text
     with engine.read_conn(app_env) as conn:
         assert conn.execute("SELECT status FROM goals WHERE id=?", (goal_id,)).fetchone()[0] == "paused"
+
+
+def test_goals_and_activity_render_peer_actions_and_link_existing_evidence(client, app_env):
+    with engine.write_tx(app_env) as conn:
+        conn.execute("""INSERT INTO goals(name,kind,target_cents,start_month,linked_transaction_id)
+                     VALUES ('Generated evidence goal','savings_target',10000,'2026-03',3)""")
+        conn.execute("""INSERT INTO goals(name,kind,target_cents,start_month)
+                     VALUES ('Generated unlinked goal','savings_target',10000,'2026-03')""")
+    goals = Document(client.get("/goals?month=2026-03").text).root
+    handoffs = goals.all("a", href="/txn/3/edit")
+    assert len(handoffs) == 1 and "fn-link-finn" in handoffs[0].attrs["class"].split()
+    assert client.get(handoffs[0].attrs["href"]).status_code == 200
+    goal_actions = {button.text.strip(): button.attrs.get("class", "").split() for button in goals.all("button")}
+    assert "btn-nancy" in goal_actions["Create goal"]
+    activity = Document(client.get("/activity").text).root
+    assert "btn-finn" in activity.all("a", href="/txn/new")[0].attrs["class"].split()
 
 
 def test_suggestion_acceptance_is_explicit_and_does_not_change_splits(client, app_env):

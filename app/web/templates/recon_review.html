@@ -34,12 +34,6 @@
 {% endif %}
 
 <div class="evidence-stack">
-  {% if not review_items and not unresolved_docs and not doc_summaries and not positive_flow_reviews and not positive_flow_intake %}
-  <section class="evidence-section">
-    <p class="fn-muted">No lines need reconciliation.</p>
-  </section>
-  {% endif %}
-
   {% if unresolved_docs %}
   <section class="evidence-section">
     <div class="evidence-head">
@@ -62,6 +56,7 @@
   </section>
   {% endif %}
 
+  {% macro money_in() %}
   <section class="evidence-section" id="positive-flow-review">
     <div class="evidence-head">
       <div>
@@ -312,7 +307,9 @@
     </article>
     {% endfor %}
   </section>
+  {% endmacro %}
 
+  {% macro statement_lines() %}
   <section class="evidence-section">
     <div class="evidence-head">
       <div><h2>Statement lines</h2></div>
@@ -402,7 +399,9 @@
     </div>
     {% endfor %}
   </section>
+  {% endmacro %}
 
+  {% macro coverage_summary() %}
   <section class="evidence-section">
     <div class="evidence-head">
       <div>
@@ -576,7 +575,9 @@
     </div>
     {% endif %}
   </section>
+  {% endmacro %}
 
+  {% macro planning() %}
   <section class="evidence-section">
     <div class="evidence-head">
       <div>
@@ -616,8 +617,10 @@
     </div>
     {% endif %}
   </section>
+  {% endmacro %}
 
 
+  {% macro documents() %}
   <section class="evidence-section">
     <div class="evidence-head">
       <div><h2>Reconciled statements</h2></div>
@@ -671,6 +674,18 @@
     </div>
     {% endif %}
   </section>
+  {% endmacro %}
+
+  {# Stable partition: keep review priority within each group, in DOM and tab order. #}
+  {% set sections = [
+    (positive_flow_reviews or positive_flow_intake, money_in),
+    (review_items, statement_lines),
+    (coverage.summary.line_count, coverage_summary),
+    (planning_evidence_lines, planning),
+    (doc_summaries, documents),
+  ] %}
+  {% for populated, render in sections if populated %}{{ render() }}{% endfor %}
+  {% for populated, render in sections if not populated %}{{ render() }}{% endfor %}
 
   {% if selected_month %}
   <section class="evidence-section period-next-actions">
