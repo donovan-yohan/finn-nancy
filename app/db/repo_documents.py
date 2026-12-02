@@ -13,15 +13,58 @@ def get_document(conn: sqlite3.Connection, doc_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM source_documents WHERE id=?", (doc_id,)).fetchone()
 
 
-def processing_documents(conn: sqlite3.Connection, *, limit: int = 51, offset: int = 0) -> list[sqlite3.Row]:
-    """List uploaded files, with unfinished work ahead of completed history."""
+def _processing_rows(conn: sqlite3.Connection, selection: str, *, limit: int = 1, offset: int = 0,
+                     doc_id: int | None = None, capture_id: str | None = None) -> sqlite3.Cursor:
+    # Select keys first so only the page (or one exact file) loads review material.
     return conn.execute(
-        """SELECT * FROM source_documents
-           ORDER BY CASE WHEN status IN ('staged', 'needs_review') THEN 0 ELSE 1 END,
-                    id DESC
-           LIMIT ? OFFSET ?""",
-        (limit, offset),
-    ).fetchall()
+        """WITH selected AS (
+               SELECT id, CASE WHEN status IN ('staged', 'needs_review') THEN 0 ELSE 1 END AS priority
+               FROM source_documents WHERE :selection='page'
+               UNION ALL
+               SELECT id, 0 FROM source_documents WHERE :selection='document' AND id=:doc_id
+               UNION ALL
+               SELECT d.id, 0 FROM capture_submissions c JOIN source_documents d
+                   ON d.id=c.source_document_id AND d.sha256=c.sha256
+               WHERE :selection='capture' AND c.client_capture_id=:capture_id AND d.id=:doc_id
+               ORDER BY priority, id DESC LIMIT :limit OFFSET :offset
+           )
+           SELECT d.*, e.id AS extraction_id, e.doc_kind, e.extracted_json,
+               r.id AS review_id, r.review_state, r.revision AS review_revision,
+               i.id AS import_id, i.status AS import_status, i.revision AS import_revision,
+               d.kind='receipt' AND EXISTS(SELECT 1 FROM transactions WHERE source_document_id=d.id) AS booked
+           FROM selected s JOIN source_documents d ON d.id=s.id
+           LEFT JOIN ingest_extractions e ON d.kind='receipt' AND d.status='needs_review'
+               AND e.review_status='pending' AND e.transaction_id IS NULL AND e.id=(
+                   SELECT id FROM ingest_extractions WHERE source_document_id=d.id ORDER BY id DESC LIMIT 1)
+           LEFT JOIN statement_reviews r ON r.source_document_id=d.id
+           LEFT JOIN structured_statement_imports i ON i.id=(
+               SELECT id FROM structured_statement_imports WHERE source_document_id=d.id
+               ORDER BY id DESC LIMIT 1)
+           ORDER BY s.priority, s.id DESC""",
+        {"selection": selection, "doc_id": doc_id, "capture_id": capture_id, "limit": limit, "offset": offset},
+    )
+
+
+def processing_documents(conn: sqlite3.Connection, *, limit: int = 51, offset: int = 0) -> list[sqlite3.Row]:
+    return _processing_rows(conn, "page", limit=limit, offset=offset).fetchall()
+
+
+def processing_document(conn: sqlite3.Connection, doc_id: int) -> sqlite3.Row | None:
+    return _processing_rows(conn, "document", doc_id=doc_id).fetchone()
+
+
+def processing_capture_document(conn: sqlite3.Connection, doc_id: int, capture_id: str) -> sqlite3.Row | None:
+    return _processing_rows(conn, "capture", doc_id=doc_id, capture_id=capture_id).fetchone()
+
+
+def processing_location(conn: sqlite3.Connection, doc_id: int) -> sqlite3.Row | None:
+    """Count only keys ahead in Processing's unfinished-first, descending-id order."""
+    return conn.execute("""SELECT d.id, d.sha256, d.storage_ref,
+        CASE WHEN d.status IN ('staged','needs_review') THEN
+            (SELECT count(*) FROM source_documents WHERE id>d.id AND status IN ('staged','needs_review'))
+        ELSE
+            (SELECT count(*) FROM source_documents WHERE id>d.id OR status IN ('staged','needs_review'))
+        END AS ahead FROM source_documents d WHERE d.id=?""", (doc_id,)).fetchone()
 
 
 def insert_source_document(conn: sqlite3.Connection, *, kind: str, original_name: str,

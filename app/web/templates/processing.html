@@ -18,23 +18,20 @@
     <div id="capture-status-list" class="capture-status-list" role="list"></div>
   </section>
   <section class="fn-capture-section" aria-labelledby="uploaded-heading">
-    <div class="fn-capture-section-head"><h2 id="uploaded-heading">Uploaded files</h2><a class="btn btn-outline-secondary" href="/processing?page={{ page }}">Refresh</a></div>
+    <div class="fn-capture-section-head"><h2 id="uploaded-heading">Saved on server</h2><a class="btn btn-outline-secondary" href="/processing?page={{ page }}">Refresh</a></div>
+    {% if file_missing %}<p class="fn-capture-notice" id="returned-file" tabindex="-1">This file is no longer in Processing.</p>{% endif %}
     <noscript><p class="fn-muted">Device-pending uploads need JavaScript. Uploaded files are listed below.</p></noscript>
     <div class="capture-status-list" id="server-document-list">
       {% for doc in documents %}
-      <article class="capture-status-item" data-server-document-id="{{ doc.id }}">
+      <article class="capture-status-item" id="{{ 'returned-file' if selected_file == doc.id else 'file-' ~ doc.file_key }}" tabindex="-1" data-server-document-id="{{ doc.id }}">
         <div class="capture-status-copy">
           <strong>{{ doc.original_name }}</strong>
-          <span class="fn-capture-meta">Saved on server</span>
-          {% set pending = doc.status == 'staged' %}
           {% set failure = extraction_failure(doc) %}
-          {% set txn = none %}
           {% include "_doc_status.html" %}
         </div>
-        <div class="capture-status-actions">
-          {% if doc.import_run_id %}<a class="btn btn-outline-secondary compact-action" href="/imports/runs/{{ doc.import_run_id }}">Batch</a>{% endif %}
-          <a class="btn btn-outline-secondary compact-action" href="/review">Review</a>
-        </div>
+        {% if doc.import_run_id %}<div class="capture-status-actions">
+          <a class="btn btn-outline-secondary compact-action" href="/imports/runs/{{ doc.import_run_id }}">Batch</a>
+        </div>{% endif %}
       </article>
       {% else %}
       <p class="fn-capture-empty fn-muted">No uploaded files.</p>

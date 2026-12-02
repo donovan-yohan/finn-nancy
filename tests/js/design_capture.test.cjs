@@ -40,7 +40,7 @@ test('runtime rows retain Pending versus acknowledged server phases and recovery
     ['retry', {}, 'Pending', ['Retry Generated.jpg', 'Remove']],
     ['saved', null, 'Saved', []],
     ['processing', null, 'Processing', []],
-    ['needs_review', null, 'Needs review', ['Review', 'Dismiss']],
+    ['needs_review', null, 'Saved on server', ['Dismiss']],
     ['filed', null, 'Filed', ['View', 'Dismiss']],
     ['failed', {}, 'Failed', ['Retry Generated.jpg', 'Remove']],
     ['failed', null, 'Failed after Saved', ['Refresh status', 'Dismiss']],
@@ -53,6 +53,12 @@ test('runtime rows retain Pending versus acknowledged server phases and recovery
     assert.match(row.attrs['aria-labelledby'], /capture-stable-generated-id-name/);
     assert.match(row.attrs['aria-describedby'], /capture-stable-generated-id-detail/);
   }
+  const saved = h.captureItem({ id: 'id & 1', state: 'needs_review', file: null, serverDocumentId: 17 });
+  const status = saved.children[0].children[2];
+  assert.equal(status.attrs['hx-get'], '/processing/17/status?capture_id=id%20%26%201');
+  assert.equal(status.attrs['hx-trigger'], 'load');
+  assert.equal(status.textContent, 'Review status unavailable.');
+  assert.ok(!saved.children[1].children.some(child => child.href === '/review'));
   const retry = h.captureItem({ id: 'retry', name: 'Generated.jpg', state: 'retry', file: {}, autoRetry: false, lastError: 'Generated acknowledgement missing' });
   assert.equal(retry.children[0].children[1].textContent, 'Retry needed');
   assert.equal(retry.children[0].children[3].className, 'capture-error');

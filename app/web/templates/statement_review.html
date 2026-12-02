@@ -7,8 +7,10 @@
 <div class="evidence-workspace">
 <header class="fn-page-head evidence-page-head statement-review-head">
   <div>
-    <h1>Review statement</h1>
-    <p class="fn-muted">{{ doc.original_name }} · revision {{ review.revision }}</p>
+    {% if processing_back %}<h1 id="selected-file" tabindex="-1">{{ doc.original_name }}</h1>
+    <a class="evidence-link" href="{{ processing_back }}">Back to Processing</a>
+    {% else %}<h1>Review statement</h1>{% endif %}
+    <p class="fn-muted">{{ "Statement" if processing_back else doc.original_name }} · revision {{ review.revision }}</p>
     <p class="fn-actions fn-muted">
       <a class="evidence-link" href="/review">Review inbox</a>
       {% if review.period_month %}

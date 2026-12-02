@@ -110,8 +110,8 @@
     }
     if (record.state === "needs_review") {
       return {
-        label: "Needs review",
-        detail: "The original is safe; confirm the extracted details.",
+        label: "Saved on server",
+        detail: "Review status unavailable.",
       };
     }
     if (record.state === "filed") {
@@ -162,10 +162,18 @@
     state.textContent = status.label;
     copy.appendChild(state);
 
-    const detail = document.createElement("span");
+    const detail = document.createElement("div");
     detail.id = idBase + "-detail";
     detail.className = "capture-detail";
     detail.textContent = status.detail;
+    if (record.state === "needs_review" && !record.file &&
+        Number.isSafeInteger(record.serverDocumentId) && record.serverDocumentId > 0) {
+      // This acknowledged file may be on another server-list page. Ask for its
+      // current action; local state alone cannot identify a pending editor.
+      detail.setAttribute("hx-get", "/processing/" + record.serverDocumentId +
+        "/status?capture_id=" + encodeURIComponent(record.id));
+      detail.setAttribute("hx-trigger", "load");
+    }
     copy.appendChild(detail);
 
     if (record.lastError && record.state !== "filed") {
@@ -200,13 +208,7 @@
         )
       );
     }
-    if (record.state === "needs_review") {
-      const link = document.createElement("a");
-      link.className = "link compact-action";
-      link.href = "/review";
-      link.textContent = "Review";
-      actions.appendChild(link);
-    } else if (record.state === "filed") {
+    if (record.state === "filed") {
       const link = document.createElement("a");
       link.className = "link compact-action";
       link.href = "/activity";
@@ -277,6 +279,7 @@
     count.textContent = String(records.length);
     // Device-owned originals are never capped or hidden behind history paging.
     list.replaceChildren(...records.map(captureItem));
+    if (window.htmx) window.htmx.process(list);
 
     const deviceOwned = records.some(function (record) {
       return (

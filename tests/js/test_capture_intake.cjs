@@ -172,6 +172,18 @@ function loadWorker(options) {
   return { listeners, saved, uploads, telemetry, syncRegistrations };
 }
 
+test("the offline shell cannot stand in for a located file", function () {
+  const fetch = loadWorker({}).listeners.get("fetch");
+  function usesShell(path) {
+    let handled = false;
+    fetch({ request: { url: "https://finn.example" + path, method: "GET", mode: "navigate",
+      headers: { get() { return "text/html"; } } }, respondWith() { handled = true; } });
+    return handled;
+  }
+  assert.equal(usesShell("/processing?page=2"), true);
+  assert.equal(usesShell("/processing?file_id=1&source=generated"), false);
+});
+
 function runWaitUntil(handler, event) {
   let pending;
   handler({
