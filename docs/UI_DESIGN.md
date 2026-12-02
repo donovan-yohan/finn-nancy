@@ -2,7 +2,7 @@
 
 ## Foundation and ownership
 
-All 41 current Jinja templates belong to one application-wide foundation, including
+All current Jinja templates belong to one application-wide foundation, including
 secondary destinations and the separate Sandbox app. This is structural adoption,
 not a claim that every financial state, device or browser has been accepted.
 [DESIGN.md](../DESIGN.md) describes the system and portable exports.
@@ -28,7 +28,7 @@ warning, with parity tests against the portable exports. See DESIGN.md.
 | Activity, `activity.css` | `dashboard`, `activity`, `txn_form` | `transactions_partial` |
 | Capture, `capture.css` | `upload`, `processing`, `structured_import`, `import_run` | `_upload_results`, `_doc_status`, `_import_run_status` |
 | Evidence, `evidence.css` | `review`, `recon_review`, `statement_review`, `statement_source` | `_coverage_breakdown` |
-| Close/report, `close-report.css` | `close`, `period_statement` | None |
+| Close/report, `close-report.css` | `close`, `period_statement`, `month_comparison` | None |
 | Nancy, `nancy.css` | `insights`, `categories`, `goals`, `goals_close`, `chat` | None |
 | Management, `manage.css` | `manage`, `backlog`, `approvals` | `_backlog_job` |
 | Banking, `banking.css` | `banking_feed`, `banking_review`, `connections_notice`, `sandbox_shell`, `connections`, `sandbox_activity`, `sandbox_accounts`, `sandbox_overview`, `sandbox_unavailable` | Sandbox children inherit `sandbox_shell` |
@@ -114,6 +114,10 @@ Undo authority. A successful bank read does not prove statement completeness.
   {{ role_link('Open linked transaction', '/txn/' ~ transaction_id ~ '/edit', 'finn') }}
 </div>
 ```
+
+On Insights, “View statement” and Statement review links lead to Finn evidence;
+“Edit budget” and Budget’s “View insights” lead to Nancy planning. Marking a
+suggestion as accepted changes its planning status, not the ledger or statement review.
 
 See the real Goals/Goal close and Activity paths. Pair role-specific controls with
 `.fn-actions` (8px wrapping gap), `.fn-stack` (16px composition gap) and `.fn-field`

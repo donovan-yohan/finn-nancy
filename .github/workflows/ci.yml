@@ -49,8 +49,8 @@ jobs:
 
       - name: Test
         run: |
-          ./scripts/test --ignore=tests/test_ui_theme_browser.py --ignore=tests/test_design_banking.py --ignore=tests/test_design_shell.py
-          # Scope packaged Chrome to mandatory theme, banking and shell proofs; retain other browser opt-ins.
+          ./scripts/test --ignore=tests/test_ui_theme_browser.py --ignore=tests/test_design_banking.py --ignore=tests/test_design_shell.py --ignore=tests/test_budget_phone_browser.py
+          # Scope packaged Chrome to mandatory browser modules; retain other browser opt-ins.
           # Its installed path has Ubuntu's sandbox policy, unlike the unpacked Chromium snapshot.
           export CHROMIUM_BIN=/usr/bin/google-chrome
           test -x "$CHROMIUM_BIN"
@@ -65,7 +65,7 @@ jobs:
           policy = pathlib.Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
           print("AppArmor unprivileged-userns restriction:", policy.read_text().strip() if policy.exists() else "unavailable", flush=True)
           PY
-          ./scripts/test tests/test_ui_theme_browser.py tests/test_design_banking.py tests/test_design_shell.py
+          ./scripts/test tests/test_ui_theme_browser.py tests/test_design_banking.py tests/test_design_shell.py tests/test_budget_phone_browser.py
 
       - name: FN-149 deterministic precision contract
         run: ./scripts/reconciliation-eval

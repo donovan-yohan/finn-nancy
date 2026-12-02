@@ -58,6 +58,27 @@ def receipt(conn, name, sha, *, status="needs_review", merchant="Generated marke
     return doc, extraction
 
 
+def test_processing_reads_selected_files_in_one_query(empty_db):
+    with engine.write_tx(empty_db) as conn:
+        oldest, _ = receipt(conn, "first.txt", "a" * 64)
+        done, _ = receipt(conn, "done.txt", "b" * 64, status="processed")
+        newest, _ = receipt(conn, "last.txt", "c" * 64)
+        conn.execute("""INSERT INTO capture_submissions(client_capture_id,source_document_id,sha256,channel)
+                        VALUES ('generated-ack',?,?,'web')""", (oldest, "a" * 64))
+
+    with engine.read_conn(empty_db) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        statements = []
+        conn.set_trace_callback(statements.append)
+        page = repo_documents.processing_documents(conn, offset=1, limit=2)
+        assert [d["id"] for d in page] == [oldest, done]  # newest unfinished row was skipped
+        assert len(statements) == 1
+        assert repo_documents.processing_document(conn, oldest) == page[0]
+        assert repo_documents.processing_capture_document(conn, oldest, "generated-ack") == page[0]
+        assert repo_documents.processing_capture_document(conn, newest, "generated-ack") is None
+        assert len(statements) == 4
+
+
 def test_processing_rechecks_material_and_never_replaces_a_missing_selection(app_env):
     client = TestClient(create_app())
     with engine.write_tx(app_env) as conn:
