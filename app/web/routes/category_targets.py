@@ -66,20 +66,21 @@ def save(request: Request, key: str, source: str, month: str, fields: dict = Dep
     settings = get_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
-            targets.save(conn, key, source, month, settings.home_currency, fields['token'], fields['amount'])
+            revision = targets.save(conn, key, source, month, settings.home_currency, fields['token'], fields['amount'])
     except (targets.TargetUnavailable, periods.PeriodPolicyError) as exc:
         return _editor(request, key, source, month, str(exc), 409)
     except ValueError as exc:
         return _editor(request, key, source, month, str(exc), 400)
-    return RedirectResponse(f'/insights/targets/{key}/{month}', status_code=303)
+    return RedirectResponse(f'/insights/targets/{key}/{month}?revision={revision}', status_code=303)
 
 
 @router.get('/targets/{key}/{month}', response_class=HTMLResponse)
-def result(request: Request, key: str, month: str):
+def result(request: Request, key: str, month: str, revision: int | None = None):
     with engine.read_conn(get_settings().db_path) as conn:
         conn.execute('BEGIN')
         try:
             observation = targets.result(conn, key, month)
         except targets.TargetUnavailable as exc:
             return _page(request, 404, error=str(exc))
-    return _page(request, result=observation)
+    return _page(request, result=observation,
+                 replaced=revision is not None and 0 < revision < observation['plan']['revision'])

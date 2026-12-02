@@ -5,7 +5,7 @@
 {% macro spending(rows, expanded=false) -%}
 <details class="fn-disclosure" id="spending" {% if expanded %}open{% endif %}>
   <summary>Inspect spending · {{ rows|length }} category split{{ 's' if rows|length != 1 }}</summary>
-  <ul>{% for s in rows %}<li>{{ s.posted_on }} · {{ role_link(s.description ~ ' · split #' ~ s.split_id, '/txn/' ~ s.transaction_id ~ '/edit', 'finn') }} · {{ s.net_cents|money }} {{ s.currency }}</li>{% endfor %}</ul>
+  <ul>{% for s in rows %}<li>{{ s.posted_on }} · {{ role_link(s.description ~ ' · split #' ~ s.split_id, '/txn/' ~ s.transaction_id ~ '/edit', 'finn') }} · {{ s.net_cents|money|replace('$', '') }} {{ s.currency or 'currency unknown' }}</li>{% endfor %}</ul>
 </details>
 {%- endmacro %}
 {% block content %}
@@ -14,9 +14,11 @@
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if shown %}
 <section class="nancy-section">
-  <h2>{{ shown.source }} overrun</h2>
+  <h2>{{ shown.source }} {{ 'overrun' if shown.source_actual is not none else 'spending' }}</h2>
+  {% if shown.source_actual is not none %}
   <p>Observed net spending: <strong>{{ shown.source_actual|money }}</strong> · Source target: {{ shown.source_budget|money }} {{ shown.currency }}</p>
   <p class="subtle">Current ledger evidence, not a final monthly baseline.</p>
+  {% else %}<p>Spending is shown in its original currency.</p>{% endif %}
   {{ spending(shown.splits, inspect_only) }}
 </section>
 {% if inspect_only %}
@@ -34,7 +36,7 @@
     <label class="form-label" for="target-amount">One-month amount ({{ shown.currency }})</label>
     <input class="form-control" id="target-amount" name="amount" type="text" inputmode="decimal" maxlength="20" required autocomplete="off">
     <div class="fn-actions"><button class="btn btn-nancy" type="submit" name="month" value="{{ shown.month }}">{{ 'Replace' if shown.existing is not none else 'Save' }} target for {{ shown.month }}</button>
-    <a href="/insights?month={{ shown.source }}">Leave unchanged</a></div>
+    {{ role_link('Leave unchanged', '/insights?month=' ~ shown.source, 'nancy') }}</div>
   </form>
   {% else %}<p>This workspace is read-only.</p>{% endif %}
 </section>
@@ -42,6 +44,7 @@
 {% elif result %}
 <section class="nancy-section">
   <h2>{{ result.month }}</h2>
+  {% if replaced %}<p role="status">That target was replaced. The current target is shown below.</p>{% endif %}
   <p>One-month target: <strong>{{ result.plan.amount_cents|money }} {{ result.plan.currency }}</strong></p>
   {% if result.state == 'closed_with_exceptions' or result.state == 'clean_closed' %}
   <p>{{ 'Closed with exceptions' if result.state == 'closed_with_exceptions' else 'Closed' }} · Final result unavailable. The close snapshot does not freeze this category’s net spending. {{ role_link('View close', '/close?month=' ~ result.month, 'finn') }}</p>

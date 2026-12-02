@@ -75,10 +75,9 @@ def source_evidence(conn: sqlite3.Connection, key: str, source: str, currency: s
     if not card:
         raise TargetUnavailable('There is no longer a budget overrun for this category and month.')
     splits = _splits(conn, cat['id'], source)
-    if not re.fullmatch('[A-Z]{3}', currency) or any(s['currency'] != currency for s in splits):
-        raise TargetUnavailable('Source spending is not all in the household currency.')
+    comparable = repo_budgets.overrun_comparable(card, currency)
     return dict(key=key, category_id=cat['id'], name=cat['name'], source=source, currency=currency,
-                source_budget=card['budget_cents'], source_actual=card['actual_cents'], splits=splits,
+                source_budget=card['budget_cents'], source_actual=card['actual_cents'] if comparable else None, splits=splits,
                 source_state=periods.current_state(conn, source))
 
 
@@ -90,6 +89,8 @@ def preview(conn: sqlite3.Connection, key: str, source: str, month: str, currenc
     except periods.PeriodLockedError:
         raise TargetUnavailable(f'{month} is closed. No target can be saved.') from None
     context = source_evidence(conn, key, source, currency)
+    if context['source_actual'] is None:
+        raise TargetUnavailable('Source spending is not all in the household currency.')
     budgets = dict(conn.execute('SELECT period_month, amount_cents FROM budgets WHERE category_id=? '
                                 "AND period_month IN ('', ?)", (context['category_id'], month)))
     plan = _plan(conn, key, month)
@@ -104,25 +105,27 @@ def preview(conn: sqlite3.Connection, key: str, source: str, month: str, currenc
 
 
 def save(conn: sqlite3.Connection, key: str, source: str, month: str, currency: str,
-         token: str, amount: str) -> None:
+         token: str, amount: str) -> int:
     # Caller owns BEGIN IMMEDIATE, from evidence revalidation through commit.
-    current = preview(conn, key, source, month, currency)
     cents = parse_amount(amount)
     previous = _plan(conn, key, month)
     if (previous and previous['source_month'] == source and previous['currency'] == currency
             and previous['reviewed_token'] == token and previous['amount_cents'] == cents):
-        return  # Same submission, already committed; no revision or other write.
+        _category(conn, key)  # Still the same expense-category lifetime.
+        return previous['revision']  # Receipt recovery, not permission to write.
+    current = preview(conn, key, source, month, currency)
     if token != current['token']:
         raise TargetUnavailable('The comparison changed. Review the current figures before saving.')
     if next_month() != month:
         raise TargetUnavailable('The upcoming month changed. Return to Insights.')
-    conn.execute("""INSERT INTO category_targets(category_key,source_month,target_month,currency,amount_cents,
+    row = conn.execute("""INSERT INTO category_targets(category_key,source_month,target_month,currency,amount_cents,
             source_observed_cents,revision,reviewed_token) VALUES (?,?,?,?,?,?,1,?)
         ON CONFLICT(category_key,target_month) DO UPDATE SET source_month=excluded.source_month,
             currency=excluded.currency, amount_cents=excluded.amount_cents,
             source_observed_cents=excluded.source_observed_cents, revision=category_targets.revision+1,
-            reviewed_token=excluded.reviewed_token""",
-        (key, source, month, currency, cents, current['source_actual'], token))
+            reviewed_token=excluded.reviewed_token RETURNING revision""",
+        (key, source, month, currency, cents, current['source_actual'], token)).fetchone()
+    return row['revision']
 
 
 def result(conn: sqlite3.Connection, key: str, month: str) -> dict[str, Any]:

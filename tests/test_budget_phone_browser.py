@@ -282,7 +282,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
         tab.sample('390-light-after-reload')
     assert run.cleanup['process_reaped'] and run.cleanup['root_removed']
 
-@pytest.mark.parametrize('width', [390, 1200])
+@pytest.mark.parametrize('width', [320, 390, 1200])
 def test_one_month_target_from_overrun(tmp_path, width):
     from datetime import date, timedelta
     from app.db import engine
@@ -296,6 +296,16 @@ def test_one_month_target_from_overrun(tmp_path, width):
             account = _account(c)
             _budget(c, cat, 5000)
             _expense(c, account_id=account, category_id=cat, posted_on=source+'-05', amount_cents=6500, external_id='garden-source')
+            seeds = _category(c, 'Seed packets')
+            mixed = _category(c, 'Market basket')
+            foreign = c.execute("INSERT INTO accounts(name,kind,currency) VALUES ('Euro card','credit','EUR')").lastrowid
+            assert foreign is not None
+            for category in [seeds, mixed]:
+                _budget(c, category, 5000)
+                _expense(c, account_id=account, category_id=category, posted_on=source+'-05',
+                         amount_cents=6500, external_id=f'cad-{category}')
+            euro_txn = _expense(c, account_id=foreign, category_id=mixed, posted_on=source+'-07',
+                                amount_cents=1107, external_id='basket-eur')
         tab.call('Page.enable')
         tab.call('Network.enable')
         tab.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
@@ -312,13 +322,46 @@ def test_one_month_target_from_overrun(tmp_path, width):
             for event in ('mousePressed', 'mouseReleased'):
                 tab.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
 
+        names = [node.get('name', {}).get('value') for node in tab.call('Accessibility.getFullAXTree')['nodes']
+                 if not node['ignored'] and node['role']['value'] == 'link']
+        for label in ['Garden supplies', 'Seed packets', 'Market basket']:
+            assert names.count(f'Inspect spending for {label}') == 1
+            assert names.count(f'Plan next month for {label}') == int(label != 'Market basket')
+        assert 'Plan next month' not in names and 'Inspect spending' not in names
+        basket = f"document.querySelector('[data-card-key=\"budget_overrun:{mixed}:{source}\"]')"
+        assert not tab.evaluate(f"{basket}.innerText.includes('$')")
+        click(f"{basket}.querySelector('a[href$=spending]')")
+        tab.until("document.querySelector('#spending[open]') != null")
+        assert tab.evaluate("document.querySelector('main h1').innerText") == 'Market basket'
+        assert tab.evaluate("[...document.querySelectorAll('#spending li')].map(el=>el.innerText.split(' · ').at(-1))") == ['65.00 CAD', '11.07 EUR']
+        assert tab.evaluate(f"!!document.querySelector('#spending a[href=\"/txn/{euro_txn}/edit\"]') && !document.querySelector('#target-amount')")
+        tab.sample(f'target-{width}-currency')
+        click("document.querySelector('main a[href^=\"/insights?month\"]')")
+        tab.until(f'{card} != null')
         click(f"{card}.querySelector('a[href$=spending]')")
         tab.until("document.querySelector('#spending[open] a')?.innerText.includes('split #')")
         assert not tab.evaluate("!!document.querySelector('#target-amount')")
         click("document.querySelector('main a[href^=\"/insights?month\"]')")
         tab.until(f'{card} != null')
         click(f"{card}.querySelector('a[href^=\"/insights/overrun\"]')")
-        click("document.querySelector('form a[href^=\"/insights\"]')")
+        tab.until("document.querySelector('#target-amount') != null")
+        cancel = "document.querySelector('form a[href^=\"/insights\"]')"
+        rect = tab.evaluate(f'({cancel}).getBoundingClientRect().toJSON()')
+        assert min(rect['height'], rect['width']) >= 48
+        assert tab.evaluate('document.documentElement.clientWidth') == width
+        tab.evaluate("document.querySelector('#target-amount').focus()")
+        for selector in ['button[name=month]', 'form a[href^="/insights"]']:
+            tab.key('Tab', 'Tab', 9)
+            assert tab.evaluate(f'document.activeElement.matches({json.dumps(selector)}) && document.activeElement.matches(":focus-visible")')
+        tab.evaluate(f"{cancel}.scrollIntoView({{block:'center',behavior:'instant'}})")
+        assert tab.evaluate(f"{cancel}.getBoundingClientRect().bottom <= innerHeight")
+        if destination := os.environ.get('BUDGET_BROWSER_EVIDENCE_DIR'):
+            (Path(destination) / f'target-{width}-actions.json').write_text(json.dumps({
+                'width': width, 'cancel_px': [rect['width'], rect['height']],
+                'links': [n for n in names if n.startswith(('Plan next month', 'Inspect spending'))],
+            }, indent=2))
+        tab.sample(f'target-{width}-cancel')
+        click(cancel)
         tab.until(f'{card} != null')
         click(f"{card}.querySelector('a[href^=\"/insights/overrun\"]')")
         tab.until("document.querySelector('#target-amount')?.value === ''")
@@ -340,7 +383,7 @@ def test_one_month_target_from_overrun(tmp_path, width):
         tab.call('Page.reload', ignoreCache=True)
         tab.until("document.readyState === 'complete' && document.body.innerText.includes('$20.23 under target')")
         click("document.querySelector('#spending summary')")
-        assert tab.evaluate("document.querySelector('#spending').open && document.querySelector('#spending li').innerText.includes('$65.00 CAD')")
+        assert tab.evaluate("document.querySelector('#spending').open && document.querySelector('#spending li').innerText.includes('65.00 CAD')")
         assert tab.evaluate('document.documentElement.scrollWidth === document.documentElement.clientWidth')
         tab.sample(f'target-{width}-result')
         requests = [e['params']['request'] for e in tab.events if e.get('method') == 'Network.requestWillBeSent']

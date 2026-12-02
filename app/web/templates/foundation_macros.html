@@ -24,6 +24,6 @@
 </div>
 {%- endmacro %}
 {# A quiet, native role handoff; the role describes the destination, not its parent. #}
-{% macro role_link(label, href, role) -%}
-<a{% if role in ('finn', 'nancy') %} class="fn-link-{{ role }}"{% endif %} href="{{ href }}">{{ label }}</a>
+{% macro role_link(label, href, role, context='') -%}
+<a{% if role in ('finn', 'nancy') %} class="fn-link-{{ role }}"{% endif %} href="{{ href }}"{% if context %} aria-label="{{ label }} for {{ context }}"{% endif %}>{{ label }}</a>
 {%- endmacro %}

@@ -56,10 +56,83 @@ def test_explicit_save_reload_and_replay(app_env):
     result = client.get(saved.headers['location'])
     assert 'Groceries Test' in result.text and '$180.03' in result.text
     assert 'No qualifying category activity yet' in result.text and 'under target' not in result.text
-    assert saved.headers['location'] in client.get('/insights').text
+    assert saved.headers['location'].partition('?')[0] in client.get('/insights').text
 
 def post(client, action, data):
     return client.post(action, data=data, headers={'Origin': str(client.base_url).rstrip('/')}, follow_redirects=False)
+
+
+def test_lost_redirect_recovers_only_current_receipt(app_env, monkeypatch):
+    _seed_planning_cards_fixture(app_env)
+    client = _client()
+    action, reviewed = form(client, editor(client))
+    first = reviewed | {'amount': '180.03'}
+    ack = post(client, action, first)
+    assert ack.status_code == 303
+    # Updating to the SAME amount still supersedes the old review token.
+    _, fields = form(client, action)
+    second = fields | {'amount': first['amount']}
+    latest = post(client, action, second)
+    assert latest.status_code == 303
+    with engine.write_tx(app_env) as c:
+        cat = c.execute("SELECT id FROM categories WHERE name='Groceries Test'").fetchone()[0]
+        _budget(c, cat, 20000, '2026-06')
+    # Source disappearance alone must not turn the durable write into a refusal.
+    assert client.get(action).status_code == 409
+    retry = post(client, action, second)
+    assert retry.status_code == 303 and retry.headers['location'] == latest.headers['location']
+    assert post(client, action, first).status_code == 409
+    with engine.read_conn(app_env) as c:
+        c.execute('BEGIN')
+        assert c.execute('PRAGMA query_only').fetchone()[0] == 1
+        key = action.split('/')[-3]
+        assert targets.save(c, key, '2026-06', second['month'], 'CAD', second['token'], second['amount']) == 2
+        assert c.total_changes == 0
+    with engine.write_tx(app_env) as c:
+        periods.close_period(c, second['month'], snapshot={}, exceptions=[], actor='test',
+                             reason='test close', operation_key='test-close')
+    monkeypatch.setattr(targets, 'next_month', lambda: '2027-02')
+    retry = post(client, action, second)
+    assert retry.status_code == 303 and retry.headers['location'] == latest.headers['location']
+    assert '$180.03' in client.get(retry.headers['location']).text
+    assert 'replaced' in client.get(ack.headers['location']).text.lower()
+    assert 'replaced' not in client.get(retry.headers['location']).text.lower()
+    for stale in [first, second | {'amount': '180.04'}, second | {'token': 'unreviewed'}]:
+        assert post(client, action, stale).status_code == 409
+    assert post(client, action.replace('2026-06', '2026-05'), second).status_code == 409
+    with engine.read_conn(app_env) as c:
+        assert [(r['revision'], r['amount_cents']) for r in targets.list_targets(c)] == [(2, 18003)]
+
+
+@pytest.mark.parametrize('mixed', [False, True])
+def test_foreign_contributors_inspect_without_plan(app_env, mixed):
+    _seed_planning_cards_fixture(app_env)
+    client = _client()
+    action, fields = form(client, editor(client))
+    with engine.write_tx(app_env) as c:
+        cat = c.execute("SELECT id FROM categories WHERE name='Groceries Test'").fetchone()[0]
+        c.execute("UPDATE accounts SET currency='EUR' WHERE name='Groceries Card'")
+        if mixed:
+            _expense(c, account_id=_account(c), category_id=cat, posted_on='2026-06-15',
+                     amount_cents=101, external_id='generated-cad')
+        expected = [(r[0], r[1]) for r in c.execute('SELECT id,transaction_id FROM transaction_splits WHERE category_id=? ORDER BY id', (cat,))]
+    cards = Document(client.get('/insights?month=2026-06').text).root
+    card, = cards.all('article', **{'data-card-key': f'budget_overrun:{cat}:2026-06'})
+    assert 'Plan next month' not in card.text and '$' not in card.text and 'CAD' in card.text
+    inspect, = [a for a in card.all('a') if a.text == 'Inspect spending']
+    page = client.get(inspect.attrs['href'])
+    assert page.status_code == 200
+    assert 'net spending:' not in page.text and 'Source target:' not in page.text
+    assert '50.00 EUR' in page.text and '$50.00 EUR' not in page.text
+    assert ('1.01 CAD' in page.text) == mixed
+    doc = Document(page.text).root
+    assert not doc.all('form', method='post')
+    details, = doc.all('details', id='spending')
+    assert [(a.text.split('split #')[-1], a.attrs['href']) for a in details.all('a')] == [
+        (str(split), f'/txn/{txn}/edit') for split, txn in expected]
+    assert client.get(action).status_code == post(client, action, fields | {'amount': '50'}).status_code == 409
+    with engine.read_conn(app_env) as c:
+        assert not targets.list_targets(c)
 
 
 def test_concurrent_comparisons_guard_each_input(app_env):

@@ -111,7 +111,7 @@
           {% for note in card.evidence_notes | default([]) %}
           <p class="subtle">{{ note }}</p>
           {% endfor %}
-          <p class="subtle">Suggested action: {{ card.suggested_action }}</p>
+          {% if card.reason_code != 'budget_overrun' or card.comparable %}<p class="subtle">Suggested action: {{ card.suggested_action }}</p>{% endif %}
           <p class="subtle">Suggestion status: <strong>{{ card.current_action_label }}</strong></p>
         </div>
         <div class="insight-evidence">
@@ -169,8 +169,8 @@
         <div class="fn-actions">
           {% if card.reason_code == 'budget_overrun' %}
           {% set editor = '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/' ~ target_month %}
-          {% if can_plan %}{{ role_link('Plan next month', editor, 'nancy') }}{% endif %}
-          {{ role_link('Inspect spending', '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/spending', 'finn') }}
+          {% if can_plan and card.comparable %}{{ role_link('Plan next month', editor, 'nancy', card.category_name) }}{% endif %}
+          {{ role_link('Inspect spending', '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/spending', 'finn', card.category_name) }}
           <details class="fn-disclosure"><summary>Suggestion status</summary>
           {% endif %}
           <form class="fn-actions" method="post" action="/insights/cards/action">

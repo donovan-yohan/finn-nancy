@@ -6,6 +6,7 @@ import sqlite3
 import re
 import unicodedata
 
+from ..config import get_settings
 from .repo_statement_expectations import normalize_month
 
 DEFAULT_BIG_TICKET_THRESHOLD_CENTS = 30_000
@@ -535,6 +536,10 @@ def recurring_insight_cards(
     return _apply_planning_action_fields(conn, _build_recurring_insight_cards(rows))
 
 
+def overrun_comparable(row: dict, currency: str) -> bool:
+    return bool(re.fullmatch('[A-Z]{3}', currency) and row['source_currency'] == currency)
+
+
 def _build_budget_overrun_card(conn: sqlite3.Connection, row: dict) -> dict:
     """Build a planning insight card for a budget overrun."""
     category_name = row["category_name"]
@@ -551,21 +556,25 @@ def _build_budget_overrun_card(conn: sqlite3.Connection, row: dict) -> dict:
         limit=BUDGET_TRANSACTION_EVIDENCE_LIMIT,
     )
 
+    currency = get_settings().home_currency
+    comparable = overrun_comparable(row, currency)
     return {
         "card_key": card_key,
-        "title": f"{category_name} budget overrun",
+        "category_name": category_name,
+        "comparable": comparable,
+        "title": f"{category_name} budget overrun" if comparable else f"{category_name} spending",
         "body": (
             f"{category_name} is {_money(abs(remaining_cents))} over budget for {month}: "
             f"{_money(actual_cents)} spent against {_money(budget_cents)} planned."
-        ),
+        ) if comparable else f"Target unavailable: not all spending is in {currency}.",
         "reason_code": "budget_overrun",
         "confidence_label": "high",
         "severity_class": "negative",
-        "suggested_action": "Review spending or try a one-month target",
+        "suggested_action": "Review spending or try a one-month target" if comparable else "Inspect spending",
         "category_ids": [str(category_id)],
         "transaction_ids": evidence["transaction_ids"],
         "statement_line_ids": [],
-        "evidence_notes": [_transaction_evidence_note(evidence, month)],
+        "evidence_notes": [_transaction_evidence_note(evidence, month)] if comparable else [],
     }
 
 
@@ -790,6 +799,7 @@ def budget_overrun_rows(conn: sqlite3.Connection, month: str) -> list[dict]:
           c.color,
           c.is_leisure,
           r.budget_cents,
+          currencies.source_currency,
           COALESCE(a.net_expense_cents, 0) AS actual_cents,
           r.budget_cents - COALESCE(a.net_expense_cents, 0) AS remaining_cents
         FROM resolved r
@@ -797,12 +807,18 @@ def budget_overrun_rows(conn: sqlite3.Connection, month: str) -> list[dict]:
         LEFT JOIN v_planning_category_monthly_net a
           ON a.category_id = r.category_id
          AND a.month = r.month
+        LEFT JOIN (
+          SELECT d.category_id, CASE WHEN MIN(a.currency) = MAX(a.currency) THEN MIN(a.currency) END AS source_currency
+          FROM v_split_detail d JOIN transactions t ON t.id=d.transaction_id
+          JOIN accounts a ON a.id=t.account_id
+          WHERE d.month=? AND d.category_kind='expense' GROUP BY d.category_id
+        ) currencies ON currencies.category_id=r.category_id
         WHERE r.month = ?
           AND r.budget_cents > 0
           AND COALESCE(a.net_expense_cents, 0) > r.budget_cents
         ORDER BY remaining_cents ASC, category_name
         """,
-        (month,),
+        (month, month),
     ).fetchall()
     return [dict(row) for row in rows]
 
