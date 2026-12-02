@@ -1,4 +1,6 @@
 """Adjacent household comparisons through the real routes and immutable close store."""
+from urllib.parse import urljoin
+
 import pytest
 
 from app.db import engine, repo_period_policy, repo_period_statements
@@ -17,7 +19,7 @@ def freeze(db, month, *, currency="CAD", exception=False, transform=None, key="f
         if exception:
             issue = dict(_known_exception(), affected_ids={"month": month}, subject_id=month)
             repo_period_policy.acknowledge_preclose_exception(
-                conn, month, issue, actor="fixture", reason="reviewed", operation_key=f"ack:{month}:{key}"
+                conn, month, issue, actor="fixture", reason=f"reviewed {month} ({key})", operation_key=f"ack:{month}:{key}"
             )
             issues.append(issue)
         payload = period_statement_snapshot_payload(
@@ -63,6 +65,7 @@ def test_comparison_matches_four_frozen_metrics_and_both_close_disclosures(empty
     def forbid_live(*args, **kwargs):
         pytest.fail("comparison or pinned disclosure loaded live ledger evidence")
     monkeypatch.setattr(repo_period_statements, "load_period_evidence", forbid_live)
+    monkeypatch.setattr(repo_period_policy, "list_current_exceptions", forbid_live)
     root = document(client.get(url))
     for metric, amounts, change in [
         ("income", ["$1.23", "$5,018.40"], "+$5,017.17 CAD · more income"),
@@ -85,10 +88,91 @@ def test_comparison_matches_four_frozen_metrics_and_both_close_disclosures(empty
                 else:
                     assert any("REFUND" in label for label in labels) and not any("Transfer" in label for label in labels)
     for month, pin in pins.items():
-        link = one(root, "a", href=pin+"#close-evidence")
-        assert month in link.text and "closed with exceptions" in link.text
-        close = one(document(client.get(link.attrs["href"])), "div", id="close-evidence")
-        assert any(a.attrs["href"].startswith(f"/close?month={month}#close-exception-") for a in close.find_all("a"))
+        inline = one(root, "section", **{"aria-labelledby": "close-" + month})
+        close = one(document(client.get(pin)), id="close-evidence")
+        for owner in (inline, close):
+            issue = one(owner, "article")
+            assert "fixture expense still needs human review" in issue.text
+            assert month in issue.text and "$64.20" in issue.text
+            assert "Acknowledged at close by fixture" in issue.text and "reviewed" in issue.text
+            assert not issue.find_all("a")
+
+
+@pytest.mark.parametrize("kind", ["exception", "acknowledgement", "snapshot"])
+def test_follow_captured_close_evidence_after_reclose(empty_db, monkeypatch, kind):
+    # Independent ID spaces: a later receipt on April shifts the May ack ID.
+    freeze(empty_db, "2026-04", exception=True)
+    with engine.write_tx(empty_db) as conn:
+        april, = repo_period_policy.list_current_exceptions(conn, "2026-04")
+        repo_period_policy.acknowledge_exception(conn, april["id"], actor="fixture", reason="second review",
+                                                operation_key="fixture:april-later")
+    reopen(empty_db, "2026-04")
+    pins = seed_pair(empty_db)
+    with engine.read_conn(empty_db, read_only=True) as conn:
+        may, = repo_period_policy.list_current_exceptions(conn, PRIOR)
+        assert may["acknowledgement_id"] != may["id"]
+        identity = {"exception": may["id"], "acknowledgement": may["acknowledgement_id"],
+                    "snapshot": repo_period_policy.get_state(conn, PRIOR)["snapshot_id"]}[kind]
+    client = _client(empty_db, monkeypatch)
+    comparison = document(client.get(f"/statements/compare?month={MONTH}"))
+    metric_url = one(comparison, "a", href=pins[PRIOR] + "#evidence-income").attrs["href"]
+    metric = one(document(client.get(metric_url)), id="evidence-income")
+    link, = [a for a in metric.find_all("a") if f"#close-{kind}-" in a.attrs["href"]]
+    detail = urljoin(metric_url, link.attrs["href"])
+    target = detail.split("#")[1]
+    assert target == f"close-{kind}-{identity}"
+    original = one(document(client.get(detail)), id=target)
+    assert {"exception": "fixture expense still needs human review",
+            "acknowledgement": f"reviewed {PRIOR} (first)", "snapshot": "freeze synthetic month"}[kind] in original.text
+
+    reopen(empty_db, PRIOR)
+    replacement = freeze(empty_db, PRIOR, exception=True, key="replacement")
+    assert replacement != pins[PRIOR]
+    assert f"reviewed {PRIOR} (replacement)" in document(client.get(replacement)).text
+    stale = client.get(detail)
+    assert stale.status_code == 409
+    assert "changed" in stale.text and f'id="{target}"' not in stale.text
+    assert "(replacement)" not in stale.text and 'id="evidence-income"' not in stale.text
+
+
+def test_frozen_receipt_survives_later_acknowledgement_on_same_close(empty_db, monkeypatch):
+    pin = seed_pair(empty_db)[PRIOR]
+    client = _client(empty_db, monkeypatch)
+    with engine.write_tx(empty_db) as conn:
+        item, = repo_period_policy.list_current_exceptions(conn, PRIOR)
+        old = item["acknowledgement_id"]
+        repo_period_policy.withdraw_acknowledgement(conn, old, actor="fixture", reason="later review",
+                                                    operation_key="fixture:withdraw")
+        new = repo_period_policy.acknowledge_exception(conn, item["id"], actor="Later reviewer",
+                                                      reason="later review", operation_key="fixture:later")["id"]
+    for url in (pin, f"/statements/compare?month={MONTH}"):
+        root = document(client.get(url))
+        assert "Acknowledged at close by fixture" in one(root, id=f"close-acknowledgement-{old}").text
+        assert not root.find_all(id=f"close-acknowledgement-{new}") and "Later reviewer" not in root.text
+    current = document(client.get(f"/close?month={PRIOR}"))
+    assert "Later reviewer" in one(current, id=f"close-acknowledgement-{new}").text
+
+
+def test_pinned_account_scope_and_current_workflow_are_distinct(empty_db, monkeypatch):
+    pin = seed_pair(empty_db)[PRIOR]
+    client = _client(empty_db, monkeypatch)
+    page = document(client.get(pin))
+    accounts = one(page, id="liquid-policy").find_all("a")
+    assert accounts and all(a.attrs["href"].startswith(pin + "?account_id=") for a in accounts)
+    account = accounts[0].attrs["href"]
+    scoped = document(client.get(account))
+    assert one(scoped, id="period-scope-title").text == one(accounts[0], "strong").text
+    assert one(scoped, "a", href=pin).text == "household statement"
+    assert client.get(pin + "?account_id=999999").status_code == 404
+    actions = [a.attrs["href"] for a in one(page, "main").find_all("a")]
+    assert not any(h.startswith(("/close?", "/txn/", "/categories#", "/statements/export")) for h in actions)
+    current = document(client.get(f"/statements?month={PRIOR}"))
+    assert any(a.attrs["href"].startswith(f"/close?month={PRIOR}#close-exception-") for a in current.find_all("a"))
+    assert one(page, "a", href=f"/statements?month={PRIOR}").text == "View the current statement"
+    assert "Select any total to inspect" not in current.text and "Evidence IDs" in current.text
+    reopen(empty_db, PRIOR)
+    freeze(empty_db, PRIOR, exception=True, key="new")
+    assert client.get(account).status_code == 409
 
 
 def test_year_boundary_zero_and_stale_evidence(empty_db, monkeypatch):
@@ -151,8 +235,8 @@ def test_comparison_uses_one_wal_view_across_a_committed_reopen(empty_db, monkey
         freeze(empty_db, month)
     original = repo_period_statements.close_evidence
     calls = []
-    def interleave(conn, *, month):
-        result = original(conn, month=month)
+    def interleave(conn, *, month, at_close):
+        result = original(conn, month=month, at_close=at_close)
         if not calls:
             reopen(empty_db, MONTH if month == PRIOR else PRIOR)
         calls.append(month)

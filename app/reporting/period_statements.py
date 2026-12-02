@@ -8,6 +8,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
@@ -1266,8 +1267,15 @@ def _build_live_statement(
     )
 
 
-def _current_frozen_statement(conn: sqlite3.Connection, month: str) -> PeriodStatement:
-    close = repo_period_statements.close_evidence(conn, month=month)
+@dataclass(frozen=True)
+class FrozenStatementView:
+    statement: PeriodStatement
+    exceptions: tuple[dict[str, Any], ...]
+    snapshot: dict[str, Any]
+
+
+def _current_frozen_statement(conn: sqlite3.Connection, month: str) -> FrozenStatementView:
+    close = repo_period_statements.close_evidence(conn, month=month, at_close=True)
     if close["state"] not in {"clean_closed", "closed_with_exceptions"}:
         reason = close["state"]
         if reason == "open" and month not in repo_statement_expectations.reconciliation_months(conn):
@@ -1281,19 +1289,23 @@ def _current_frozen_statement(conn: sqlite3.Connection, month: str) -> PeriodSta
         for amount in (report.household.income, report.household.net_money_out)
     ):
         raise FrozenPeriodStatementIntegrityError("invalid frozen metric currency")
-    return report
+    snapshot = close["snapshot"]
+    return FrozenStatementView(report, tuple(close["exceptions"]), {
+        key: snapshot[key] for key in ("cycle_number", "created_at", "created_by", "reason")
+    })
 
 
-def read_pinned_statement(db_path: str | Path, month: str, snapshot_id: int, digest: str) -> PeriodStatement:
+def read_pinned_statement(db_path: str | Path, month: str, snapshot_id: int, digest: str) -> FrozenStatementView:
     """A followed evidence link never resolves to live data or a replacement close."""
     with _read_connection(db_path) as conn:
-        report = _current_frozen_statement(conn, month)
-        if report.close.snapshot_id != snapshot_id or report.close.snapshot_digest != digest:
+        view = _current_frozen_statement(conn, month)
+        close = view.statement.close
+        if close.snapshot_id != snapshot_id or close.snapshot_digest != digest:
             raise FrozenPeriodStatementUnavailable("the current snapshot has changed")
-        return report
+        return view
 
 
-def adjacent_frozen_statements(db_path: str | Path, month: str) -> tuple[PeriodStatement, PeriodStatement]:
+def adjacent_frozen_statements(db_path: str | Path, month: str) -> tuple[FrozenStatementView, FrozenStatementView]:
     """Return (prior, anchor) from one WAL view or explain every unavailable month."""
     if not _MONTH.fullmatch(month):
         raise PeriodStatementError("month must be YYYY-MM")
@@ -1311,12 +1323,12 @@ def adjacent_frozen_statements(db_path: str | Path, month: str) -> tuple[PeriodS
                 errors.append(f"{selected}: {exc}.")
     if errors:
         raise FrozenPeriodStatementUnavailable(" ".join(errors))
-    previous, anchor = reports
+    previous, anchor = (view.statement for view in reports)
     if previous.home_currency != anchor.home_currency:
         raise UnsupportedReportCurrency(
             f"{anchor.month} uses {anchor.home_currency}; {previous.month} uses {previous.home_currency}."
         )
-    return previous, anchor
+    return reports[0], reports[1]
 
 
 def build_period_statement(

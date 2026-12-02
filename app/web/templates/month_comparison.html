@@ -4,12 +4,13 @@
 /statements/frozen/{{ report.month }}/{{ report.close.snapshot_id }}/{{ report.close.snapshot_digest }}
 {%- endmacro %}
 {% block content %}
+{% set reports = views | map(attribute="statement") | list %}
 <header class="fn-page-head">
   <div>
     <h1>Household month comparison</h1>
     {% if reports %}<p class="fn-muted">{{ reports[1].month }} compared with {{ reports[0].month }} · frozen statements</p>{% endif %}
   </div>
-  <a class="close-report-link" href="/statements?month={{ selected_month }}">Back to {{ selected_month }} statement</a>
+  <a class="close-report-link" href="/statements?month={{ selected_month }}">Current {{ selected_month }} statement</a>
 </header>
 <div class="period-statement-workspace">
   {% if error %}
@@ -39,15 +40,12 @@
   </div>
   <section class="close-report-section" aria-label="Close status by month">
     <h2>Close status</h2>
-    <div class="period-reference-links">
-      {% for report in reports %}
-      {% if report.close.exception_ids %}
-      <a class="close-report-link" href="{{ frozen_url(report) }}#close-evidence">{{ report.month }} · closed with exceptions ({{ report.close.exception_ids | length }})</a>
-      {% else %}
-      <span class="close-state-pill">{{ report.month }} · {{ report.close.state | replace('_', ' ') }}</span>
-      {% endif %}
-      {% endfor %}
-    </div>
+    {% for view in views %}
+    <section aria-labelledby="close-{{ view.statement.month }}">
+      <h3 id="close-{{ view.statement.month }}">{{ view.statement.month }} · {{ view.statement.close.state | replace('_', ' ') }}{% if view.exceptions %} ({{ view.exceptions | length }}){% endif %}</h3>
+      {{ close_items(view.exceptions) }}
+    </section>
+    {% endfor %}
   </section>
   {% endif %}
 </div>
