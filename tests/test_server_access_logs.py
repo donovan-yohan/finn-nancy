@@ -39,6 +39,9 @@ def test_server_only_emits_route_template_access_records(sample_db, tmp_path, en
                 assert shown.status_code == 200
                 proof = re.search(r'name="confirmation" value="([0-9a-f]{64})"', shown.text)
                 assert proof
+                resumed = client.post('/activity/resume', data={'q': 'generated-private-body', 'confirmation': proof[1]},
+                                      headers={'Origin': str(client.base_url).rstrip('/')})
+                assert resumed.status_code == 200 and resumed.headers['cache-control'] == 'no-store'
                 denied = client.get('/generated-private-socket?q=generated-private-search', headers={
                     'Connection': 'Upgrade', 'Upgrade': 'websocket', 'Sec-WebSocket-Version': '13',
                     'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ=='})
@@ -56,4 +59,4 @@ def test_server_only_emits_route_template_access_records(sample_db, tmp_path, en
     assert [(e['method'], e['route'], e['status_code']) for e in events if e['method'] != 'WEBSOCKET'] == [
         ('GET', '/activity', 200), ('GET', '/activity/views/{view_id}', 404),
         ('GET', '<unmatched>', 404), ('<other>', '/activity', 405), ('POST', '/activity/views', 403),
-        ('POST', '/activity/save-view', 200)]
+        ('POST', '/activity/save-view', 200), ('POST', '/activity/resume', 200)]

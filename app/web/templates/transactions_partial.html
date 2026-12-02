@@ -57,9 +57,10 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if continuation %}
+  {% if continuation or resume_fields %}
   <button class="btn btn-outline-secondary load-more"
-          hx-get="{{ continuation }}"
+          {% if resume_fields %}hx-post="/activity/resume" hx-vals='{{ resume_fields|tojson }}'
+          {% else %}hx-get="{{ continuation }}"{% endif %}
           hx-target="this" hx-swap="outerHTML">Load more</button>
   {% endif %}
 {% if not append %}

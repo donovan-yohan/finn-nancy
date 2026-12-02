@@ -5,14 +5,14 @@ import re
 import sqlite3
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from ...config import get_settings
 from ...accounting.contract import FlowKind
 from ...db import engine, repo_activity_views as presets, repo_budgets, repo_insight_prose, repo_jobs, views
 from ...diagnostics import version_payload
-from .activity_views import problem, unique_fields
+from .activity_views import problem, view_form_fields, unique_fields
 from ..forms import dollars_to_cents
 from ..filters import money
 from ..templating import templates
@@ -54,6 +54,7 @@ def _activity_context(
     cursor: str,
     append: bool,
     saved_view_id: str | None = None,
+    resume_proof: str | None = None,
     report_bucket: str = "",
     category_resolution: str = "",
 ) -> dict:
@@ -109,19 +110,22 @@ def _activity_context(
         "category_resolution": category_resolution,
         "semantic_review": "1" if semantic_review else "",
     }
-    if saved_view_id is None:
-        page_path = '/transactions'
-        page_args = {k: v for k, v in filters.items() if v}
-    else:
-        page_path = f'/activity/views/{saved_view_id}'
-        page_args = {}
     cursor = result['next_cursor']
-    continuation = page_path + '?' + urlencode({'cursor': cursor, **page_args}) if cursor else None
+    continuation = resume_fields = None
+    if cursor:
+        active_filters = {k: v for k, v in filters.items() if v}
+        if resume_proof is not None:
+            resume_fields = {**active_filters, 'confirmation': resume_proof, 'cursor': cursor}
+        elif saved_view_id is not None:
+            continuation = f'/activity/views/{saved_view_id}?' + urlencode({'cursor': cursor})
+        else:
+            continuation = '/transactions?' + urlencode({'cursor': cursor, **active_filters})
     return {
         **result,
         **options,
         "filters": filters,
         "continuation": continuation,
+        "resume_fields": resume_fields,
         "append": append,
         "flow_kinds": [item.value for item in FlowKind],
         "pending_flow_review_count": pending_flow_review_count,
@@ -161,6 +165,42 @@ def activity(
     )
 
 
+def _valid_cursor(cursor: object) -> bool:
+    return (isinstance(cursor, str)
+            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}:[1-9][0-9]{0,18}', cursor) is not None
+            and int(cursor.split(':')[1]) <= 2**63 - 1)
+
+
+def _view_context(conn, definition, cursor, **scope):
+    filters = dict.fromkeys(presets.FILTERS, '') | definition
+    return _activity_context(conn, **(filters | {'semantic_review': filters['semantic_review'] == '1'}),
+                             cursor=cursor, append=bool(cursor), **scope)
+
+
+@router.post('/activity/resume', response_class=HTMLResponse)
+def resume_activity(request: Request, fields: dict = Depends(view_form_fields)):
+    # Cancel and its page continuations are reads: keep the verified selection
+    # in POST bodies, never in a return URL, cookie or temporary saved view.
+    cursor = fields.pop('cursor', None)
+    if request.query_params or (cursor is not None and not _valid_cursor(cursor)):
+        return problem(request, 'Invalid Activity page position.', 400)
+    proof = fields.pop('confirmation', '')
+    with engine.read_conn(get_settings().db_path) as conn:
+        conn.execute('BEGIN')
+        try:
+            shown = presets.verified_preview(conn, fields, proof, request.app.state.activity_preview_key)
+        except presets.StalePreview as exc:
+            return problem(request, str(exc), 409)
+        except ValueError as exc:
+            return problem(request, str(exc), 400)
+        ctx = _view_context(conn, shown.filters, cursor or '', resume_proof=shown.confirmation)
+        if not cursor:
+            ctx.update(saved_views=presets.list_views(conn), can_manage_views=True, resumed=True,
+                       active='activity', brand='finn')
+    template = 'transactions_partial.html' if cursor else 'activity.html'
+    return templates.TemplateResponse(request, template, ctx, headers={'Cache-Control': 'no-store'})
+
+
 @router.get('/activity/views/{view_id}', response_class=HTMLResponse)
 def open_activity_view(request: Request, view_id: str):
     settings = get_settings()
@@ -172,9 +212,7 @@ def open_activity_view(request: Request, view_id: str):
         except ValueError as exc:
             return problem(request, str(exc), 400)
         cursor = query.get('cursor', '')
-        if query and (query.keys() != {'cursor'} or not re.fullmatch(
-                r'[0-9]{4}-[0-9]{2}-[0-9]{2}:[1-9][0-9]{0,18}', cursor)
-                or int(cursor.split(':')[1]) > 2**63 - 1):
+        if query and (query.keys() != {'cursor'} or not _valid_cursor(cursor)):
             return problem(request, 'Invalid saved view page position.', 400)
         conn.execute('BEGIN')
         try:
@@ -183,9 +221,7 @@ def open_activity_view(request: Request, view_id: str):
             return problem(request, str(exc), 404)
         except ValueError as exc:
             return problem(request, str(exc), 409)
-        filters = dict.fromkeys(presets.FILTERS, '') | definition
-        ctx = _activity_context(conn, **(filters | {'semantic_review': filters['semantic_review'] == '1'}),
-                                cursor=cursor, append=bool(cursor), saved_view_id=view_id)
+        ctx = _view_context(conn, definition, cursor, saved_view_id=view_id)
         if not cursor:
             ctx.update(saved_views=presets.list_views(conn), can_manage_views=not settings.read_only,
                        opened_view=name, active='activity', brand='finn')

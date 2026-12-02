@@ -27,7 +27,7 @@ def unique_fields(fields):
     return values
 
 
-async def _write_fields(request: Request):
+async def view_form_fields(request: Request):
     if get_settings().read_only:
         raise HTTPException(403, 'This workspace is read-only.')
     origin = f'{request.url.scheme}://{request.url.netloc}'
@@ -42,7 +42,7 @@ async def _write_fields(request: Request):
 
 
 @router.post('/activity/save-view', response_class=HTMLResponse)
-def prepare_view(request: Request, fields: dict = Depends(_write_fields)):
+def prepare_view(request: Request, fields: dict = Depends(view_form_fields)):
     with engine.read_conn(get_settings().db_path) as conn:
         conn.execute('BEGIN')
         try:
@@ -53,7 +53,7 @@ def prepare_view(request: Request, fields: dict = Depends(_write_fields)):
 
 
 @router.post('/activity/views')
-def create_view(request: Request, fields: dict = Depends(_write_fields)):
+def create_view(request: Request, fields: dict = Depends(view_form_fields)):
     name = fields.pop('name', '')
     confirmation = fields.pop('confirmation', '')
     try:
@@ -85,10 +85,10 @@ def _manage(request, view_id, fields, *, rename):
 
 
 @router.post('/activity/views/{view_id}/rename')
-def rename_view(request: Request, view_id: str, fields: dict = Depends(_write_fields)):
+def rename_view(request: Request, view_id: str, fields: dict = Depends(view_form_fields)):
     return _manage(request, view_id, fields, rename=True)
 
 
 @router.post('/activity/views/{view_id}/delete')
-def delete_view(request: Request, view_id: str, fields: dict = Depends(_write_fields)):
+def delete_view(request: Request, view_id: str, fields: dict = Depends(view_form_fields)):
     return _manage(request, view_id, fields, rename=False)

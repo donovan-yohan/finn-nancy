@@ -146,9 +146,8 @@ class NameConflict(Conflict):
         self.shown = shown
 
 
-def create(conn, name, raw, confirmation: str, key: bytes):
-    # The caller owns BEGIN IMMEDIATE. Never accept a Preview calculated on
-    # another connection (including the one that rendered the original form).
+def verified_preview(conn, raw, confirmation: str, key: bytes) -> Preview:
+    # Verify inside the same read snapshot or write transaction that consumes it.
     try:
         shown = preview(conn, raw, key)
     except ReferenceUnavailable:
@@ -157,6 +156,11 @@ def create(conn, name, raw, confirmation: str, key: bytes):
         raise
     if not hmac.compare_digest(confirmation.encode(), shown.confirmation.encode()):
         raise StalePreview()
+    return shown
+
+
+def create(conn, name, raw, confirmation: str, key: bytes):
+    shown = verified_preview(conn, raw, confirmation, key)
     definition = shown.filters
     view_id = uuid4().hex
     try:

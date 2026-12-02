@@ -23,11 +23,15 @@ def http(app_env):
     return TestClient(create_app(), base_url=BASE, headers=ORIGIN, follow_redirects=False)
 
 
-def submission(page, name='Generated view'):
+def preview_fields(page, path):
     assert page.status_code == 200
-    assert 'action="/activity/views" method="post"' in page.text
-    return {'name': name, **{k: unescape(v) for k, v in re.findall(
-        r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page.text)}}
+    form = re.search(r'<form [^>]*action="' + re.escape(path) + r'" method="post"[^>]*>(.*?)</form>', page.text, re.S)
+    assert form
+    return {k: unescape(v) for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', form[1])}
+
+
+def submission(page, name='Generated view'):
+    return {'name': name, **preview_fields(page, ROOT)}
 
 
 def save(http, **filters):
@@ -51,6 +55,34 @@ def pages(http, first):
         if not more:
             return rows
         first = http.get(more)
+
+
+def test_cancel_resumes_verified_manual_rows_without_saving_or_url_search(http, app_env):
+    ids = _category_contributors(app_env)
+    terms = dict(q='Generated contributor', category_id='4', category_resolution='accepted',
+                 date_from='2026-06-01', date_to='2026-06-30')
+    shown = http.post('/activity/save-view', data=terms)
+    fields = preview_fields(shown, '/activity/resume')
+    resumed = http.post('/activity/resume', data=fields)
+    assert resumed.status_code == 200 and resumed.headers['cache-control'] == 'no-store'
+    manual = pages(http, http.get('/activity', params=terms))
+    rows = re.findall(r'<details class="tx-row".*?</details>', resumed.text, re.S)
+    assert rows == manual[:50] and len(manual) == len(ids) > 50
+    more = re.search(r"""hx-post="/activity/resume" hx-vals='([^']+)'""", resumed.text)
+    assert more
+    assert http.post('/activity/resume', data=fields | {'q': ''}).status_code == 409
+    next_page = json.loads(unescape(more[1]))
+    remainder = http.post('/activity/resume', data=next_page)
+    assert re.findall(r'<details class="tx-row".*?</details>', remainder.text, re.S) == manual[50:]
+    with engine.write_tx(app_env) as db:
+        db.execute("UPDATE categories SET name='Generated new label' WHERE id=4")
+    refused = http.post('/activity/resume', data=next_page)
+    assert refused.status_code == 409 and 'class="tx-row"' not in refused.text
+    assert not re.search(r'(?:href|hx-get|action)="[^"]*[?&]q=', resumed.text)
+    assert http.post('/activity/resume', data=fields | {'next': 'https://other.invalid'}).status_code == 400
+    assert http.post('/activity/resume', data=fields | {'cursor': 'invalid'}).status_code == 400
+    with engine.read_conn(app_env) as db:
+        assert db.execute('SELECT COUNT(*) FROM activity_views').fetchone()[0] == 0
 
 
 def test_exact_live_pages_and_shared_management(http, app_env, caplog):
@@ -179,14 +211,14 @@ def test_readonly_origin_and_name_conflicts(http, app_env, monkeypatch):
     duplicate = http.post(ROOT, data=fields)
     assert duplicate.status_code == 409 and 'already has that name' in duplicate.text
     assert http.post(ROOT, data=fields | {'name':'  '}).status_code == 400
-    for route in ('/activity/save-view', ROOT, url+'/rename', url+'/delete'):
+    for route in ('/activity/save-view', '/activity/resume', ROOT, url+'/rename', url+'/delete'):
         for origin in ('', 'null', 'https://other.invalid'):
             assert http.post(route, headers={'Origin': origin}, data={'name':'other', 'revision':'1'}).status_code == 403
     monkeypatch.setenv('READ_ONLY', 'true'); get_settings.cache_clear()
     page = http.get(url)
     assert page.status_code == 200 and 'Generated view' in page.text
-    assert 'action="/activity/views"' not in page.text and '/rename"' not in page.text
-    for route in ('/activity/save-view', ROOT, url+'/rename', url+'/delete'):
+    assert 'formaction="/activity/save-view"' not in page.text and '/rename"' not in page.text
+    for route in ('/activity/save-view', '/activity/resume', ROOT, url+'/rename', url+'/delete'):
         assert http.post(route, data={'name':'other', 'revision':'1'}).status_code == 403
     with engine.read_conn(app_env) as db:
         assert tuple(db.execute('SELECT name,revision FROM activity_views').fetchone()) == ('Generated view', 1)
@@ -229,6 +261,8 @@ def test_confirmation_requires_original_reference_and_fresh_preview(http, app_en
                 db.execute("INSERT INTO categories(id,name,kind) VALUES (?,'Generated chosen','expense')", (key,))
                 if replacement == 'different_id':
                     confirmation['category_id'] = str(key)
+    resumed = http.post('/activity/resume', data={k: v for k, v in confirmation.items() if k != 'name'})
+    assert resumed.status_code == 409 and 'class="tx-row"' not in resumed.text
     refused = http.post(ROOT, data=confirmation)
     assert refused.status_code == 409 and 'fresh preview' in refused.text
     assert 'action="/activity/views"' not in refused.text
