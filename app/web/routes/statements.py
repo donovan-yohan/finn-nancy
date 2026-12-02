@@ -29,7 +29,9 @@ from ...reporting.period_statements import (
     FrozenPeriodStatementUnavailable,
     PeriodStatementError,
     UnsupportedReportCurrency,
+    adjacent_frozen_statements,
     build_period_statement,
+    read_pinned_statement,
 )
 from ..templating import templates
 
@@ -206,15 +208,33 @@ def _render_statement(
     *,
     month: str | None,
     account_id: str | None,
+    snapshot: tuple[int, str] | None = None,
 ) -> HTMLResponse:
     settings = get_settings()
-    selected_month, months = _selected_month(str(settings.db_path), month)
+    frozen = None
+    if snapshot is not None:
+        if not month or not _MONTH.fullmatch(month):
+            raise HTTPException(400, "month must be YYYY-MM")
+        selected_month, months = month, [month]
+    else:
+        selected_month, months = _selected_month(str(settings.db_path), month)
     try:
-        statement = build_period_statement(
-            settings.db_path,
-            month=selected_month,
-            home_currency=settings.home_currency,
-        )
+        if snapshot is not None:
+            try:
+                frozen = read_pinned_statement(settings.db_path, selected_month, *snapshot)
+                statement = frozen.statement
+            except PeriodStatementError as exc:
+                return _blocked_response(
+                    request, selected_month=selected_month, months=months,
+                    home_currency=settings.home_currency, report_error=f"{selected_month}: {exc}.",
+                    error_kind="pinned_snapshot_unavailable", status_code=409,
+                )
+        else:
+            statement = build_period_statement(
+                settings.db_path,
+                month=selected_month,
+                home_currency=settings.home_currency,
+            )
     except FrozenPeriodStatementUnavailable as exc:
         return _blocked_response(
             request,
@@ -380,6 +400,7 @@ def _render_statement(
             "bucket_metrics": bucket_metrics,
             "evidence_metrics": evidence_metrics,
             "report_origin": report_origin,
+            "pinned_evidence": frozen,
             "home_currency": statement.home_currency,
             "active": "statements",
             "brand": "finn",
@@ -394,6 +415,29 @@ def period_statement_page(
     account_id: str | None = None,
 ):
     return _render_statement(request, month=month, account_id=account_id)
+
+
+@router.get("/statements/frozen/{month}/{snapshot_id}/{digest}", response_class=HTMLResponse)
+def frozen_statement_page(request: Request, month: str, snapshot_id: int, digest: str, account_id: str | None = None):
+    return _render_statement(request, month=month, account_id=account_id, snapshot=(snapshot_id, digest))
+
+
+@router.get("/statements/compare", response_class=HTMLResponse)
+def compare_household_months(request: Request, month: str):
+    try:
+        views = adjacent_frozen_statements(get_settings().db_path, month)
+    except (FrozenPeriodStatementUnavailable, UnsupportedReportCurrency) as exc:
+        views, error = (), str(exc)
+    except PeriodStatementError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    else:
+        error = ""
+    return templates.TemplateResponse(
+        request, "month_comparison.html",
+        {"selected_month": month, "views": views,
+         "error": error, "brand": "finn", "active": "statements"},
+        status_code=409 if error else 200,
+    )
 
 
 @router.get("/statements/export")
