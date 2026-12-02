@@ -1,11 +1,12 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import role_link %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Budget · Finn Nancy{% endblock %}
 {% block content %}
 <div class="fn-nancy">
   <header class="fn-page-head">
     <h1>Budget</h1>
-    <a href="/insights">View insights</a>
+    {{ role_link('View insights', '/insights', 'nancy') }}
   </header>
 
   <div class="nancy-sections">
@@ -15,19 +16,19 @@
         <p class="subtle">Actuals from {{ selected_month }}</p>
       </div>
       {% if budget_rows %}
-      <div class="table-responsive" role="region" aria-label="Monthly category budgets" tabindex="0">
-        <table class="table nancy-table nancy-budget-table">
-          <thead><tr>
-            <th scope="col">Category</th><th scope="col">Owner</th>
-            <th scope="col" class="money">Monthly target</th><th scope="col" class="money">Actual</th>
-            <th scope="col">Leisure</th><th scope="col">Action</th>
+      <div class="table-responsive nancy-budget-region" role="region" aria-label="Monthly category budgets">
+        <table class="table nancy-table nancy-budget-table" role="table" aria-label="Monthly category budgets">
+          <thead role="rowgroup"><tr role="row">
+            <th role="columnheader" scope="col">Category</th><th role="columnheader" scope="col">Owner</th>
+            <th role="columnheader" scope="col" class="money">Monthly target ($)</th><th role="columnheader" scope="col" class="money">Actual</th>
+            <th role="columnheader" scope="col">Leisure</th><th role="columnheader" scope="col">Action</th>
           </tr></thead>
-          <tbody>
+          <tbody role="rowgroup">
             {% for c in budget_rows %}
-            <tr id="category-{{ c.category_id }}">
-              <th scope="row" class="nancy-category">{{ c.category_name }}</th>
-              <td>
-                <label class="visually-hidden" for="owner-{{ c.category_id }}">Owner for {{ c.category_name }}</label>
+            <tr role="row" id="category-{{ c.category_id }}">
+              <th role="rowheader" scope="row" class="nancy-category">{{ c.category_name }}</th>
+              <td role="cell" class="nancy-budget-owner">
+                <label class="nancy-budget-label" for="owner-{{ c.category_id }}">Owner<span class="visually-hidden"> for {{ c.category_name }}</span></label>
                 <select class="form-select" id="owner-{{ c.category_id }}" form="budget-{{ c.category_id }}" name="owner_member_id">
                   <option value="shared" {% if not c.owner_member_id %}selected{% endif %}>Shared</option>
                   {% for member in household_members | default([]) %}
@@ -35,18 +36,21 @@
                   {% endfor %}
                 </select>
               </td>
-              <td class="money">
-                <label class="visually-hidden" for="target-{{ c.category_id }}">Monthly target for {{ c.category_name }}</label>
+              <td role="cell" class="money nancy-budget-target">
+                <label class="nancy-budget-label" for="target-{{ c.category_id }}">Monthly target ($)<span class="visually-hidden"> for {{ c.category_name }}</span></label>
                 <input class="form-control money-input" id="target-{{ c.category_id }}" form="budget-{{ c.category_id }}" name="amount" inputmode="decimal" value="{{ '%d.%02d'|format(c.budget_cents // 100, c.budget_cents % 100) }}">
               </td>
-              <td class="money">{{ c.latest_actual_cents | money | replace(',', ',<wbr>') | safe }}</td>
-              <td>
+              <td role="cell" class="money nancy-budget-actual">
+                <span class="nancy-budget-label" aria-hidden="true">Actual</span>
+                <span class="nancy-budget-amount">{{ c.latest_actual_cents | money | replace(',', ',<wbr>') | safe }}</span>
+              </td>
+              <td role="cell">
                 <label class="fn-check" for="leisure-{{ c.category_id }}">
                   <input class="form-check-input" id="leisure-{{ c.category_id }}" form="budget-{{ c.category_id }}" type="checkbox" name="is_leisure" value="1" {% if c.is_leisure %}checked{% endif %}>
-                  <span class="visually-hidden">Leisure for {{ c.category_name }}</span>
+                  <span class="nancy-budget-label">Leisure<span class="visually-hidden"> for {{ c.category_name }}</span></span>
                 </label>
               </td>
-              <td>
+              <td role="cell">
                 <button class="btn btn-outline-secondary" type="submit" form="budget-{{ c.category_id }}" aria-label="Save budget for {{ c.category_name }}">Save</button>
                 <form id="budget-{{ c.category_id }}" action="/categories/{{ c.category_id }}/budget" method="post"></form>
               </td>
@@ -71,7 +75,7 @@
           <label class="form-label" for="member-name">Name</label>
           <input class="form-control" id="member-name" name="name" required>
         </div>
-        <button class="btn btn-primary" type="submit">Add owner</button>
+        <button class="btn btn-outline-secondary" type="submit">Add owner</button>
       </form>
     </section>
 
@@ -82,7 +86,7 @@
           <label class="form-label" for="big-ticket-amount">Amount</label>
           <input class="form-control money-input" id="big-ticket-amount" name="amount" inputmode="decimal" value="{{ '%d.%02d'|format(big_ticket_threshold_cents // 100, big_ticket_threshold_cents % 100) }}">
         </div>
-        <button class="btn btn-primary" type="submit">Save threshold</button>
+        <button class="btn btn-nancy" type="submit">Save threshold</button>
       </form>
     </section>
   </div>

@@ -1,0 +1,52 @@
+{% extends "period_statement.html" %}
+{% block title %}Household month comparison · Finn Nancy{% endblock %}
+{% macro frozen_url(report) -%}
+/statements/frozen/{{ report.month }}/{{ report.close.snapshot_id }}/{{ report.close.snapshot_digest }}
+{%- endmacro %}
+{% block content %}
+{% set reports = views | map(attribute="statement") | list %}
+<header class="fn-page-head">
+  <div>
+    <h1>Household month comparison</h1>
+    {% if reports %}<p class="fn-muted">{{ reports[1].month }} compared with {{ reports[0].month }} · frozen statements</p>{% endif %}
+  </div>
+  <a class="close-report-link" href="/statements?month={{ selected_month }}">Current {{ selected_month }} statement</a>
+</header>
+<div class="period-statement-workspace">
+  {% if error %}
+  <section class="close-report-section" role="alert">
+    <h2>Comparison unavailable</h2>
+    <p>{{ error }}</p>
+  </section>
+  {% else %}
+  <div class="close-report-summary">
+  {% for field, label in [('income', 'Income'), ('net_money_out', 'Net money out')] %}
+  {% set key = field | replace('_', '-') %}
+  {% set delta = reports[1].household[field].cents - reports[0].household[field].cents %}
+  <section class="close-report-section" id="compare-{{ key }}" aria-labelledby="compare-{{ key }}-title">
+    <div>
+      <h2 id="compare-{{ key }}-title">{{ label }}</h2>
+      <strong>{{ '+' if delta > 0 }}{{ exact_money(delta) }} {{ reports[1].home_currency }} · {{ ('more ' if delta > 0 else 'less ') ~ label | lower if delta else 'no change' }}</strong>
+    </div>
+    <div class="period-resolution-grid">
+      {% for report in reports %}
+      <a class="period-total-link" href="{{ frozen_url(report) }}#evidence-{{ key }}" aria-label="{{ report.month }} {{ label }} evidence: {{ report.household[field].cents | money }} {{ report.home_currency }}">
+        <span>{{ report.month }}</span> <strong class="text-decoration-underline">{{ exact_money(report.household[field].cents) }} {{ report.home_currency }}</strong>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+  </div>
+  <section class="close-report-section" aria-label="Close status by month">
+    <h2>Close status</h2>
+    {% for view in views %}
+    <section aria-labelledby="close-{{ view.statement.month }}">
+      <h3 id="close-{{ view.statement.month }}">{{ view.statement.month }} · {{ view.statement.close.state | replace('_', ' ') }}{% if view.exceptions %} ({{ view.exceptions | length }}){% endif %}</h3>
+      {{ close_items(view.exceptions) }}
+    </section>
+    {% endfor %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
