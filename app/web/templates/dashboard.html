@@ -13,7 +13,7 @@
   {% if months %}
   <form class="home-month" action="/" method="get">
     <label class="form-label" for="home-month">Period</label>
-    <select class="form-select" id="home-month" name="month">
+    <select class="form-select" id="home-month" name="month" autocomplete="off">
       {% if selected_month not in months %}<option value="{{ selected_month }}" selected>{{ selected_month }}</option>{% endif %}
       {% for month in months %}<option value="{{ month }}"{% if month == selected_month %} selected{% endif %}>{{ month }}</option>{% endfor %}
     </select>
@@ -31,7 +31,7 @@
   </nav>
   {% endif %}
   {% if selected_month %}
-  <p class="home-period fn-muted">{{ selected_month }}{% if cashflow %} · <a class="home-period-link" href="/statements?month={{ cashflow[-1].month }}">Latest period · {{ cashflow[-1].month }}</a>{% endif %}</p>
+  <p class="home-period fn-muted">{{ selected_month }}{% if cashflow %} · <a class="home-period-link" href="/statements?month={{ cashflow[-1].month }}">Latest period statement{% if cashflow[-1].month != selected_month %} · {{ cashflow[-1].month }}{% endif %}</a>{% endif %}</p>
   <section class="home-stats" aria-label="Recorded totals for {{ selected_month }}">
     <div><p>Money in</p><a class="stat-number" href="/activity?date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}&amp;report_bucket=income">{{ exact_amount(stats.money_in_cents) }}</a></div>
     <div><p>Money out</p><a class="stat-number" href="/activity?date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}&amp;report_bucket=expense">{{ exact_amount(stats.money_out_cents) }}</a></div>
@@ -39,9 +39,9 @@
   </section>
   {% endif %}
   {% if semantic_review_count %}
-  <p class="home-review">
-    <span class="fn-status" data-kind="warning">{{ semantic_review_count }} {{ 'transaction is' if semantic_review_count == 1 else 'transactions are' }} excluded from these totals because flow meaning or required provenance is incomplete.</span>
-    <a href="/activity?semantic_review=1&amp;date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}">Review excluded movements</a>
+  <p class="fn-actions home-review">
+    <span class="fn-status" data-kind="warning">{{ semantic_review_count }} {{ 'transaction isn’t' if semantic_review_count == 1 else 'transactions aren’t' }} in these totals yet.</span>
+    <a class="fn-link-finn" href="/activity?semantic_review=1&amp;date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}">Review transactions</a>
   </p>
   {% endif %}
   <section class="home-recent" aria-label="Recent transactions">
@@ -86,4 +86,49 @@
   <a class="home-unresolved" href="/backlog">Unresolved categories · {{ exact_amount(category_resolution.excluded_expense_cents) }} · {{ category_resolution.unresolved_split_count }} {{ 'split' if category_resolution.unresolved_split_count == 1 else 'splits' }}</a>
   {% endif %}
 </div>
+{% endblock %}
+{% block scripts %}
+{{ super() }}
+{% if months %}
+<script>
+(() => {
+  const month = document.getElementById('home-month');
+  const form = month.form;
+  if (!form.requestSubmit) return;
+  const view = form.querySelector('button');
+  const displayed = month.querySelector('option[selected]').value;
+  // Some native selects emit change on each closed-picker arrow or typeahead.
+  // Leave those previews on the page; Enter or View confirms the month.
+  let browsing = false;
+  form.addEventListener('keydown', event => {
+    // Holding Enter on the picker or View is one activation, even on a slow GET.
+    if (event.key === 'Enter' && event.repeat) {
+      event.preventDefault();
+      return;
+    }
+    if (event.target !== month) return;
+    browsing = /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(event.key) ||
+      (event.key.length === 1 && event.key !== ' ');
+    // An open menu owns Enter: its highlighted option isn't committed yet.
+    if (event.key === 'Enter' && !view.hidden && month.value !== displayed &&
+        CSS.supports('selector(select:open)') && !month.matches(':open')) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  month.addEventListener('keyup', () => { browsing = false; });
+  month.addEventListener('pointerdown', () => { browsing = false; });
+  month.addEventListener('change', () => {
+    // A submit can be canceled or stopped without replacing this document.
+    // Keep View usable until the server-rendered totals match the selection.
+    view.hidden = month.value === displayed;
+    if (month.value !== displayed && !browsing) form.requestSubmit();
+  });
+  // A restored history entry shows its server-rendered month, not the departed choice.
+  window.addEventListener('pageshow', () => { form.reset(); view.hidden = true; browsing = false; });
+  form.action = '/#home-month';
+  view.hidden = true;
+})();
+</script>
+{% endif %}
 {% endblock %}
