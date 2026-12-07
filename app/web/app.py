@@ -22,6 +22,7 @@ from ..config import get_settings
 from ..db import engine, repo_embeddings
 from ..llm.warm import warm
 from ..workers.runner import run_worker
+from .routes.account_groups import router as account_groups_router
 from .routes.actions import router as actions_router
 from .routes.activity_views import router as activity_views_router
 from .routes.backlog import router as backlog_router
@@ -138,6 +139,7 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestAuthorityMiddleware)
     app.add_exception_handler(Exception, unhandled_error_response)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.include_router(account_groups_router)
     app.include_router(actions_router)
     app.include_router(activity_views_router)
     app.include_router(backlog_router)

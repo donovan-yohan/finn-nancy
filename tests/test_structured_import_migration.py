@@ -20,6 +20,7 @@ def test_033_adds_versioned_import_and_multiset_identity_schema(tmp_path):
         "045_activity_views.sql",
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
+        "048_account_groups.sql",
     ]
     assert migrate.init_db(path) == []
 

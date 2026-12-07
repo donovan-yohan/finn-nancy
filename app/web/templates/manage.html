@@ -57,7 +57,7 @@
     <summary><h2>Accounts</h2><span class="fn-muted">{{ accounts | length }}</span></summary>
     {% for a in accounts %}
     <details class="fn-disclosure manage-record">
-      <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ a.institution }} · {{ a.kind }} · {{ 'Active' if a.is_active else 'Inactive' }}</span></summary>
+      <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ a.institution }} · {{ a.kind }} · {{ 'Active' if a.is_active else 'Inactive' }} · Ledger #{{ a.id }}</span></summary>
       <form id="acct-{{ a.id }}" action="/manage/accounts/{{ a.id }}" method="post" class="fn-editor manage-editor">
         <div class="manage-fields">
           <div class="fn-field"><label class="form-label" for="account-name-{{ a.id }}">Name</label><input class="form-control" id="account-name-{{ a.id }}" form="acct-{{ a.id }}" name="name" value="{{ a.name }}" required></div>
