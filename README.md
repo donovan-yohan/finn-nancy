@@ -12,6 +12,7 @@ Save a receipt, bring in account statements, and reconcile the evidence without 
 
 - **[Self-host getting started](docs/GETTING_STARTED.md)** — install from source and start an empty ledger on loopback.
 - **[Common-flow walkthroughs](docs/DEMO_WALKTHROUGHS.md)** — receipt capture, reconciliation, household setup, reports, and planning.
+- **[Finance agent guide](app/api/finance_agent_guide.md)** — daily bookkeeping through the API on an existing installation. Fetch the guide from that installation with `fn api GET /api/help`.
 - **[Disposable local sandbox](docs/SANDBOX.md)** — try the fictional household without touching a real ledger; see the [screenshot catalog](docs/MEDIA.md).
 - **[Optional Plaid setup](docs/PLAID_SETUP.md)** — Trial eligibility, Production access, and the application's actual Hosted Link configuration.
 - **[Optional email alerts](docs/EMAIL_ALERTS.md)** — forward selected card-purchase alerts to dedicated mailboxes for review without booking transactions.

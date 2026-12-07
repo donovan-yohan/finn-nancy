@@ -159,6 +159,11 @@ def test_build_exports_only_clean_committed_allowlist(tmp_path):
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("generated synthetic input\n")
+    guide = "app/api/finance_agent_guide.md"
+    (repo / guide).parent.mkdir()
+    guide_bytes = (ROOT / guide).read_bytes()
+    (repo / guide).write_bytes(guide_bytes)
+    files.append(guide)
     (repo / ".gitignore").write_text(".env\ndata/\n")
     (repo / ".env").write_text("synthetic dotenv must not be archived\n")
     (repo / "data").mkdir()
@@ -176,6 +181,8 @@ def test_build_exports_only_clean_committed_allowlist(tmp_path):
     assert (receipt["revision"], receipt["tree"]) == (revision, tree)
     with tarfile.open(output) as archive:
         names = {member.name for member in archive if member.isfile()}
+        handle = archive.extractfile(guide)
+        assert handle is not None and handle.read() == guide_bytes
     assert names == set(files)
     (repo / "app/config.py").write_text("uncommitted replacement\n")
     output.unlink()

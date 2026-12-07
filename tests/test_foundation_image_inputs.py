@@ -57,6 +57,7 @@ def test_context_carries_foundation_metadata_and_verbatim_license(tmp_path):
 
 
 @pytest.mark.parametrize("name", [
+    "app/api/unreviewed.md",
     "app/web/static/unreviewed.json",
     "app/web/static/foundation/unreviewed.json",
     "app/web/static/foundation/vendor/LICENSE.unreviewed",
