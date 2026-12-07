@@ -31,6 +31,8 @@ from app.config import Settings, get_settings
 from app.db import engine, repo_rogers_alerts as repo
 
 SENDER = 'alerts@example.invalid'
+OTHER_DOMAIN = 'card.example.invalid'
+OTHER_SENDER = 'purchases@' + OTHER_DOMAIN
 ROGERS_DOMAIN = 'rogersbank.com'
 ROGERS_SENDER = 'generated-alert@' + ROGERS_DOMAIN
 RECIPIENT = 'original@example.invalid'
@@ -53,25 +55,31 @@ def generated_mail(tmp_path):
     public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
     def lookup(name, **kwargs):
-        assert name.rstrip(b'.') in {b'fixture._domainkey.example.invalid', f'fixture._domainkey.{ROGERS_DOMAIN}'.encode()}
+        assert name.rstrip(b'.') in {
+            f'fixture._domainkey.{domain}'.encode() for domain in ('example.invalid', ROGERS_DOMAIN, OTHER_DOMAIN)
+        }
         return b'v=DKIM1; k=rsa; p=' + base64.b64encode(public)
 
-    def signed(*, id='first', last4='0123', amount='7.65', sender=SENDER, recipient=RECIPIENT, html=False):
+    def signed(*, id='first', last4='0123', amount='7.65', sender=SENDER, recipient=RECIPIENT, html=False,
+               template_html=None, sent_at='Sun, 05 Apr 2026 14:00:00 +0000'):
         msg = EmailMessage(policy=SMTP)
         msg['From'] = sender
         msg['To'] = recipient
         msg['Subject'] = SUBJECT
         msg['Message-ID'] = f'<{id}@example.invalid>'
-        msg['Date'] = 'Sun, 05 Apr 2026 14:00:00 +0000'
+        msg['Date'] = sent_at
         headers = [b'from', b'to', b'subject', b'date', b'content-type', b'content-transfer-encoding', b'mime-version']
-        if html:
+        if template_html is not None:
+            msg.set_content(template_html, subtype='html')
+        elif html:
             msg.set_content(f'<html><body><p>${amount} on April 5, 2026 on your credit card ending '
                             f'{last4}. Details: Example Store.</p></body></html>', subtype='html')
         else:
             headers.append(b'message-id')
             msg.set_content(f'Approved on 2026-04-05\nCard ending {last4}\nAmount: CAD {amount}\nMerchant: Example Store')
         raw = msg.as_bytes()
-        return dkim.sign(raw, b'fixture', ROGERS_DOMAIN.encode() if html else b'example.invalid', private,
+        domain = ROGERS_DOMAIN if html else (OTHER_DOMAIN if sender == OTHER_SENDER else 'example.invalid')
+        return dkim.sign(raw, b'fixture', domain.encode(), private,
                          include_headers=headers) + raw
 
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
@@ -135,7 +143,9 @@ def wire(monkeypatch, generated_mail):
                     self.emit(messages.extra_metadata)
                 elif command == b'UID' and rest.startswith(b'SEARCH UID '):
                     _, _, interval, field, sender = rest.split()
-                    assert field == b'FROM' and sender in {f'"{address}"'.encode() for address in (SENDER, ROGERS_SENDER)}
+                    assert field == b'FROM' and sender in {
+                        f'"{address}"'.encode() for address in (SENDER, ROGERS_SENDER, OTHER_SENDER)
+                    }
                     low, high = map(int, interval.split(b':'))
                     messages.search_ranges.append((low, high))
                     uids = b' '.join(str(uid).encode() for uid in sorted(messages.items) if low <= uid <= high)
@@ -295,6 +305,140 @@ def test_tls_mailbox_to_normal_feed_and_review(monkeypatch, tmp_path, empty_db, 
         get_settings.cache_clear()
     assert messages.calls.count(b'UID FETCH') == 5
     assert set(messages.calls) == {b'CAPABILITY', b'LOGIN', b'EXAMINE', b'UID SEARCH', b'UID FETCH'}
+
+
+def _custom_html_format(**changes):
+    return {
+        'profile': 'html_purchase_template_v1', 'template_revision': 1,
+        'sender': SENDER, 'recipient': RECIPIENT, 'signing_domain': 'example.invalid', 'subject': SUBJECT,
+        'body_template': 'Purchased {authorized_on}\nCard suffix {card_last4}\nCurrency {currency}\n'
+                         'Charged {amount}\nMerchant {merchant}',
+    } | changes
+
+
+def test_configurable_html_layouts_reach_bank_feed_from_private_config(monkeypatch, tmp_path, empty_db, wire):
+    from app.web import app as web_module
+
+    port, messages, parse, signed = wire
+    docs = (Path(__file__).resolve().parents[1] / 'docs/EMAIL_ALERTS.md').read_text(encoding='utf-8')
+    example = docs.split('## Configure an HTML purchase template\n', 1)[1].split('```json\n', 1)[1].split('```', 1)[0]
+    first, path = configure(tmp_path, empty_db, port, format=json.loads(example))
+    with engine.write_tx(empty_db) as conn:
+        conn.execute('UPDATE accounts SET currency=? WHERE id=?', ('USD', first))
+        second = conn.execute("INSERT INTO accounts(name,kind,currency) VALUES('Example card','credit','EUR')").lastrowid
+    other = 'peer@example.invalid'
+    add_intake(path, lambda _: {
+        'format': _custom_html_format(sender=OTHER_SENDER, signing_domain=OTHER_DOMAIN, recipient=other,
+                                     body_template='Store: {merchant}\nCost: {amount}\nISO: {currency}\n'
+                                                   'Date: {authorized_on}\nEnding {card_last4}'),
+        'card_accounts': {'0123': second},
+    })
+    alpha = ('<html><body><p>Purchased 2026-04-03</p><p>Card suffix 0123</p><p>Currency USD</p>'
+             '<p>Charged 7.65</p><p>Merchant Alpha Store</p></body></html>')
+    bravo = ('<html><body><div>Store: Bravo Store<br>Cost: 8.30<br>ISO: EUR<br>'
+             'Date: 2026-04-04<br>Ending 0123</div></body></html>')
+    messages.items = {
+        1: signed(template_html=alpha),
+        2: signed(template_html=alpha, id='forwarded-again'),
+        3: signed(template_html=alpha, sent_at='Sun, 05 Apr 2026 14:01:00 +0000'),
+        4: signed(sender=OTHER_SENDER, recipient=other, template_html=bravo),
+        5: signed(template_html=alpha).replace(b'Alpha Store', b'Wrong Store'),
+        6: signed(template_html=alpha.replace('</body>', '<p>Charged 99.00</p></body>')),
+    }
+    for name, value in {'DB_PATH': empty_db, 'DATA_DIR': str(tmp_path), 'EMAIL_ALERTS_ENABLED': 'true',
+                        'EMAIL_ALERTS_CONFIG_FILE': str(path), 'STRICT_LOCAL_MODE': 'false',
+                        'PLAID_ORIGIN': ORIGIN}.items():
+        monkeypatch.setenv(name, value)
+
+    async def no_warm():
+        return False
+
+    monkeypatch.setattr(web_module, 'warm', no_warm)
+    get_settings.cache_clear()
+    try:
+        app = web_module.create_app()
+        box = app.state.rogers_mailbox
+        box.parse = parse
+        with TestClient(app, base_url=ORIGIN) as client:
+            await_check(box)
+            page = client.get('/bank-feed').text
+            assert page.count('Alpha Store') == 2 and page.count('Bravo Store') == 1
+            assert 'Not booked' in page and 'Wrong Store' not in page
+            rows = box.page()['rows']
+            assert sorted((row['merchant'], row['authorized_on'], row['currency'], row['amount_cents'],
+                           row['suggested_account_id']) for row in rows) == [
+                ('Alpha Store', '2026-04-03', 'USD', -765, first),
+                ('Alpha Store', '2026-04-03', 'USD', -765, first),
+                ('Bravo Store', '2026-04-04', 'EUR', -830, second),
+            ]
+            selected = next(row for row in rows if row['merchant'] == 'Bravo Store')
+            csrf = client.get('/connections/data/overview').json()['csrf']
+            route = '/connections/data/rogers-alert/' + str(selected['id'])
+            headers = {'Origin': ORIGIN, 'X-Banking-CSRF': csrf}
+            action = {'expected_review_id': 0, 'action': 'confirm', 'account_id': first, 'reason': 'Fixture review'}
+            assert client.post(route, headers=headers, json=action).status_code == 409
+            assert client.post(route, headers=headers, json=action | {'account_id': second}).json()['status'] == 'confirm'
+            assert 'Account confirmed' in client.get('/bank-feed').text
+    finally:
+        get_settings.cache_clear()
+    with engine.read_conn(empty_db) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0] == 0
+        assert conn.execute('SELECT COUNT(*) FROM transaction_splits').fetchone()[0] == 0
+        assert conn.execute('SELECT COUNT(*) FROM bank_observations').fetchone()[0] == 0
+
+
+def test_configurable_html_rescan_separates_cursor_and_evidence_identity(tmp_path, empty_db, wire):
+    port, messages, parse, signed = wire
+    _, path = configure(tmp_path, empty_db, port, format=_custom_html_format())
+    alpha = ('<html><body><p>Purchased 2026-04-03</p><p>Card suffix 0123</p><p>Currency CAD</p>'
+             '<p>Charged 7.65</p><p>Merchant Alpha Store</p></body></html>')
+    messages.items = {1: signed(template_html=alpha),
+                      2: signed(template_html=alpha.replace('Merchant Alpha Store', 'Seller Bravo Store'))}
+    box = mailbox.RogersMailbox(lambda: app_settings(empty_db, path), parse=parse)
+    original = source_key(path)
+    box.poll_safely()
+    assert box.outcome == 'checked'
+    accepted, = box.page()['rows']
+    assert accepted['merchant'] == 'Alpha Store'
+
+    config = json.loads(path.read_text())
+    fmt = config['intakes'][0]['format']
+    fmt['template_revision'] = 2
+    path.write_text(json.dumps(config))
+    replay = source_key(path)
+    assert replay != original
+    box.poll_safely()
+    assert box.outcome == 'checked'
+    repeated, = box.page()['rows']
+    assert repeated['id'] == accepted['id']
+
+    fmt['body_template'] = fmt['body_template'].replace('Merchant ', 'Seller ')
+    path.write_text(json.dumps(config))
+    corrected = source_key(path)
+    assert corrected not in (original, replay)
+    box.poll_safely()
+    assert box.outcome == 'checked'
+    assert sorted(row['merchant'] for row in box.page()['rows']) == ['Alpha Store', 'Bravo Store']
+    with engine.read_conn(empty_db) as conn:
+        assert repo.cursor(conn, original) == repo.cursor(conn, replay) == repo.cursor(conn, corrected) == (41, 2)
+
+
+@pytest.mark.parametrize('overlap', ['template-revision', 'different-html-profile', 'different-signing-domain'])
+def test_overlapping_html_source_is_refused_before_dispatch(tmp_path, empty_db, overlap):
+    if overlap == 'template-revision':
+        _, path = configure(tmp_path, empty_db, 993, format=_custom_html_format())
+        peer = _custom_html_format(template_revision=2)
+    elif overlap == 'different-html-profile':
+        _, path = configure(tmp_path, empty_db, 993, format=ROGERS_HTML_FORMAT)
+        peer = _custom_html_format(**{k: ROGERS_HTML_FORMAT[k] for k in ('sender', 'recipient', 'signing_domain', 'subject')})
+    else:
+        _, path = configure(tmp_path, empty_db, 993, format=_custom_html_format())
+        peer = _custom_html_format(signing_domain=OTHER_DOMAIN)
+    add_intake(path, lambda _: {'format': peer})
+    box = mailbox.RogersMailbox(lambda: app_settings(empty_db, path),
+                                connect=lambda *a, **k: pytest.fail('ambiguous profiles dispatched'))
+    box.poll_safely()
+    assert box.outcome == 'setup_required'
 
 
 def test_email_alerts_file_runs_multiple_qualified_intakes(tmp_path, empty_db, wire):

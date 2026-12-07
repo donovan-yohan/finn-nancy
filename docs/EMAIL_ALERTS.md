@@ -14,7 +14,7 @@ This version supports only IMAP card-purchase alerts. It does not import general
 
 Create a regular file at an absolute, symlink-free path outside any Git checkout. Keep it in a private directory, owned by the service user, with file mode `0600`. For the packaged container, bind-mount the **directory** read-only and ensure the file is owned by UID `10001`. Mounting a single file can hide its replacement or removal on the host. Keep credentials in the private file, not in environment values, Git, tickets or logs.
 
-The plain-text example uses fictional addresses, a placeholder password, and a made-up template. Replace the values privately. For Rogers Bank's HTML format, use the profile below instead of supplying a body pattern.
+The plain-text example uses fictional addresses, a placeholder password, and a made-up template. Replace the values privately. For HTML-only alerts, use a [configured HTML template](#configure-an-html-purchase-template) or the [Rogers Bank profile](#rogers-bank-html-purchases) instead of supplying a plain-text body pattern.
 
 ```json
 {
@@ -42,9 +42,30 @@ The plain-text example uses fictional addresses, a placeholder password, and a m
 ```
 
 - **Mailbox:** Each of the 1–4 intakes has its own connection settings and alert format. `port` defaults to `993`; the ASCII `folder` defaults to `INBOX`. `username` is the login for the destination mailbox, while `format.recipient` is the original signed recipient before forwarding.
-- **Plain-text format:** Use the exact positive-purchase subject and a pattern that matches the entire normalized plain-text body. It must capture exactly `authorized_on` (`YYYY-MM-DD`), `card_last4` (four digits), `currency` (explicit uppercase three-letter code), `amount` (positive with two decimal digits) and `merchant`. Use non-capturing groups for any other grouping. The app stores the authorization amount as negative integer cents. A signed `multipart/alternative` with one plain-text part and one HTML part is supported; the HTML sibling is ignored. Only the Rogers profile below accepts HTML-only mail. Attachments are not supported. Do not guess an ambiguous date, currency or card identifier.
+- **Plain-text format:** Use the exact positive-purchase subject and a pattern that matches the entire normalized plain-text body. It must capture exactly `authorized_on` (`YYYY-MM-DD`), `card_last4` (four digits), `currency` (explicit uppercase three-letter code), `amount` (positive with two decimal digits) and `merchant`. Use non-capturing groups for any other grouping. The app stores the authorization amount as negative integer cents. A signed `multipart/alternative` with one plain-text part and one HTML part is supported; the HTML sibling is ignored. Attachments are not supported. Do not guess an ambiguous date, currency or card identifier.
 - **Account mapping:** In each intake, map known card suffixes (strings, including leading zeroes) to existing Finn Nancy credit account IDs (integers). Supplementary cards can map to the same account. Do not map a suffix that could refer to two accounts within an intake. Missing or inactive mappings stay unresolved; inspect the alert before confirming an account.
-- **Multiple sources:** You can use different issuer senders or original recipients in one mailbox, or use separate mailboxes. Each distinct source has its own saved IMAP progress and retry queue. The source is identified by the mailbox host, port, username and folder plus the issuer sender, original recipient, DKIM signing domain and parser profile. Two intakes with the same source are rejected even if their subjects or patterns differ: they would share a cursor, not get independent polling progress.
+- **Multiple sources:** You can use different issuer senders or original recipients in one mailbox, or use separate mailboxes. Each distinct source has its own saved IMAP progress and retry queue. The intake scope is the mailbox host, port, username and folder plus the issuer sender, original recipient, DKIM signing domain and parser profile. Configure only one intake per scope, even if the subjects or templates differ.
+
+## Configure an HTML purchase template
+
+Use this format if your issuer sends one signed HTML purchase notice whose text follows a consistent layout. Replace only the intake's `format` object. This fictional example does not qualify a real issuer. Keep the actual issuer addresses, qualification sample and template private.
+
+```json
+{
+  "profile": "html_purchase_template_v1",
+  "template_revision": 1,
+  "sender": "alerts@example.invalid",
+  "recipient": "original@example.invalid",
+  "signing_domain": "example.invalid",
+  "subject": "Example purchase authorization",
+  "body_template": "Purchased {authorized_on}\nCard suffix {card_last4}\nCurrency {currency}\nCharged {amount}\nMerchant {merchant}"
+}
+```
+
+- The app matches the complete text, in order, after normalizing spaces and dropping blank lines. Elements such as paragraphs, table cells and line breaks separate lines. Make fixed headings and footers literal; there is no wildcard footer. Use all five placeholders exactly once and at most one per line. Matches are case-sensitive. The alert itself must state the purchase date in `YYYY-MM-DD`, the currency in uppercase letters, the positive amount with two decimals, the four-digit suffix and the merchant. A merchant field containing an amount-like decimal is refused rather than absorbing an extra amount on the same line.
+- The app never renders the HTML or fetches embedded resources. Only a single HTML body with a full issuer signature over the body and consumed headers is supported. If reading it depends on CSS, has multiple competing summaries, or leaves any field ambiguous, use statement imports instead. General merchant receipts, attached messages and inline forwards are not supported.
+- Changing the subject or template starts new polling progress; increment `template_revision` to intentionally rescan unchanged rules. Retained mail may be scanned again. Identical authenticated alerts under the same profile and signing domain remain one alert, regardless of revision or unsigned `Message-ID`. Existing reviews are kept. A prior delivery cannot suggest an account through the new source until that source also accepts it. For each sender, original recipient and subject, configure only one HTML profile and signing domain, even across mailboxes. If the issuer changes signing domains, qualify the replacement privately and use an empty destination folder; deduplication across a profile or signing-domain change is not guaranteed.
+- Qualify an intact forwarded sample privately before enabling polling, and confirm the currency and purchase date against its signed content, not the account currency or email timestamp. If it does not match, leave the intake off. Keep reconciling statements; not every purchase generates an alert.
 
 ## Rogers Bank HTML purchases
 

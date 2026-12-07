@@ -39,6 +39,16 @@ PATTERN = (
 SIGNED_HEADERS = (
     b"from", b"to", b"subject", b"message-id", b"mime-version", b"content-type", b"content-transfer-encoding"
 )
+HTML_SIGNED_HEADERS = tuple(h for h in SIGNED_HEADERS if h != b'message-id') + (b'date',)
+HTML_BODY = (
+    '<html><head><title>Fixture</title></head><body><h1>Purchase approved</h1>'
+    '<div>Card ending <b>••0042</b></div><p>Value: 1,234.56</p><p>Currency: USD</p>'
+    '<p>Where: Fictional&nbsp;  &amp; Co.</p><p>On 2026-03-04</p><p>Fixture footer</p></body></html>'
+)
+HTML_TEMPLATE = (
+    'Purchase approved\nCard ending ••{card_last4}\nValue: {amount}\nCurrency: {currency}\n'
+    'Where: {merchant}\nOn {authorized_on}\nFixture footer'
+)
 
 
 @pytest.fixture(scope="module")
@@ -89,6 +99,221 @@ def _dns(public_record, names):
     return lookup
 
 
+def _html_format(**overrides):
+    return rogers_message.ConfiguredHtmlAlertFormat.model_validate({
+        'profile': 'html_purchase_template_v1', 'template_revision': 1, 'body_template': HTML_TEMPLATE,
+        'sender': SENDER, 'recipient': RECIPIENT, 'signing_domain': DOMAIN, 'subject': SUBJECT,
+    } | overrides)
+
+
+def _html_raw(body=HTML_BODY, *, sender=SENDER, recipient=RECIPIENT, subject=SUBJECT,
+              sent_at='Thu, 05 Mar 2026 01:00:00 +0000', cte='quoted-printable'):
+    message = EmailMessage(policy=policy.SMTP)
+    message['From'], message['To'], message['Subject'] = sender, recipient, subject
+    message['Message-ID'], message['Date'] = MESSAGE_ID, sent_at
+    message.set_content(body, subtype='html', charset='utf-8', cte=cte)
+    return message.as_bytes()
+
+
+def test_configured_html_extracts_signed_explicit_body_fields(signing_keys):
+    private, record = signing_keys
+    names = []
+    raw = _signed(_html_raw(), private, headers=HTML_SIGNED_HEADERS)
+    alert = parse_message(raw, _html_format(), dns_lookup=_dns(record, names))
+    assert alert == Alert(alert.message_key, '2026-03-04', '0042', -123456, 'USD', 'Fictional & Co.')
+    assert names == [b'fixture._domainkey.example.invalid.']
+
+
+def test_configured_html_supports_other_issuer_layout_and_currency(signing_keys):
+    private, record = signing_keys
+    domain = 'signing.example.invalid'
+    sender, subject = 'purchase-notices@example.invalid', 'Synthetic card purchase approved'
+    body = (
+        '<!doctype html><html><body><table><tr><th>Approved on [2026-03-03]</th></tr>'
+        '<tr><td>At Café fictif</td><td>Pounds: GBP</td></tr>'
+        '<tr><td>Debit (41.02)</td><td>****0007 (suffix)</td></tr></table>'
+        '<script>Fixture not projected</script><img src="https://example.invalid/image"></body></html>'
+    )
+    template = (
+        'Approved on [{authorized_on}]\nAt {merchant}\nPounds: {currency}\n'
+        'Debit ({amount})\n****{card_last4} (suffix)'
+    )
+    fmt = _html_format(signing_domain=domain, sender=sender, subject=subject, body_template=template)
+    wire = _html_raw(body, sender=sender, subject=subject, cte='base64')
+    raw = _signed(wire, private, headers=HTML_SIGNED_HEADERS, domain=domain)
+    names = []
+    alert = parse_message(raw, fmt, dns_lookup=_dns(record, names))
+    assert alert == Alert(alert.message_key, '2026-03-03', '0007', -4102, 'GBP', 'Café fictif')
+    assert names == [b'fixture._domainkey.signing.example.invalid.']
+
+
+def test_configured_html_replay_key_binds_issuer_date_mime_and_body_not_revision_or_delivery(signing_keys):
+    private, record = signing_keys
+    wire = _html_raw(HTML_BODY.replace('••', '&#8226;&#8226;'), cte='8bit')
+
+    def sign(data, domain=DOMAIN):
+        return _signed(data, private, headers=HTML_SIGNED_HEADERS, domain=domain, canonicalize=(b'relaxed', b'relaxed'))
+
+    def parse(data, **format_overrides):
+        return parse_message(data, _html_format(**format_overrides), dns_lookup=_dns(record, []))
+
+    raw = sign(wire)
+    original = parse(raw)
+    forwarded = raw.replace(MESSAGE_ID.encode(), b'<relay@example.invalid>')
+    forwarded = (b'Received: by relay.invalid\r\nResent-To: mailbox@example.invalid\r\n' + forwarded
+                 .replace(b'Synthetic purchase', b'Synthetic\t purchase').replace(b'Purchase approved', b'Purchase  approved'))
+    template = '\n\t' + HTML_TEMPLATE.replace('Where: ', 'Where:\t ') + '\n\n'
+    assert parse(forwarded, template_revision=2, body_template=template) == original == parse(raw)
+    assert parse(raw, template_revision=3, body_template=HTML_TEMPLATE.replace('Where: ', 'Where: Fictional ')) == (
+        Alert(original.message_key, original.authorized_on, original.card_last4,
+              original.amount_cents, original.currency, '& Co.')
+    )
+    second = parse(sign(wire.replace(b'01:00:00', b'01:00:01')))
+    assert second == Alert(second.message_key, original.authorized_on, original.card_last4,
+                           original.amount_cents, original.currency, original.merchant)
+    other_issuer = parse(sign(wire, domain='signing.example.invalid'), signing_domain='signing.example.invalid')
+    # The exact same canonical body is legal under two distinct signed MIME encodings.
+    cte = b'Content-Transfer-Encoding: '
+    assert cte + b'8bit' in wire
+    other_encoding = parse(sign(wire.replace(cte + b'8bit', cte + b'7bit')))
+    assert other_encoding == Alert(other_encoding.message_key, original.authorized_on, original.card_last4,
+                                   original.amount_cents, original.currency, original.merchant)
+    assert parse(sign(wire.replace(cte + b'8bit', cte + b'8BIT'))) == original
+    other_body = parse(sign(wire.replace(b'<b>', b'<span>').replace(b'</b>', b'</span>')))
+    keys = {alert.message_key for alert in (original, second, other_issuer, other_encoding, other_body)}
+    assert len(keys) == 5
+
+
+@pytest.mark.parametrize('header', [b'to', b'subject', b'date', b'content-type', b'content-transfer-encoding', b'mime-version'])
+def test_configured_html_requires_all_consumed_headers_in_one_valid_signature(signing_keys, header):
+    raw = _signed(_html_raw(), signing_keys[0], headers=tuple(h for h in HTML_SIGNED_HEADERS if h != header))
+    _assert_rejected(raw, _html_format(), 'unauthenticated')
+
+
+@pytest.mark.parametrize('override,code', [
+    ({'sender': 'other@example.invalid'}, 'untrusted_sender'),
+    ({'recipient': 'other@example.invalid'}, 'untrusted_recipient'),
+    ({'subject': 'Re: Synthetic purchase alert'}, 'unsupported_format'),
+    ({'sent_at': 'Thu, 05 Mar 2026 01:00:00 -0000'}, 'unsupported_format'),
+])
+def test_configured_html_refuses_other_signed_notice_authority(signing_keys, override, code):
+    private, record = signing_keys
+    raw = _signed(_html_raw(**override), private, headers=HTML_SIGNED_HEADERS)
+    _assert_rejected(raw, _html_format(), code,
+                     _dns(record, []) if code == 'unsupported_format' else _never_lookup)
+
+
+def test_configured_html_refuses_unsigned_rewritten_tampered_and_partially_signed_mail(signing_keys):
+    private, record = signing_keys
+    wire = _html_raw()
+    raw = _signed(wire, private, headers=HTML_SIGNED_HEADERS)
+    _assert_rejected(wire, _html_format(), 'unauthenticated')
+    _assert_rejected(_html_raw('Fwd: ' + wire.decode('ascii')), _html_format(), 'unauthenticated')
+    tampered = raw.replace(b'1,234.56', b'1,234.57')
+    assert tampered != raw
+    _assert_rejected(tampered, _html_format(), 'unauthenticated')
+    _assert_rejected(raw.replace(b'01:00:00', b'01:00:01'), _html_format(), 'unauthenticated', _dns(record, []))
+    partial = _signed(wire, private, headers=HTML_SIGNED_HEADERS, length=True)
+    _assert_rejected(partial, _html_format(), 'unauthenticated')
+    wrong_domain = _signed(wire, private, headers=HTML_SIGNED_HEADERS, domain='signing.example.invalid')
+    _assert_rejected(wrong_domain, _html_format(), 'unauthenticated')
+
+
+def test_configured_html_checks_policy_before_selector_lookup(signing_keys):
+    raw = _signed(_html_raw(), signing_keys[0], headers=HTML_SIGNED_HEADERS)
+    withdrawn = TimeoutError()
+
+    def check_allowed():
+        raise withdrawn
+
+    with pytest.raises(TimeoutError) as error:
+        parse_message(raw, _html_format(), dns_lookup=_never_lookup, check_allowed=check_allowed)
+    assert error.value is withdrawn
+
+
+@pytest.mark.parametrize('body', [
+    HTML_BODY.replace('Fictional&nbsp;  &amp; Co.',
+                      'Fictional &amp; Co. <span>Card ending ••0999 Value: 4.56 '
+                      'Currency: EUR Where: Fictional Cafe On 2026-03-05</span>'),
+    HTML_BODY.replace('</body>', '</body><p>Card ending ••0999 Value: 4.56 Currency: EUR '
+                     'Where: Fictional Cafe On 2026-03-05</p>'),
+    HTML_BODY.replace('Fictional&nbsp;  &amp; Co.',
+                      'Fictional &amp; Co. <span>Alternate authorization amount: 4.56</span>'),
+], ids=['folded-into-merchant', 'after-body', 'alternate-amount-without-new-date'])
+def test_configured_html_refuses_second_summary_outside_template_lines(signing_keys, body):
+    private, record = signing_keys
+    raw = _signed(_html_raw(body), private, headers=HTML_SIGNED_HEADERS)
+    _assert_rejected(raw, _html_format(), 'unsupported_format', _dns(record, []))
+
+
+@pytest.mark.parametrize('before,after', [
+    ('Fixture footer</p>', 'Fixture footer</p><p>Unexpected footer</p>'),
+    ('Fixture footer', 'Other literal footer'),
+    ('<p>Where:', '<p>Where: Extra</p><p>Where:'),
+    ('<p>Where: Fictional&nbsp;  &amp; Co.</p>', '<p>Where: </p>'),
+    ('USD', 'usd'), ('USD', '$'), ('2026-03-04', '2026-02-30'), ('2026-03-04', '03/04/2026'),
+    ('1,234.56', '0.00'), ('1,234.56', '-1,234.56'), ('1,234.56', '1,23.56'), ('••0042', '••０042'),
+    ('Fictional&nbsp;  &amp; Co.', 'Fictional&#x202e; Co.'),
+    ('Fictional&nbsp;  &amp; Co.', 'F' * 161),
+    ('</body>', '</body><body></body>'),
+])
+def test_configured_html_rejects_wrong_whole_text_shape_or_invalid_fields(signing_keys, before, after):
+    private, record = signing_keys
+    body = HTML_BODY.replace(before, after)
+    assert body != HTML_BODY
+    raw = _signed(_html_raw(body), private, headers=HTML_SIGNED_HEADERS)
+    _assert_rejected(raw, _html_format(), 'unsupported_format', _dns(record, []))
+
+
+@pytest.mark.parametrize('header, replacement', [
+    (b'text/html', b'text/plain'),
+    (b'text/html', b'multipart/alternative'),
+    (b'text/html', b'message/rfc822'),
+    (b'charset="utf-8"', b'charset="iso-8859-1"'),
+    (b'quoted-printable', b'base64'),
+])
+def test_configured_html_rejects_unsupported_signed_mime(signing_keys, header, replacement):
+    private, record = signing_keys
+    wire = _html_raw()
+    modified = wire.replace(header, replacement)
+    assert modified != wire
+    raw = _signed(modified, private, headers=HTML_SIGNED_HEADERS)
+    _assert_rejected(raw, _html_format(), 'unsupported_format', _dns(record, []))
+
+
+def test_configured_html_rejects_attachment_and_decoded_oversize_before_projection(signing_keys):
+    private, record = signing_keys
+    mime = b'Content-Disposition: attachment; filename=fixture.html\r\n'
+    attachment = _signed(mime + _html_raw(), private, headers=HTML_SIGNED_HEADERS + (b'content-disposition',))
+    # Padding is hidden by the inert projection, so an accidentally unbounded decoder would accept it.
+    body = HTML_BODY.replace('</head>', '<!--' + 'X' * (32 * 1024) + '--></head>')
+    oversized = _signed(_html_raw(body, cte='base64'), private, headers=HTML_SIGNED_HEADERS)
+    assert len(oversized) < MAX_MESSAGE_BYTES
+    _assert_rejected(attachment, _html_format(), 'unsupported_format', _dns(record, []))
+    _assert_rejected(oversized, _html_format(), 'unsupported_format', _dns(record, []))
+    _assert_rejected(b'x' * (MAX_MESSAGE_BYTES + 1), _html_format(), 'message_too_large')
+
+
+@pytest.mark.parametrize('override', [
+    {'profile': 'rogers_html_purchase_v1'},
+    {'template_revision': '2'}, {'template_revision': 2.0}, {'template_revision': True},
+    {'template_revision': 0}, {'template_revision': 2**31},
+    {'body_template': HTML_TEMPLATE.replace('{amount}', '{amount} {merchant}')},
+    {'body_template': HTML_TEMPLATE.replace('{merchant}', '{amount}')},
+    {'body_template': HTML_TEMPLATE.replace('{currency}', 'USD')},
+    {'body_template': HTML_TEMPLATE + '\n{ignore}'},
+    {'body_template': HTML_TEMPLATE + '\n{merchant!r}'},
+    {'body_template': HTML_TEMPLATE + '\n' + 'X' * 513},
+    {'body_template': HTML_TEMPLATE + '\nX' * 32},
+    {'body_template': HTML_TEMPLATE + '\n' + 'X' * 4096},
+    {'body_template': HTML_TEMPLATE.replace('\n', '\r\n')},
+    {'body_pattern': PATTERN},
+])
+def test_configured_html_template_shape_and_revision_are_validated_on_construction(override):
+    with pytest.raises(ValidationError):
+        _html_format(**override)
+
+
 def test_verified_original_survives_intact_forwarding(signing_keys, fmt):
     private_key, key_record = signing_keys
     names = []
@@ -105,7 +330,8 @@ def test_verified_original_survives_intact_forwarding(signing_keys, fmt):
         message_key=alert.message_key, authorized_on="2026-03-04", card_last4="4321",
         amount_cents=-1234, currency="CAD", merchant="Fictional Books",
     )
-    assert len(alert.message_key) == 64 and MESSAGE_ID not in alert.message_key
+    # Compatibility key captured by running this fixture against the predecessor parser.
+    assert alert.message_key == 'b2f377199e2c1ce1854d3965f1a7c4342e46c60260106763641fc94b25a9cbde'
     assert names == [b"fixture._domainkey.example.invalid."]
     assert stages == ["policy", "resolve"]
 
@@ -157,10 +383,11 @@ def test_rogers_html_requires_signed_evidence_and_not_the_relay_message_id(signi
     message.set_content('<html><head><title>Ignored</title></head><body><p>$12.34 on March 4, 2026 '
                         'on your credit card ending <b>4321</b>. Details: Fictional &amp; Co.</p>'
                         '<p><a href="https://example.invalid/ignored">Fixture footer</a></p></body></html>', subtype='html')
-    signed_headers = tuple(h for h in SIGNED_HEADERS if h != b'message-id') + (b'date',)
+    signed_headers = HTML_SIGNED_HEADERS
     raw = _signed(message.as_bytes(), private, headers=signed_headers, domain=issuer)
     parse = lambda data: parse_message(data, intake.format, dns_lookup=_dns(record, []))
     first = parse(raw)
+    assert first.message_key == '5b62dde303309f11d2385d9e49e984415f5ceb60272bcc18ec524712607d788d'
     assert (first.authorized_on, first.card_last4, first.amount_cents, first.currency, first.merchant) == (
         '2026-03-04', '4321', -1234, 'CAD', 'Fictional & Co')
     rewritten = raw.replace(MESSAGE_ID.encode(), b'<relay@example.invalid>')
