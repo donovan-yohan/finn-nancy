@@ -17,6 +17,7 @@ BROWSER_MODULES = [
     "tests/test_design_banking.py",
     "tests/test_design_shell.py",
     "tests/test_budget_phone_browser.py",
+    "tests/test_account_groups_browser.py",
 ]
 
 

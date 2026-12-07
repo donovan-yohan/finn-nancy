@@ -24,7 +24,7 @@ PAGE_STYLES = {
     "activity.css": {"dashboard.html", "activity.html", "activity_view.html", "txn_form.html"},
     "capture.css": {"upload.html", "processing.html", "structured_import.html", "import_run.html"},
     "evidence.css": {"review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
-    "close-report.css": {"close.html", "period_statement.html", "month_comparison.html"},
+    "close-report.css": {"account_groups.html", "close.html", "period_statement.html", "month_comparison.html"},
     "nancy.css": {"category_target.html", "insights.html", "categories.html", "goals.html", "goals_close.html", "chat.html"},
     "manage.css": {"manage.html", "backlog.html", "approvals.html", "statement_policy.html"},
     "banking.css": {"banking_feed.html", "banking_review.html", "connections_notice.html",
@@ -77,7 +77,7 @@ class Markup(HTMLParser):
 
 def test_all_templates_have_explicit_foundation_or_fragment_ownership():
     actual = {path.name for path in TEMPLATES.glob("*.html")}
-    assert len(INVENTORY) == 46
+    assert len(INVENTORY) == 47
     assert actual == INVENTORY, "Assign new templates to their foundation page or fragment host"
     assert len(PAGES) + len(FRAGMENT_HOSTS) + len(SHARED) == len(INVENTORY)
     for name in PAGES | {"base.html"}:
@@ -156,7 +156,7 @@ def test_runtime_has_no_legacy_stylesheet_caller_or_competing_foundation_palette
 
 
 @pytest.mark.parametrize("route", ["/", "/activity", "/upload", "/processing", "/review", "/recon",
-    "/close", "/statements?month=2026-03", "/insights", "/categories", "/goals", "/goals/close",
+    "/close", "/statements?month=2026-03", "/statements/account-groups", "/insights", "/categories", "/goals", "/goals/close",
     "/chat", "/manage", "/backlog", "/actions", "/txn/new", "/txn/3/edit", "/review/import",
     "/connections", "/bank-feed"])
 def test_real_route_families_ship_shared_foundation_and_accessible_shell(app_env, route):

@@ -1,0 +1,223 @@
+{% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import role_link, state_message %}
+{% block title %}Account groups · Finn Nancy{% endblock %}
+{% block styles %}
+{{ super() }}
+<link rel="stylesheet" href="/static/foundation/close-report.css">
+{% endblock %}
+
+{% macro account_meta(member) -%}
+  {%- if member.institution %}{{ member.institution }}{% endif -%}
+  {%- if member.kind %}{{ ' · ' if member.institution else '' }}{{ 'Credit card' if member.kind == 'credit' else member.kind | replace('_', ' ') | capitalize }}{% endif -%}
+  {%- if member.currency %}{{ ' · ' if member.institution or member.kind else '' }}{{ member.currency }}{% endif -%}
+  {%- if member.account_id is not none %} · Ledger #{{ member.account_id }}{% endif -%}
+{%- endmacro %}
+
+{% macro exact_money(cents, currency) -%}
+  {%- set formatted = cents | money -%}
+  {%- if formatted | length > 18 -%}
+    {{- formatted | replace(',', ',<wbr>') | safe -}}
+  {%- else -%}
+    {{- formatted -}}
+  {%- endif %} {{ currency }}
+{%- endmacro %}
+
+{% block content %}
+{% set date_query = '?through=' ~ through if through else '' %}
+{% if group is defined and group %}{% set group_url = root ~ '/' ~ group.id %}{% endif %}
+
+{% if mode == 'index' %}
+<header class="fn-page-head period-statement-hero">
+  <div>
+    <h1>Account groups</h1>
+    <p class="fn-prose fn-muted">See what selected accounts hold or owe using their latest recorded statement balances.</p>
+  </div>
+  <div class="fn-actions">
+    {{ role_link('Back to Statements', '/statements', 'finn') }}
+    {% if not read_only %}<a class="btn btn-finn" href="{{ root }}/new">Create group</a>{% endif %}
+  </div>
+</header>
+{% if read_only %}<p class="close-report-notice">This workspace is read-only. Groups can be viewed but not changed.</p>{% endif %}
+{% if group_list %}
+<section class="fn-section" aria-labelledby="saved-groups-title">
+  <h2 id="saved-groups-title" class="mb-3">Saved groups</h2>
+  <ul class="period-account-list list-unstyled">
+    {% for saved in group_list %}
+    <li>
+      <a class="period-account-row" href="{{ root }}/{{ saved.id }}">
+        <strong>{{ saved.name }}</strong>
+        <span>{{ saved.members | length }} {{ 'account' if saved.members | length == 1 else 'accounts' }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% else %}
+<div class="border-top">{{ state_message('No saved groups', 'A group is a saved selection. It does not change your accounts or statements.') }}</div>
+{% endif %}
+
+{% elif mode == 'edit' %}
+<header class="fn-page-head period-statement-hero">
+  <div>
+    <h1>{{ 'Edit group' if group else 'Create group' }}</h1>
+    <p class="fn-prose fn-muted">{{ 'Change this group’s name or account selection.' if group else 'Name a group and choose the accounts you want to see together.' }}</p>
+  </div>
+</header>
+{% set cancel_url = group_url ~ date_query if group else root %}
+{% if read_only %}
+  {% call state_message('This workspace is read-only', 'Groups can be viewed but not changed.') %}
+    {{ role_link('Back to group' if group else 'Back to account groups', cancel_url, 'finn') }}
+  {% endcall %}
+{% else %}
+<form class="fn-editor" action="{{ submit_url }}" method="post">
+  {% if error %}<p class="close-report-notice fn-status" data-kind="error" role="alert">{{ error }}</p>{% endif %}
+  {% if group %}<input type="hidden" name="revision" value="{{ group.revision }}">{% endif %}
+  <div class="fn-field">
+    <label class="form-label" for="account-group-name">Group name</label>
+    <input class="form-control" id="account-group-name" name="name" type="text" value="{{ name }}" maxlength="80" required>
+  </div>
+  <fieldset class="fn-field" aria-describedby="group-accounts-help">
+    <legend class="form-label fs-6 fw-semibold">Accounts</legend>
+    <p class="fn-muted mb-2" id="group-accounts-help">
+      {% if choices %}Select at least one account. Match ledger numbers in <a class="fn-link-finn" href="/manage#accounts">Manage accounts</a>.{% else %}There are no accounts available to add.{% endif %}
+    </p>
+    {% for member in choices %}
+    <label class="fn-check border-top py-2">
+      <input class="form-check-input" type="checkbox" name="member" value="{{ member.key }}"{% if member.key in selected %} checked{% endif %}>
+      <span class="text-break">
+        <strong class="d-block">{{ member.name }}</strong>
+        <span class="close-report-meta">{{ account_meta(member) }}{% if member.account_id is none or not member.is_active %}{{ ' · ' if member.institution or member.kind or member.currency else '' }}{{ 'Removed account' if member.account_id is none else 'Inactive account' }}{% endif %}</span>
+      </span>
+    </label>
+    {% endfor %}
+  </fieldset>
+  <div class="fn-actions">
+    <button class="btn btn-finn" type="submit"{% if not choices %} disabled{% endif %}>{{ 'Save changes' if group else 'Create group' }}</button>
+    {{ role_link('Cancel', cancel_url, 'finn') }}
+  </div>
+</form>
+{% endif %}
+
+{% elif mode == 'detail' %}
+<header class="fn-page-head period-statement-hero">
+  <div>
+    <a class="fn-link-finn ps-0" href="{{ root }}">All account groups</a>
+    <h1>{{ group.name }}</h1>
+    <p class="fn-prose fn-muted">Recorded statement balances, not current bank balances.</p>
+  </div>
+  {% if not read_only %}
+  <div class="fn-actions">
+    <a class="btn btn-outline-secondary" href="{{ group_url }}/edit{{ date_query }}">Edit group</a>
+    {{ role_link('Remove group', group_url ~ '/remove' ~ date_query, 'finn') }}
+  </div>
+  {% endif %}
+</header>
+<form class="fn-toolbar mb-0" method="get" action="{{ group_url }}">
+  <div class="close-report-filter">
+    <label class="form-label" for="group-balance-through">Statements through</label>
+    <input class="form-control" id="group-balance-through" type="date" name="through" value="{{ through or today }}" max="{{ today }}">
+  </div>
+  <button class="btn btn-outline-secondary" type="submit">Apply date</button>
+  {% if through %}{{ role_link('Use latest', group_url, 'finn') }}{% endif %}
+</form>
+
+<div class="period-statement-workspace">
+  <section class="close-report-section" aria-labelledby="group-totals-title">
+    <h2 id="group-totals-title">Balance summary</h2>
+    {% if report.available_count == 0 %}
+    <p class="close-report-notice">No balance available on or before <time datetime="{{ report.through }}">{{ report.through }}</time>. Missing balances are not treated as zero.</p>
+    {% else %}
+    <p class="fn-muted">Balances available for {{ report.available_count }} of {{ report.member_count }} accounts.</p>
+    {% for total in report.totals if total.available_count %}
+    <div class="fn-stack">
+      {% if report.available_count < report.member_count %}<p class="fn-status" data-kind="warning">Partial subtotal · {{ total.currency }}</p>{% endif %}
+      <dl class="close-report-summary mb-0">
+        {% if total.mode == 'credit' %}
+        <div class="close-report-stat"><dt>Amount owed</dt><dd class="close-report-number mb-0">{{ exact_money(total.owed_cents, total.currency) }}</dd></div>
+        <div class="close-report-stat"><dt>Card credits</dt><dd class="close-report-number mb-0">{{ exact_money(total.card_credit_cents, total.currency) }}</dd></div>
+        {% else %}
+        <div class="close-report-stat">
+          <dt>{{ 'Cash balance' if total.mode == 'cash' else 'Net recorded statement balance' }}</dt>
+          <dd class="close-report-number mb-0">{{ exact_money(total.signed_cents, total.currency) }}</dd>
+        </div>
+        {% endif %}
+      </dl>
+      <p class="close-report-meta">
+        {% if total.min_asof_date != total.max_asof_date %}
+        Different statement closing dates: <time datetime="{{ total.min_asof_date }}">{{ total.min_asof_date }}</time> to <time datetime="{{ total.max_asof_date }}">{{ total.max_asof_date }}</time>.
+        {% else %}
+        Statement closing date: <time datetime="{{ total.max_asof_date }}">{{ total.max_asof_date }}</time>.
+        {% endif %}
+        {% if total.mode == 'credit' %}Card credits do not offset what is owed on other cards.{% elif total.mode == 'signed_net' %}This is not spendable cash or total debt.{% endif %}
+      </p>
+    </div>
+    {% endfor %}
+    {% endif %}
+  </section>
+
+  <section class="close-report-section" aria-labelledby="group-accounts-title">
+    <h2 id="group-accounts-title">Account balances</h2>
+    {% set reasons = {
+      'missing_account': 'This account was removed.',
+      'inactive_account': 'This account is inactive.',
+      'no_assertion': 'No recorded statement balance by this date.',
+      'untrusted_source': 'The latest balance has no matching current reviewed statement.',
+      'unsupported_currency': 'The account or statement currency is not supported.',
+      'unproven_credit_sign': 'The record does not confirm whether this card balance is owed or a credit.'
+    } %}
+    <ul class="list-unstyled period-account-list">
+      {% for row in report.rows %}
+      <li class="period-account-row">
+        <div>
+          <strong>{{ row.member.name }}</strong>
+          {% if row.member.institution or row.member.kind or row.member.currency %}<p class="close-report-meta d-block">{{ account_meta(row.member) }}</p>{% endif %}
+          {% if row.asof_date %}
+          <p class="close-report-meta d-block">{{ 'Statement closing date' if row.source_document_id else 'Recorded balance date' }}: <time datetime="{{ row.asof_date }}">{{ row.asof_date }}</time></p>
+          {% endif %}
+          {% if row.source_document_id %}
+          {{ role_link('Review statement', '/review/statement/' ~ row.source_document_id, 'finn', row.member.name ~ ' · Ledger #' ~ row.member.account_id) }}
+          {% endif %}
+        </div>
+        {% if row.signed_cents is not none %}
+        <div class="text-md-end">
+          {% if row.member.kind == 'credit' and row.signed_cents != 0 %}
+          <span class="close-report-meta d-block">{{ 'Owed' if row.signed_cents < 0 else 'Card credit' }}</span>
+          <strong class="fn-money">{{ exact_money(row.signed_cents | abs, row.member.currency) }}</strong>
+          {% else %}
+          <strong class="fn-money">{{ exact_money(row.signed_cents, row.member.currency) }}</strong>
+          {% endif %}
+        </div>
+        {% else %}
+        <div><strong>No balance available</strong><p class="fn-muted">{{ reasons.get(row.reason, 'No usable statement balance.') }}</p></div>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+
+{% elif mode == 'remove' %}
+<header class="fn-page-head"><h1>Remove group</h1></header>
+{% if read_only %}
+  {% call state_message('This workspace is read-only', 'Groups can be viewed but not changed.') %}
+    {{ role_link('Back to group', group_url ~ date_query, 'finn') }}
+  {% endcall %}
+{% else %}
+<form class="fn-editor" action="{{ group_url }}/remove{{ date_query }}" method="post">
+  <p class="fn-prose">Remove <strong>{{ group.name }}</strong> from saved groups? Its accounts, statements and transactions will not change.</p>
+  <input type="hidden" name="revision" value="{{ group.revision }}">
+  <div class="fn-actions">
+    <button class="btn btn-outline-secondary" type="submit">Remove group</button>
+    {{ role_link('Cancel', group_url ~ date_query, 'finn') }}
+  </div>
+</form>
+{% endif %}
+
+{% elif mode == 'conflict' %}
+<header class="fn-page-head"><h1>Group change not saved</h1></header>
+{% call state_message('Open the group again', error, 'error') %}
+  {{ role_link('Back to group', back, 'finn') }}
+  {{ role_link('All account groups', root, 'finn') }}
+{% endcall %}
+{% endif %}
+{% endblock %}
