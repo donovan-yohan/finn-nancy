@@ -88,6 +88,9 @@
       </select>
     </form>
     {% endif %}
+    {% if not pinned_evidence and error_kind != 'pinned_snapshot_unavailable' %}
+    <a class="close-report-link" href="/statements/account-groups">Account groups</a>
+    {% endif %}
   </div>
 </header>
 

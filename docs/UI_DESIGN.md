@@ -28,7 +28,7 @@ warning, with parity tests against the portable exports. See DESIGN.md.
 | Activity, `activity.css` | `dashboard`, `activity`, `txn_form` | `transactions_partial` |
 | Capture, `capture.css` | `upload`, `processing`, `structured_import`, `import_run` | `_upload_results`, `_doc_status`, `_import_run_status` |
 | Evidence, `evidence.css` | `review`, `recon_review`, `statement_review`, `statement_source` | `_coverage_breakdown` |
-| Close/report, `close-report.css` | `close`, `period_statement`, `month_comparison` | None |
+| Close/report, `close-report.css` | `account_groups`, `close`, `period_statement`, `month_comparison` | None |
 | Nancy, `nancy.css` | `insights`, `categories`, `goals`, `goals_close`, `chat` | None |
 | Management, `manage.css` | `manage`, `backlog`, `approvals` | `_backlog_job` |
 | Banking, `banking.css` | `banking_feed`, `banking_review`, `connections_notice`, `sandbox_shell`, `connections`, `sandbox_activity`, `sandbox_accounts`, `sandbox_overview`, `sandbox_unavailable` | Sandbox children inherit `sandbox_shell` |

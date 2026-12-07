@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 
 from app.db import engine, migrate
+from app.db import repo_account_groups as groups
 
 
 def test_category_and_banking_upgrade_preserve_copied_ledger(tmp_path, monkeypatch):
@@ -28,7 +29,8 @@ def test_category_and_banking_upgrade_preserve_copied_ledger(tmp_path, monkeypat
     monkeypatch.setattr(migrate, 'MIGRATIONS_DIR', canonical)
     assert migrate.init_db(proof) == ['040_category_operations.sql', '041_bank_feed.sql',
                                      '042_household_onboarding.sql', '043_bank_link_checks.sql', '044_rogers_alerts.sql',
-                                     '045_activity_views.sql', '046_activity_reference_incarnations.sql', '047_category_targets.sql']
+                                     '045_activity_views.sql', '046_activity_reference_incarnations.sql', '047_category_targets.sql',
+                                     '048_account_groups.sql']
     assert migrate.init_db(proof) == []
     with engine.read_conn(proof) as conn:
         observed = {
@@ -44,5 +46,14 @@ def test_category_and_banking_upgrade_preserve_copied_ledger(tmp_path, monkeypat
         assert conn.execute('SELECT COUNT(*) FROM category_operations').fetchone()[0] == 0
         assert conn.execute('SELECT COUNT(*) FROM rogers_alerts').fetchone()[0] == 0
         assert conn.execute('SELECT COUNT(*) FROM activity_views').fetchone()[0] == 0
+        assert groups.list_groups(conn) == ()
+    with engine.write_tx(proof) as conn:
+        account = groups.list_accounts(conn)[0]
+        group_id = groups.create(conn, 'Generated legacy group', [account.key])
+    assert migrate.init_db(proof) == []
+    with engine.read_conn(proof) as conn:
+        group = groups.get_group(conn, group_id)
+        assert group is not None and group.members == (account,)
     with engine.read_conn(source) as conn:
         assert conn.execute('SELECT filename FROM schema_migrations ORDER BY filename DESC LIMIT 1').fetchone()[0] == '039_month_spine_budgets.sql'
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='account_groups'").fetchone() is None

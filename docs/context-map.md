@@ -40,6 +40,7 @@ This map points contributors to the executable contracts before they change beha
 - `app/close/` — close checklist, exceptions, and immutable snapshots.
 - `app/db/repo_period_policy.py` — the shared closed-period mutation boundary.
 - `app/reporting/period_statements.py` — one evidence-backed period-statement model for UI and exports.
+- [Account groups](ACCOUNT_GROUPS.md) — named sets of accounts and statement-backed totals; no ledger writes.
 - `docs/STATEMENT_EXPECTATIONS.md` — expected-statement evidence lifecycle.
 
 ## Verification
