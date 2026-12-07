@@ -313,6 +313,12 @@ EXPECTED_DYNAMIC_SQL_SITES = {
     "app/backlog/suggest.py::list_uncategorized_expense_backlog": 1,
     "app/db/migrate.py::apply_migrations": 1,
     "app/db/migrate.py::seed_sample": 1,
+    # Saved selection reads use a fixed projection and bounded bind placeholders.
+    # Both fixed _write_name callers target only account_groups, not ledger tables.
+    "app/db/repo_account_groups.py::_selection": 1,
+    "app/db/repo_account_groups.py::_write_name": 1,
+    "app/db/repo_account_groups.py::get_group": 1,
+    "app/db/repo_account_groups.py::list_groups": 1,
     "app/db/repo_actions.py::list_proposals": 1,
     "app/db/repo_assertions.py::list_assertions": 1,
     "app/db/repo_budgets.py::_apply_planning_action_fields": 1,
