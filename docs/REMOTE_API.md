@@ -10,6 +10,8 @@ There are no per-key permission scopes or app logins in this household MVP. A va
 
 ## Queries and workflows
 
+Start with `fn api GET /api/help` for the running build's [finance agent guide](../app/api/finance_agent_guide.md) and OpenAPI path. The guide covers the daily bookkeeping sequence, readback, and when to stop; it does not grant permission to make changes.
+
 ```sh
 fn api GET '/api/finance/transactions?date_from=2026-06-01&date_to=2026-06-30&limit=50'
 fn api GET /api/finance/categories

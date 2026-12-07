@@ -131,6 +131,16 @@ if [[ "$code" != "401" ]]; then
   exit 1
 fi
 
+FN_API_URL="$BASE_URL" FN_API_KEY="$API_TOKEN" \
+  uv run --project "$REPO" --frozen fn api GET /api/help | \
+  uv run --project "$REPO" --frozen python -c '
+import json, sys
+reply = json.load(sys.stdin)
+assert reply["status_code"] == 200 and reply["caller"] == "api", "API help did not authenticate"
+assert reply["data"]["guide_version"] == 1, "API help guide version missing"
+assert "## Daily routine" in reply["data"]["guide_markdown"], "API help guide missing"
+'
+
 sample_body='{"amount_cents":-1234,"posted_on":"2026-07-09","description":"Synthetic API smoke","counterparty":"Synthetic","category":"Restaurants","source":"api_smoke","external_id":"api-smoke-1"}'
 first="$(
   curl -fsS "${auth[@]}" -H "Content-Type: application/json" \
@@ -153,4 +163,4 @@ if first.get("transaction_id") != second.get("transaction_id"):
 curl -fsS "${auth[@]}" -o /dev/null "$BASE_URL/api/reconcile"
 
 KEEP_ARTIFACTS=0
-echo "smoke ok: isolated temporary database, UI routes, version, auth, API idempotency"
+echo "smoke ok: isolated temporary database, UI routes, version, auth, API help and idempotency"

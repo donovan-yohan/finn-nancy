@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import Response
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 
 from ..reporting.exports import UnsupportedPdfGlyphError
 from ..reporting.period_statements import (
@@ -12,9 +13,21 @@ from ..reporting.period_statements import (
 )
 from . import service
 from .auth import require_api_token
-from .schemas import TransactionIn
+from .schemas import FinanceAgentHelp, TransactionIn
 
 router = APIRouter(prefix="/api", tags=["api"], dependencies=[Depends(require_api_token)])
+_AGENT_GUIDE = Path(__file__).with_name("finance_agent_guide.md").read_text(encoding="utf-8")
+
+
+@router.get("/help")
+def finance_agent_help(request: Request, response: Response) -> FinanceAgentHelp:
+    """Discover the daily bookkeeping guide and the current build's HTTP schema."""
+    response.headers["Cache-Control"] = "no-store"
+    return FinanceAgentHelp(
+        guide_version=1,
+        guide_markdown=_AGENT_GUIDE,
+        openapi_path=request.app.openapi_url,
+    )
 
 
 @router.post("/ingest")

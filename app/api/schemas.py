@@ -5,6 +5,12 @@ from pydantic import BaseModel, Field
 from ..accounting.contract import FlowKind
 
 
+class FinanceAgentHelp(BaseModel):
+    guide_version: int
+    guide_markdown: str
+    openapi_path: str | None
+
+
 class TransactionIn(BaseModel):
     amount_cents: int = Field(
         description=(
