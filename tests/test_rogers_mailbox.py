@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import hashlib
 import json
 import socketserver
 import ssl
@@ -25,7 +26,7 @@ from fastapi.testclient import TestClient
 
 from app.banking.client import BankingError
 from app.banking import rogers_imap, rogers_mailbox as mailbox
-from app.banking.rogers_message import MAX_MESSAGE_BYTES, MessageRetry, parse_message
+from app.banking.rogers_message import MAX_MESSAGE_BYTES, AlertFormat, MessageRetry, parse_message
 from app.config import Settings, get_settings
 from app.db import engine, repo_rogers_alerts as repo
 
@@ -37,6 +38,11 @@ SUBJECT = 'Example purchase authorization'
 ORIGIN = 'http://finance.example.invalid'
 PATTERN = (r'Approved on (?P<authorized_on>[0-9-]{10})\nCard ending (?P<card_last4>[0-9]{4})'
            r'\nAmount: (?P<currency>[A-Z]{3}) (?P<amount>[0-9]+\.[0-9]{2})\nMerchant: (?P<merchant>[^\n]+)')
+CONSENT = 'forwarded-email-alerts-v1'
+PLAINTEXT_FORMAT = {'sender': SENDER, 'recipient': RECIPIENT, 'subject': SUBJECT,
+                    'signing_domain': 'example.invalid', 'body_pattern': PATTERN}
+ROGERS_HTML_FORMAT = {'profile': 'rogers_html_purchase_v1', 'sender': ROGERS_SENDER,
+                      'recipient': RECIPIENT, 'signing_domain': ROGERS_DOMAIN, 'subject': SUBJECT}
 
 
 @pytest.fixture
@@ -156,22 +162,42 @@ def wire(monkeypatch, generated_mail):
             runner.join(timeout=5)
 
 
-def configure(tmp_path, empty_db, port, **overrides):
+def configure(tmp_path, empty_db, port, *, consent_version=CONSENT, **overrides):
     with engine.write_tx(empty_db) as conn:
         account = conn.execute("INSERT INTO accounts(name,kind,currency) VALUES('Example card','credit','CAD')").lastrowid
-    data = {'host': 'localhost', 'port': port, 'username': 'bank-alerts@example.invalid',
-            'password': 'generated mailbox password', 'consent_version': mailbox.CONSENT_VERSION,
-            'format': {'sender': SENDER, 'recipient': RECIPIENT, 'subject': SUBJECT, 'signing_domain': 'example.invalid',
-                       'body_pattern': PATTERN}, 'card_accounts': {'0123': account}}
+    intake = {'transport': 'imap', 'kind': 'card_purchase', 'host': 'localhost', 'port': port,
+              'username': 'bank-alerts@example.invalid', 'password': 'generated mailbox password',
+              'format': PLAINTEXT_FORMAT, 'card_accounts': {'0123': account}} | overrides
     path = tmp_path.resolve() / 'mailbox.json'
-    path.write_text(json.dumps(data | overrides))
+    path.write_text(json.dumps({'consent_version': consent_version, 'intakes': [intake]}))
     path.chmod(0o600)
     return account, path
 
 
-def app_settings(empty_db, path, **overrides):
-    return Settings(_env_file=None, **({'db_path': Path(empty_db), 'rogers_alerts_enabled': True,
-                        'rogers_alerts_config_file': path, 'strict_local_mode': False} | overrides))
+def app_settings(empty_db, path, *, email_alerts_enabled=True, strict_local_mode=False,
+                 read_only=False, _env_file=None):
+    return Settings(_env_file=_env_file, db_path=Path(empty_db), email_alerts_enabled=email_alerts_enabled,
+                    email_alerts_config_file=path, strict_local_mode=strict_local_mode, read_only=read_only)
+
+
+def add_intake(path, override):
+    data = json.loads(path.read_text())
+    first, = data['intakes']
+    data['intakes'].append(first | override(first))
+    path.write_text(json.dumps(data))
+
+
+def plaintext_legacy_file(path):
+    intake, = json.loads(path.read_text())['intakes']
+    del intake['transport'], intake['kind']
+    legacy = path.with_name('retired-mailbox.json')
+    legacy.write_text(json.dumps({'consent_version': 'rogers-forwarded-alerts-v1', **intake}))
+    legacy.chmod(0o600)
+    return legacy
+
+
+def source_key(path):
+    return mailbox.EmailAlertsConfig.model_validate_json(path.read_text()).intakes[0].source_key
 
 
 def await_check(box):
@@ -181,17 +207,57 @@ def await_check(box):
     assert box.outcome == 'checked'
 
 
-@pytest.mark.parametrize('generic', [False, True])
-def test_tls_mailbox_to_normal_feed_and_review(monkeypatch, tmp_path, empty_db, wire, generic):
+@pytest.mark.parametrize('retired_flag', ['true', 'not-a-boolean'])
+def test_retired_mailbox_environment_does_not_start_polling_or_break_startup(
+        monkeypatch, tmp_path, empty_db, retired_flag):
     from app.web import app as web_module
 
-    port, messages, parse, _ = wire
-    account, path = configure(tmp_path, empty_db, port)
-    prefix = 'EMAIL_ALERTS' if generic else 'ROGERS_ALERTS'
-    if generic:
-        convert_email_alerts(path)
-    for name, value in {'DB_PATH': empty_db, 'DATA_DIR': str(tmp_path), f'{prefix}_ENABLED': 'true',
-                        f'{prefix}_CONFIG_FILE': str(path), 'STRICT_LOCAL_MODE': 'false',
+    _, generic = configure(tmp_path, empty_db, 993)
+    path = plaintext_legacy_file(generic)
+    for name, value in {'DB_PATH': empty_db, 'DATA_DIR': str(tmp_path),
+                        'ROGERS_ALERTS_ENABLED': retired_flag, 'ROGERS_ALERTS_CONFIG_FILE': str(path),
+                        'STRICT_LOCAL_MODE': 'false'}.items():
+        monkeypatch.setenv(name, value)
+    for name in ('EMAIL_ALERTS_ENABLED', 'EMAIL_ALERTS_CONFIG_FILE'):
+        monkeypatch.delenv(name, raising=False)
+    started = []
+
+    async def record_start(stop, box):
+        started.append(box)
+
+    async def no_warm():
+        return False
+
+    monkeypatch.setattr(web_module, 'run_mailbox', record_start)
+    monkeypatch.setattr(web_module, 'warm', no_warm)
+    monkeypatch.setattr(mailbox, 'private_read', lambda _: pytest.fail('retired config was read'))
+    get_settings.cache_clear()
+    try:
+        app = web_module.create_app()
+        with TestClient(app, base_url=ORIGIN) as client:
+            assert client.get('/healthz').status_code == 200
+            assert client.get('/bank-feed').status_code == 200
+        assert not started
+        box = mailbox.RogersMailbox(connect=lambda *a, **k: pytest.fail('retired mailbox dispatched'))
+        box.poll_safely()
+        assert box.outcome == 'mailbox_disabled'
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize('html', [False, True], ids=['plaintext', 'rogers-html'])
+def test_tls_mailbox_to_normal_feed_and_review(monkeypatch, tmp_path, empty_db, wire, html):
+    from app.web import app as web_module
+
+    port, messages, parse, signed = wire
+    account, path = configure(tmp_path, empty_db, port, format=ROGERS_HTML_FORMAT if html else PLAINTEXT_FORMAT)
+    if html:
+        first = signed(sender=ROGERS_SENDER, html=True)
+        messages.items = {1: first, 2: first, 3: signed(sender=ROGERS_SENDER, html=True, last4='4567'),
+                          4: first.replace(b'Example Store', b'Tampered Store'),
+                          5: signed(sender=ROGERS_SENDER, html=True, recipient='other@example.invalid')}
+    for name, value in {'DB_PATH': empty_db, 'DATA_DIR': str(tmp_path), 'EMAIL_ALERTS_ENABLED': 'true',
+                        'EMAIL_ALERTS_CONFIG_FILE': str(path), 'STRICT_LOCAL_MODE': 'false',
                         'PLAID_ORIGIN': ORIGIN}.items():
         monkeypatch.setenv(name, value)
     get_settings.cache_clear()
@@ -210,7 +276,7 @@ def test_tls_mailbox_to_normal_feed_and_review(monkeypatch, tmp_path, empty_db, 
             assert view.status_code == 200 and view.headers['cache-control'] == 'no-store'
             assert view.text.count('Example Store') == 2
             assert 'Email alerts' in view.text and 'Not booked' in view.text and 'Intake rejections: 2' in view.text
-            assert 'generated mailbox password' not in view.text and SENDER not in view.text
+            assert 'generated mailbox password' not in view.text and (ROGERS_SENDER if html else SENDER) not in view.text
             state = box.page()
             mapped = next(row for row in state['rows'] if row['card_last4'] == '0123')
             unbound = next(row for row in state['rows'] if row['card_last4'] == '4567')
@@ -231,31 +297,16 @@ def test_tls_mailbox_to_normal_feed_and_review(monkeypatch, tmp_path, empty_db, 
     assert set(messages.calls) == {b'CAPABILITY', b'LOGIN', b'EXAMINE', b'UID SEARCH', b'UID FETCH'}
 
 
-def convert_email_alerts(path, extra=None):
-    source = json.loads(path.read_text())
-    del source['consent_version']
-    source.update(transport='imap', kind='card_purchase')
-    intakes = [source]
-    if extra is not None:
-        intakes.append(source | extra(source))
-    path.write_text(json.dumps({'consent_version': 'forwarded-email-alerts-v1', 'intakes': intakes}))
-
-
-def generic_settings(empty_db, path, **overrides):
-    return app_settings(empty_db, None, **({'rogers_alerts_enabled': False, 'email_alerts_enabled': True,
-                        'email_alerts_config_file': path} | overrides))
-
-
 def test_email_alerts_file_runs_multiple_qualified_intakes(tmp_path, empty_db, wire):
     port, messages, parse, signed = wire
     first, path = configure(tmp_path, empty_db, port)
     with engine.write_tx(empty_db) as conn:
         second = conn.execute("INSERT INTO accounts(name,kind,currency) VALUES('Second card','credit','CAD')").lastrowid
     second_recipient = 'other@example.invalid'
-    convert_email_alerts(path, lambda source: {'format': source['format'] | {'recipient': second_recipient},
-                                              'card_accounts': {'0123': second}})
+    add_intake(path, lambda source: {'format': source['format'] | {'recipient': second_recipient},
+                                    'card_accounts': {'0123': second}})
     messages.items = {1: signed(id='first-intake'), 2: signed(id='second-intake', recipient=second_recipient)}
-    settings = generic_settings(empty_db, path)
+    settings = app_settings(empty_db, path)
     box = mailbox.RogersMailbox(lambda: settings, parse=parse)
     box.poll_safely()
     assert box.outcome == 'checked'
@@ -271,24 +322,17 @@ def test_email_alerts_file_runs_multiple_qualified_intakes(tmp_path, empty_db, w
 @pytest.mark.parametrize('peer_last4', ['4567', '0123'])
 def test_rogers_html_two_recipients_map_separately_through_real_poller(tmp_path, empty_db, wire, peer_last4):
     port, messages, parse, signed = wire
-    first, path = configure(tmp_path, empty_db, port)
+    first, path = configure(tmp_path, empty_db, port, format=ROGERS_HTML_FORMAT)
     with engine.write_tx(empty_db) as conn:
         second = conn.execute("INSERT INTO accounts(name,kind,currency) VALUES('Second card','credit','CAD')").lastrowid
     peer = 'second@example.invalid'
-    base = json.loads(path.read_text())
-    del base['consent_version']
-    base.update(transport='imap', kind='card_purchase', format={
-        'profile': 'rogers_html_purchase_v1', 'sender': ROGERS_SENDER,
-        'recipient': RECIPIENT, 'signing_domain': ROGERS_DOMAIN, 'subject': SUBJECT,
-    })
-    path.write_text(json.dumps({'consent_version': 'forwarded-email-alerts-v1', 'intakes': [
-        base, base | {'format': base['format'] | {'recipient': peer}, 'card_accounts': {peer_last4: second}},
-    ]}))
+    add_intake(path, lambda base: {'format': base['format'] | {'recipient': peer},
+                                  'card_accounts': {peer_last4: second}})
     original = signed(html=True, sender=ROGERS_SENDER)
     messages.items = {1: original, 2: original.replace(b'<first@example.invalid>', b'<relay@example.invalid>'),
                       3: signed(id='other', html=True, sender=ROGERS_SENDER, recipient=peer,
                                 last4=peer_last4, amount='8.76')}
-    box = mailbox.RogersMailbox(lambda: generic_settings(empty_db, path), parse=parse)
+    box = mailbox.RogersMailbox(lambda: app_settings(empty_db, path), parse=parse)
     box.poll_safely()
     assert box.outcome == 'checked'
     page = box.page()
@@ -309,41 +353,61 @@ def test_rogers_html_two_recipients_map_separately_through_real_poller(tmp_path,
             assert conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
 
 
-@pytest.mark.parametrize('invalid', ['duplicate', 'unsupported_kind', 'unsupported_transport', 'mixed_settings',
-                                     'strict_local', 'read_only', 'no_consent'])
+@pytest.mark.parametrize('invalid', ['duplicate', 'unsupported_kind', 'unsupported_transport', 'missing_path',
+                                     'strict_local', 'read_only', 'no_consent', 'retired_flat_file'])
 def test_email_alerts_rejects_ambiguous_or_unapproved_configs_before_network(tmp_path, empty_db, invalid):
     _, path = configure(tmp_path, empty_db, 993)
     overrides = {}
-    extra = None
     if invalid == 'duplicate':
-        extra = lambda intake: {'format': intake['format'] | {'subject': 'Another approval'}}
+        add_intake(path, lambda intake: {'format': intake['format'] | {'subject': 'Another approval'}})
     elif invalid == 'unsupported_kind':
-        extra = lambda _: {'kind': 'receipt'}
+        add_intake(path, lambda _: {'kind': 'receipt'})
     elif invalid == 'unsupported_transport':
-        extra = lambda _: {'transport': 'gmail_api'}
-    elif invalid == 'mixed_settings':
-        overrides['rogers_alerts_config_file'] = path
+        add_intake(path, lambda _: {'transport': 'gmail_api'})
+    elif invalid == 'missing_path':
+        path = None
     elif invalid == 'strict_local':
         overrides['strict_local_mode'] = True
     elif invalid == 'read_only':
         overrides['read_only'] = True
-    convert_email_alerts(path, extra)
-    if invalid == 'no_consent':
+    elif invalid == 'no_consent':
         data = json.loads(path.read_text())
         del data['consent_version']
         path.write_text(json.dumps(data))
-    settings = generic_settings(empty_db, path, **overrides)
+    elif invalid == 'retired_flat_file':
+        path = plaintext_legacy_file(path)
+    settings = app_settings(empty_db, path, **overrides)
     box = mailbox.RogersMailbox(lambda: settings, connect=lambda *a, **k: pytest.fail('unexpected dispatch'))
     box.poll_safely()
     assert box.outcome == ('mailbox_disabled' if invalid in {'strict_local', 'read_only'} else 'setup_required')
 
 
+@pytest.mark.parametrize('name,value', [('ROGERS_ALERTS_ENABLED', 'false'),
+                                       ('ROGERS_ALERTS_CONFIG_FILE', ''),
+                                       ('rogers_alerts_config_file', '/placeholder/unused')])
+@pytest.mark.parametrize('dotenv', [False, True], ids=['env', 'dotenv'])
+def test_retired_setting_presence_blocks_generic_opt_in(monkeypatch, tmp_path, empty_db, name, value, dotenv):
+    _, path = configure(tmp_path, empty_db, 993)
+    env_file = None
+    if dotenv:
+        env_file = tmp_path / 'generated-settings.txt'
+        env_file.write_text(f'{name}={value}\n')
+    else:
+        monkeypatch.setenv(name, value)
+    settings = app_settings(empty_db, path, _env_file=env_file)
+    monkeypatch.setattr(mailbox, 'private_read', lambda _: pytest.fail('mixed configuration was read'))
+    box = mailbox.RogersMailbox(lambda: settings, connect=lambda *a, **k: pytest.fail('unexpected dispatch'))
+    box.poll_safely()
+    assert box.outcome == 'setup_required'
+    assert box.page()['outcome'] == 'setup_required'
+
+
 def test_generic_email_alerts_failure_of_one_intake_does_not_block_peer(tmp_path, empty_db, wire):
     port, messages, parse, signed = wire
     account, path = configure(tmp_path, empty_db, port, host='offline.example.invalid')
-    convert_email_alerts(path, lambda _: {'host': 'localhost'})
+    add_intake(path, lambda _: {'host': 'localhost'})
     messages.items = {1: signed(id='available')}
-    settings = generic_settings(empty_db, path)
+    settings = app_settings(empty_db, path)
     calls = []
 
     def connect(host, *args, **kwargs):
@@ -360,55 +424,78 @@ def test_generic_email_alerts_failure_of_one_intake_does_not_block_peer(tmp_path
     assert page is not None and [row['suggested_account_id'] for row in page['rows']] == [account]
 
 
-@pytest.mark.parametrize('generic', [False, True])
-def test_duplicate_card_suffix_in_private_json_never_dispatches(tmp_path, empty_db, generic):
+@pytest.mark.parametrize('duplicate_key', ['card_suffix', 'consent_version'])
+def test_duplicate_key_in_private_json_never_dispatches(tmp_path, empty_db, duplicate_key):
     account, path = configure(tmp_path, empty_db, 993)
-    if generic:
-        convert_email_alerts(path)
     text = path.read_text()
-    original = f'"0123": {account}'
+    if duplicate_key == 'card_suffix':
+        original, duplicate = f'"0123": {account}', '"0123": 123'
+    else:
+        original, duplicate = f'"consent_version": "{CONSENT}"', '"consent_version": "stale"'
     assert text.count(original) == 1
-    path.write_text(text.replace(original, original + ', "0123": 123'))
-    settings = generic_settings(empty_db, path) if generic else app_settings(empty_db, path)
+    path.write_text(text.replace(original, f'{duplicate}, {original}'))
+    settings = app_settings(empty_db, path)
     box = mailbox.RogersMailbox(lambda: settings, connect=lambda *a, **k: pytest.fail('ambiguous intake dispatched'))
     box.poll_safely()
     assert box.outcome == 'setup_required'
 
 
-def test_converting_legacy_file_preserves_cursor_and_retries(tmp_path, empty_db, wire):
+def test_offline_conversion_preserves_plaintext_source_cursor_retries_and_review_history(tmp_path, empty_db, wire):
     port, messages, parse, signed = wire
-    account, path = configure(tmp_path, empty_db, port)
-    source = mailbox.MailboxConfig.model_validate_json(path.read_text()).source_key
-    messages.items = {1: signed(id='retained'), 2: signed(id='retry')}
+    account, initial = configure(tmp_path, empty_db, port)
+    old = json.loads(plaintext_legacy_file(initial).read_text())
 
-    def defer_second(raw, fmt, **kwargs):
-        if raw == messages.items[2]:
-            raise MessageRetry()
-        return parse(raw, fmt, **kwargs)
+    # Seed the durable pre-upgrade state under the old seven-element identity.
+    # Do not derive the expected key using the config model under test.
+    old_identity = ['localhost', port, 'bank-alerts@example.invalid', 'INBOX', SENDER, RECIPIENT, 'example.invalid']
+    source = hashlib.sha256(json.dumps(old_identity, separators=(',', ':')).encode()).hexdigest()
+    messages.items = {1: signed(id='retained', amount='7.65'), 2: signed(id='retry', amount='8.76')}
+    retained = parse(messages.items[1], AlertFormat.model_validate(old['format']))
+    reviews_sql = 'SELECT * FROM rogers_alert_reviews ORDER BY id'
+    with engine.write_tx(empty_db) as conn:
+        assert repo.advance(conn, source, None, (41, 1), alert=retained) == 'staged'
+        assert repo.advance(conn, source, (41, 1), (41, 2), retry_at=100) == 'deferred'
+        alert_id = repo.list_alerts(conn, source, old['card_accounts'])[0]['id']
+        first = repo.decide(conn, alert_id, 0, 'dismiss', None, 'Initial review', source, old['card_accounts'])
+        latest = repo.decide(conn, alert_id, first['review_id'], 'confirm', account, 'Verified card',
+                             source, old['card_accounts'])
+        history = [tuple(row) for row in conn.execute(reviews_sql)]
+        assert len(history) == 2
+        assert repo.due_retries(conn, source, 41, 100, 1) == [2]
 
-    box = mailbox.RogersMailbox(lambda: app_settings(empty_db, path), parse=defer_second, clock=lambda: 100)
+    del old['consent_version']
+    path = initial.with_name('converted-mailbox.json')
+    path.write_text(json.dumps({'consent_version': CONSENT, 'intakes': [old | {
+        'transport': 'imap', 'kind': 'card_purchase',
+    }]}))
+    path.chmod(0o600)
+    assert source_key(path) == source
+    settings = app_settings(empty_db, path)
+    box = mailbox.RogersMailbox(lambda: settings, parse=parse, clock=lambda: 100)
     box.poll_safely()
     assert box.outcome == 'checked'
-    convert_email_alerts(path)
-    before = messages.calls.count(b'UID SEARCH')
-    box = mailbox.RogersMailbox(lambda: generic_settings(empty_db, path), parse=parse,
-                                clock=lambda: 100 + mailbox.RETRY_SECONDS)
-    box.poll_safely()
-    assert box.outcome == 'checked'
-    assert messages.calls.count(b'UID SEARCH') == before
+    assert messages.calls == [b'CAPABILITY', b'LOGIN', b'EXAMINE', b'UID FETCH']
     page = box.page()
     assert page is not None and [row['suggested_account_id'] for row in page['rows']] == [account, account]
+    new_row, old_row = page['rows']
+    assert new_row['amount_cents'] == -876 and new_row['review_id'] is None
+    assert (old_row['id'], old_row['review_id'], old_row['decision'], old_row['reason']) == (
+        alert_id, latest['review_id'], 'confirm', 'Verified card',
+    )
     with engine.read_conn(empty_db) as conn:
         assert repo.cursor(conn, source) == (41, 2)
+        assert conn.execute('SELECT COUNT(*) FROM rogers_alert_mailboxes').fetchone()[0] == 1
         assert repo.counts(conn, source)['deferred_count'] == 0
+        assert [tuple(row) for row in conn.execute(reviews_sql)] == history
+        assert conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0] == 0
 
 
 def test_removing_shared_consent_stops_current_commit_and_remaining_intakes(tmp_path, empty_db, wire):
     port, messages, parse, signed = wire
     _, path = configure(tmp_path, empty_db, port)
-    convert_email_alerts(path, lambda intake: {'format': intake['format'] | {'recipient': 'other@example.invalid'}})
+    add_intake(path, lambda intake: {'format': intake['format'] | {'recipient': 'other@example.invalid'}})
     messages.items = {1: signed(id='not-committed')}
-    settings = generic_settings(empty_db, path)
+    settings = app_settings(empty_db, path)
 
     def revoke(raw, fmt, **kwargs):
         alert = parse(raw, fmt, **kwargs)
@@ -439,7 +526,7 @@ def test_restart_uid_epoch_and_transient_failure_keep_progress(tmp_path, empty_d
     port, messages, parse, signed = wire
     _, path = configure(tmp_path, empty_db, port)
     settings = app_settings(empty_db, path)
-    source = mailbox.MailboxConfig.model_validate_json(path.read_text()).source_key
+    source = source_key(path)
     messages.items = {1: signed(), 3: signed(id='new'), 4: signed(id='later')}
 
     def transient(raw, *args, **kwargs):
@@ -481,7 +568,7 @@ def test_fresh_alert_stages_before_slow_due_retry(monkeypatch, tmp_path, empty_d
     port, messages, parse, signed = wire
     _, path = configure(tmp_path, empty_db, port)
     settings = app_settings(empty_db, path)
-    source = mailbox.MailboxConfig.model_validate_json(path.read_text()).source_key
+    source = source_key(path)
     with engine.write_tx(empty_db) as conn:
         repo.advance(conn, source, None, (41, 1), retry_at=100)
     messages.items = {1: signed(id='old', amount='1.00'), 2: signed(id='fresh', amount='2.00')}
@@ -526,7 +613,7 @@ def test_one_due_retry_gets_a_turn_during_fresh_backlog(monkeypatch, tmp_path, e
     port, messages, parse, signed = wire
     _, path = configure(tmp_path, empty_db, port)
     settings = app_settings(empty_db, path)
-    source = mailbox.MailboxConfig.model_validate_json(path.read_text()).source_key
+    source = source_key(path)
     with engine.write_tx(empty_db) as conn:
         repo.advance(conn, source, None, (41, 1), retry_at=100)
         repo.advance(conn, source, (41, 1), (41, 2), retry_at=100)
@@ -551,7 +638,7 @@ def test_uid_windows_make_bounded_progress_on_a_sparse_mailbox(monkeypatch, tmp_
     port, messages, parse, signed = wire
     _, path = configure(tmp_path, empty_db, port)
     settings = app_settings(empty_db, path)
-    source = mailbox.MailboxConfig.model_validate_json(path.read_text()).source_key
+    source = source_key(path)
     monkeypatch.setattr(mailbox, 'UID_WINDOW', 4)
     messages.items = {10: signed(), 21: signed(id='later')}
     box = mailbox.RogersMailbox(lambda: settings, parse=parse)
@@ -566,7 +653,7 @@ def test_uid_windows_make_bounded_progress_on_a_sparse_mailbox(monkeypatch, tmp_
     assert messages.search_ranges == [(1, 4), (5, 8), (9, 12), (13, 16), (17, 20), (21, 21)]
 
 
-@pytest.mark.parametrize('override', [{'rogers_alerts_enabled': False}, {'strict_local_mode': True}, {'read_only': True}])
+@pytest.mark.parametrize('override', [{'email_alerts_enabled': False}, {'strict_local_mode': True}, {'read_only': True}])
 def test_policy_blocks_connect(tmp_path, empty_db, override):
     _, path = configure(tmp_path, empty_db, 993)
     settings = app_settings(empty_db, path, **override)
@@ -575,7 +662,7 @@ def test_policy_blocks_connect(tmp_path, empty_db, override):
     assert box.outcome == 'mailbox_disabled'
 
 
-@pytest.mark.parametrize('mode,consent', [(0o644, mailbox.CONSENT_VERSION), (0o600, 'stale')])
+@pytest.mark.parametrize('mode,consent', [(0o644, CONSENT), (0o600, 'stale')])
 def test_private_file_and_current_consent_are_required(tmp_path, empty_db, mode, consent):
     _, path = configure(tmp_path, empty_db, 993, consent_version=consent)
     path.chmod(mode)
@@ -619,7 +706,7 @@ def test_consent_change_while_fetching_blocks_commit(tmp_path, empty_db, wire):
     port, _, parse, _ = wire
     _, path = configure(tmp_path, empty_db, port)
     settings = app_settings(empty_db, path)
-    source = mailbox.MailboxConfig.model_validate_json(path.read_text()).source_key
+    source = source_key(path)
 
     def revoke(raw, *args, **kwargs):
         item = parse(raw, *args, **kwargs)

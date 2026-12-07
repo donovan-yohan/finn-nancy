@@ -77,7 +77,7 @@ EMAIL_ALERTS_CONFIG_FILE=/private/mounted/email-alerts.json
 STRICT_LOCAL_MODE=false
 ```
 
-Remove both legacy settings (`ROGERS_ALERTS_ENABLED` and `ROGERS_ALERTS_CONFIG_FILE`) when using this configuration. The two settings families cannot coexist; if both are configured, polling fails closed. Strict-local mode defaults to on and blocks polling; read-only mode also blocks polling. Turning strict-local mode off lifts the global block for other integrations too, so explicitly keep unused integrations disabled and leave their credentials unset. On a self-hosted instance not accessed directly on loopback, configure `PLAID_ORIGIN` with the exact private UI origin for browser review actions. This does not enable Plaid.
+This is the only supported activation. Strict-local mode defaults to on and blocks polling; read-only mode also blocks polling. Turning strict-local mode off lifts the global block for other integrations too, so explicitly keep unused integrations disabled and leave their credentials unset. On a self-hosted instance not accessed directly on loopback, configure `PLAID_ORIGIN` with the exact private UI origin for browser review actions. This does not enable Plaid.
 
 Wait for a poll, then check **Bank feed → Email alerts**. For each intake, verify that a privately qualified purchase appears once with the expected date, currency, amount, merchant and masked card suffix. Review it, refresh and confirm that it is still **Not booked**. Check the first statement for omitted purchases or amounts that differ from the authorization.
 
@@ -85,14 +85,8 @@ Polling scans bounded IMAP UID windows. A UIDVALIDITY change resets progress for
 
 ## Migrate an existing Rogers setup
 
-Migration is optional. The [legacy flat file and settings](ROGERS_ALERTS.md#configure-finn-nancy) still support one mailbox and one purchase template. To switch:
-
-1. Keep the existing database and a private copy of the legacy file. In a new private file, set `consent_version` to `forwarded-email-alerts-v1`, add the `intakes` array and place the legacy mailbox fields, `format` and `card_accounts` inside its first entry. Add `"transport": "imap"` and `"kind": "card_purchase"` to that entry. The old consent version does not belong inside the entry. Read the shared disclosure above before enabling it.
-2. Keep the old source tuple exactly the same: host, effective port, username, effective folder, `format.sender`, `format.recipient` and `format.signing_domain`. This preserves its saved cursor and queued retries. Changing a source field can make the app scan that source as new. Converting the file, changing its path or moving an entry within the array is not a source change.
-3. In one settings change, remove `ROGERS_ALERTS_ENABLED` and `ROGERS_ALERTS_CONFIG_FILE` and set the `EMAIL_ALERTS_*` pair. Restart and verify the existing source in **Email alerts** before adding others. The panel name changed; the existing database tables, API identifiers, alert history and ledger are unchanged. No database reset or re-import is needed.
-
-To return to the single-intake setup, remove both `EMAIL_ALERTS_*` settings, restore the legacy pair with the original private file and restart. Additional intakes stop polling. Keep the database; do not drop tables or clear cursors.
+The old settings and flat file no longer activate polling. If you used them, follow the [offline upgrade note](ROGERS_ALERTS.md#convert-the-private-file-offline) to keep the same plaintext source, cursor, retries, and review history. If you already use the versioned intake list, no file change is needed; remove any leftover retired settings before restarting.
 
 ## Withdraw consent or stop polling
 
-Remove the private file seen by the service, or replace it atomically without the current `consent_version`. In-flight polls recheck the file before new network operations and before staging evidence. To keep polling off after restart, disable the active family's enable setting or restore `STRICT_LOCAL_MODE=true`. If retiring the integration, remove the forwarding rule and revoke the mailbox credential. Existing alerts and reviews remain; changing a review in a closed month still requires reopening it.
+Remove the private file seen by the service, or replace it atomically without the current `consent_version`. In-flight polls recheck the file before new network operations and before staging evidence. To keep polling off after restart, unset `EMAIL_ALERTS_ENABLED`, set it to `false`, or restore `STRICT_LOCAL_MODE=true`. If retiring the integration, remove the forwarding rule and revoke the mailbox credential. Existing alerts and reviews remain; changing a review in a closed month still requires reopening it.

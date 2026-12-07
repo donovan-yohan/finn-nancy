@@ -21,7 +21,6 @@ from .rogers_imap import BoundedIMAP, fetch_message, search_uids
 from .rogers_message import Alert, AlertFormat, MessageRejected, MessageRetry, RogersHtmlAlertFormat, parse_message
 from .secrets import private_read
 
-CONSENT_VERSION = 'rogers-forwarded-alerts-v1'
 POLL_SECONDS = 60
 POLL_BUDGET = 20
 BATCH = 8
@@ -39,15 +38,18 @@ def _unique_object(pairs):
     return result
 
 
-class _CardPurchaseMailbox(BaseModel):
+class EmailAlertIntake(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, frozen=True, hide_input_in_errors=True)
 
+    transport: Literal['imap']
+    kind: Literal['card_purchase']
     host: str = Field(pattern=r'^[a-zA-Z0-9][a-zA-Z0-9.\-]{0,252}$')
     port: int = Field(default=993, ge=1, le=65535)
     username: str = Field(pattern=r'^[A-Za-z0-9._+@%\-]{1,254}$', repr=False)
     password: SecretStr = Field(repr=False)
     folder: str = Field(default='INBOX', pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:/\-]{0,100}$')
     card_accounts: dict[str, int] = Field(default_factory=dict, max_length=64, repr=False)
+    format: AlertFormat | RogersHtmlAlertFormat = Field(repr=False)
 
     @field_validator('password')
     @classmethod
@@ -64,7 +66,9 @@ class _CardPurchaseMailbox(BaseModel):
             raise ValueError('invalid card mapping')
         return value
 
-    def _source_key(self, fmt: AlertFormat | RogersHtmlAlertFormat):
+    @property
+    def source_key(self):
+        fmt = self.format
         folder = 'INBOX' if self.folder.upper() == 'INBOX' else self.folder
         source = [self.host.lower().rstrip('.'), self.port, self.username, folder,
                   fmt.sender, fmt.recipient, fmt.signing_domain]
@@ -73,25 +77,6 @@ class _CardPurchaseMailbox(BaseModel):
             source.append(fmt.profile)
         identity = json.dumps(source, separators=(',', ':'))
         return hashlib.sha256(identity.encode()).hexdigest()
-
-
-class MailboxConfig(_CardPurchaseMailbox):
-    consent_version: Literal['rogers-forwarded-alerts-v1']
-    format: AlertFormat = Field(repr=False)
-
-    @property
-    def source_key(self):
-        return self._source_key(self.format)
-
-
-class EmailAlertIntake(_CardPurchaseMailbox):
-    transport: Literal['imap']
-    kind: Literal['card_purchase']
-    format: AlertFormat | RogersHtmlAlertFormat = Field(repr=False)
-
-    @property
-    def source_key(self):
-        return self._source_key(self.format)
 
 
 class EmailAlertsConfig(BaseModel):
@@ -124,51 +109,36 @@ class RogersMailbox:
         self.outcome = None
 
     @staticmethod
-    def _enabled(settings):
-        return settings.email_alerts_enabled or settings.rogers_alerts_enabled
-
-    @staticmethod
     def _location(settings):
-        generic = settings.email_alerts_enabled
-        if generic:
-            if settings.rogers_alerts_enabled or settings.rogers_alerts_config_file is not None:
-                raise BankingError('setup_required')
-            path = settings.email_alerts_config_file
-        else:
-            if settings.email_alerts_config_file is not None:
-                raise BankingError('setup_required')
-            path = settings.rogers_alerts_config_file
-        if path is None:
+        if settings.email_alerts_retired_settings_present or settings.email_alerts_config_file is None:
             raise BankingError('setup_required')
-        return path, generic
+        return settings.email_alerts_config_file
 
-    def _config(self, path, generic):
+    def _config(self, path):
         try:
             text = private_read(path)
             data = json.loads(text, object_pairs_hook=_unique_object)
-            intakes = (EmailAlertsConfig.model_validate(data).intakes if generic else
-                       [MailboxConfig.model_validate(data)])
-            return intakes, text
+            return EmailAlertsConfig.model_validate(data).intakes, text
         except (BankingError, ValueError, RecursionError):
             raise BankingError('setup_required') from None
 
     def _gate(self, settings):
-        if self.stopping.is_set() or not self._enabled(settings) or settings.strict_local_mode or settings.read_only:
+        if self.stopping.is_set() or not settings.email_alerts_enabled or settings.strict_local_mode or settings.read_only:
             raise BankingError('mailbox_disabled')
 
     def poll(self):
         deadline = time.monotonic() + POLL_BUDGET
         settings = self.settings()
         self._gate(settings)
-        path, generic = self._location(settings)
-        intakes, snapshot = self._config(path, generic)
+        path = self._location(settings)
+        intakes, snapshot = self._config(path)
         if time.monotonic() >= deadline:
             raise TimeoutError
 
         def permitted():
             active = self.settings()
             self._gate(active)
-            if active.db_path != settings.db_path or self._location(active) != (path, generic):
+            if active.db_path != settings.db_path or self._location(active) != path:
                 raise BankingError('mailbox_configuration_changed')
             try:
                 current = private_read(path)
@@ -287,10 +257,10 @@ class RogersMailbox:
             self.outcome = 'retrying'
 
     def _scopes(self, settings):
-        if not self._enabled(settings):
+        if not settings.email_alerts_enabled:
             return {}
         try:
-            intakes, _ = self._config(*self._location(settings))
+            intakes, _ = self._config(self._location(settings))
         except BankingError:
             return {}
         return {intake.source_key: intake.card_accounts for intake in intakes}
@@ -301,9 +271,9 @@ class RogersMailbox:
         with engine.read_conn(settings.db_path) as conn:
             rows = repo.list_alerts(conn, None, {}, before_id, scopes=scopes)
             counts = repo.counts(conn, None, scopes=scopes)
-        if not self._enabled(settings) and not rows:
+        if not settings.email_alerts_enabled and not rows:
             return None
-        paused = not self._enabled(settings) or settings.strict_local_mode or settings.read_only
+        paused = not settings.email_alerts_enabled or settings.strict_local_mode or settings.read_only
         return {'rows': rows[:repo.PAGE_SIZE], 'older': rows[repo.PAGE_SIZE - 1]['id'] if len(rows) > repo.PAGE_SIZE else None,
                 'outcome': 'paused' if paused else ('setup_required' if not scopes else self.outcome),
                 'writable': not settings.read_only, **counts}
