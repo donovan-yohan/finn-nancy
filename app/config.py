@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -102,10 +102,14 @@ class Settings(BaseSettings):
     )
     plaid_origin: str = ""
     plaid_completion_uri: str = ""
-    rogers_alerts_enabled: bool = False
-    rogers_alerts_config_file: Path | None = Field(default=None, repr=False)
     email_alerts_enabled: bool = False
     email_alerts_config_file: Path | None = Field(default=None, repr=False)
+    # Migration refusal only: discard values from both retired names. Neither
+    # name can enable polling, supply a path, or make startup fail validation.
+    email_alerts_retired_settings_present: bool = Field(
+        default=False, validate_default=False, exclude=True, repr=False,
+        validation_alias=AliasChoices('ROGERS_ALERTS_ENABLED', 'ROGERS_ALERTS_CONFIG_FILE'),
+    )
 
     # Merchant research (FN-150 search adapter). Enabled by default so the
     # ingestion flow can look up descriptors it cannot otherwise explain, but
@@ -135,6 +139,11 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     inbox_dir: str = ""
+
+    @field_validator('email_alerts_retired_settings_present', mode='before')
+    @classmethod
+    def retired_email_setting_present(cls, _value: object) -> bool:
+        return True
 
     @field_validator('api_client_token_digests', mode='before')
     @classmethod

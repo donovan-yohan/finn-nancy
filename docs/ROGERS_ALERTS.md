@@ -1,25 +1,14 @@
-# Rogers Bank email alerts (legacy setup)
+# Offline upgrade from retired Rogers mailbox settings
 
-[Forwarded email alerts](EMAIL_ALERTS.md) is the current setup guide. Existing Rogers configurations still work unchanged and now appear under **Bank feed → Email alerts**. They remain review-only card authorizations, not ledger transactions or statement evidence.
+[Forwarded email alerts](EMAIL_ALERTS.md) is the only supported setup. For a new Rogers Bank intake, see the [Rogers Bank HTML profile](EMAIL_ALERTS.md#rogers-bank-html-purchases). To choose which purchase alerts to forward, see [Rogers Bank Manage Alerts](https://www.rogersbank.com/en/how_to_set_up_alerts/). Do not forward declines or assume every purchase generates an alert.
 
-## Choose a forwarding destination
+## Convert the private file offline
 
-Use the [dedicated mailbox and forwarding instructions](EMAIL_ALERTS.md#prepare-a-dedicated-mailbox). Enable the desired email purchase alerts for each card in [Rogers Bank Manage Alerts](https://www.rogersbank.com/en/how_to_set_up_alerts/). Rogers offers alerts for selected purchases and declines; forward only qualifying purchase alerts and do not assume every purchase generates an email.
+1. Keep the existing database and back up the old file privately. Prepare a separate versioned file offline, before restarting on the new build. Start from the [versioned file example and private file requirements](EMAIL_ALERTS.md#write-email-alertsjson); do not upload or paste private mailbox settings or signed messages into a tool or ticket.
+2. Set the top-level `consent_version` to `forwarded-email-alerts-v1`. Move the old flat file's mailbox fields, plaintext `format` and `card_accounts` to the first object in `intakes`. Add `"transport": "imap"` and `"kind": "card_purchase"` to that object; do not copy the retired `rogers-forwarded-alerts-v1` consent value into it.
+3. Keep the same host, effective port (`993` if omitted), username, effective folder (`INBOX` if omitted), `format.sender`, `format.recipient` and `format.signing_domain`. Leave `format` in plaintext form for the upgrade. An equivalent conversion or changed file path keeps the same saved IMAP cursor and queued retries. Switching to the HTML profile changes source identity and can scan retained mail as a new source; treat that as a separate change.
+4. Remove `ROGERS_ALERTS_ENABLED` and `ROGERS_ALERTS_CONFIG_FILE` from the service environment and any application dotenv configuration. Accept the [current polling disclosure](EMAIL_ALERTS.md#enable-and-verify-polling) and set the generic settings in the same deployment update. Restart normally, then verify the existing source and review history in **Bank feed → Email alerts** before adding other sources.
 
-## Configure Finn Nancy
+The retired names alone leave polling disabled. If generic polling is enabled and either retired name is still set, even to an empty value or `false`, mailbox setup is refused before reading an intake or connecting. Remove the retired names rather than setting them to `false`. A flat file at the new config path is also refused. These refusals do not prevent the app from starting or affect unrelated routes.
 
-The legacy settings accept only the original single-mailbox, single-template JSON file. Its top-level `consent_version` is `rogers-forwarded-alerts-v1`, alongside `host`, `port` (default `993`), `username`, `password`, `folder` (default `INBOX`), `format` and `card_accounts`. There is no `intakes` array and there are no `transport` or `kind` fields. Use the same [private file, mailbox and format requirements](EMAIL_ALERTS.md#write-email-alertsjson).
-
-After accepting the [polling disclosure](EMAIL_ALERTS.md#enable-and-verify-polling), keep the legacy pair and leave both `EMAIL_ALERTS_*` settings unset:
-
-```sh
-ROGERS_ALERTS_ENABLED=true
-ROGERS_ALERTS_CONFIG_FILE=/private/mounted/rogers-alerts.json
-STRICT_LOCAL_MODE=false
-```
-
-Do not configure both settings families: polling fails closed. To use the preferred versioned file, follow the [migration steps](EMAIL_ALERTS.md#migrate-an-existing-rogers-setup) to keep the existing cursor and reviews.
-
-## Verify and stop
-
-Follow the [verification](EMAIL_ALERTS.md#enable-and-verify-polling) and [consent withdrawal](EMAIL_ALERTS.md#withdraw-consent-or-stop-polling) instructions. For a lasting stop on the legacy setup, disable `ROGERS_ALERTS_ENABLED` or restore `STRICT_LOCAL_MODE=true` and restart. Keep the database and its review history.
+Stored alert evidence, review history, database tables and disposition routes are unchanged. No database reset, schema migration or re-import is needed. To pause polling, use the [current stop controls](EMAIL_ALERTS.md#withdraw-consent-or-stop-polling); the old settings cannot be restored as an activation method on this build.
