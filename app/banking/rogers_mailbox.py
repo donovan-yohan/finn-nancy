@@ -18,7 +18,10 @@ from ..config import Settings, get_settings
 from ..db import engine, repo_rogers_alerts as repo
 from .client import BankingError
 from .rogers_imap import BoundedIMAP, fetch_message, search_uids
-from .rogers_message import Alert, AlertFormat, MessageRejected, MessageRetry, RogersHtmlAlertFormat, parse_message
+from .rogers_message import (
+    Alert, ConfiguredHtmlAlertFormat, MessageRejected, MessageRetry, PurchaseAlertFormat,
+    RogersHtmlAlertFormat, parse_message,
+)
 from .secrets import private_read
 
 POLL_SECONDS = 60
@@ -49,7 +52,7 @@ class EmailAlertIntake(BaseModel):
     password: SecretStr = Field(repr=False)
     folder: str = Field(default='INBOX', pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:/\-]{0,100}$')
     card_accounts: dict[str, int] = Field(default_factory=dict, max_length=64, repr=False)
-    format: AlertFormat | RogersHtmlAlertFormat = Field(repr=False)
+    format: PurchaseAlertFormat = Field(repr=False)
 
     @field_validator('password')
     @classmethod
@@ -67,14 +70,23 @@ class EmailAlertIntake(BaseModel):
         return value
 
     @property
-    def source_key(self):
+    def source_scope(self):
         fmt = self.format
         folder = 'INBOX' if self.folder.upper() == 'INBOX' else self.folder
-        source = [self.host.lower().rstrip('.'), self.port, self.username, folder,
-                  fmt.sender, fmt.recipient, fmt.signing_domain]
-        # A different parser must not inherit an epoch of terminal plaintext rejections.
-        if isinstance(fmt, RogersHtmlAlertFormat):
-            source.append(fmt.profile)
+        scope = (self.host.lower().rstrip('.'), self.port, self.username, folder,
+                 fmt.sender, fmt.recipient, fmt.signing_domain)
+        # A different parser must not inherit terminal plaintext rejections.
+        if isinstance(fmt, (RogersHtmlAlertFormat, ConfiguredHtmlAlertFormat)):
+            scope += (fmt.profile,)
+        return scope
+
+    @property
+    def source_key(self):
+        source = self.source_scope
+        if isinstance(self.format, ConfiguredHtmlAlertFormat):
+            fmt = self.format
+            # A changed match criterion cannot share progress past old rejections.
+            source += (fmt.template_revision, fmt.subject, fmt.body_template)
         identity = json.dumps(source, separators=(',', ':'))
         return hashlib.sha256(identity.encode()).hexdigest()
 
@@ -87,8 +99,17 @@ class EmailAlertsConfig(BaseModel):
 
     @model_validator(mode='after')
     def unique_sources(self):
-        if len({intake.source_key for intake in self.intakes}) != len(self.intakes):
+        if len({intake.source_scope for intake in self.intakes}) != len(self.intakes):
             raise ValueError('duplicate mailbox intake scope')
+        html_routes = {}
+        for intake in self.intakes:
+            fmt = intake.format
+            if isinstance(fmt, (RogersHtmlAlertFormat, ConfiguredHtmlAlertFormat)):
+                route = (fmt.sender, fmt.recipient, fmt.subject)
+                # Signature admission and the evidence key bind this exact domain.
+                authority = (fmt.profile, fmt.signing_domain)
+                if html_routes.setdefault(route, authority) != authority:
+                    raise ValueError('overlapping HTML intake profiles or signing domains')
         return self
 
 
