@@ -17,12 +17,16 @@ def test_hosted_link_server_consumes_its_own_token_once(household_db, tmp_path):
     public = 'generated-public-' + secrets.token_hex(12)
     access = 'generated-access-' + secrets.token_hex(12)
     calls = []
+    link_history_requests = []
     def provider(req):
         body = json.loads(req.content)
         calls.append(req.url.path)
         if req.url.path == '/link/token/create':
             assert body['hosted_link']['completion_redirect_uri'] == 'http://banking.example.invalid/connections'
             assert body['user']['client_user_id'].endswith(':member:1')
+            assert body['products'] == ['transactions']
+            link_history_requests.append(body.get('transactions'))
+            assert 'access_token' not in body
             assert 'webhook' not in body
             return httpx.Response(200,json={'link_token':link,'hosted_link_url':'https://secure.plaid.com/hl/generated','expiration':'2099-01-01T00:00:00Z'})
         if req.url.path == '/link/token/get':
@@ -43,6 +47,7 @@ def test_hosted_link_server_consumes_its_own_token_once(household_db, tmp_path):
         strict_local=lambda:False,read_only=lambda:False,transport=httpx.MockTransport(provider))
     service.consent(1, granted=True,version=CONSENT_VERSION)
     started = service.start_link(member_id=1,browser='generated-browser')
+    assert link_history_requests == [{'days_requested': 730}]
     assert set(started)=={'session_id','hosted_link_url'}
     assert service.browser_links('generated-browser')[0]['session_id']==started['session_id']
     assert service.browser_links('another-browser')==[]

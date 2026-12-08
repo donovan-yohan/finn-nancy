@@ -98,6 +98,7 @@
     <div class="household-consent-body" data-scope="consent-{{ m.id }}">
       {% if not overview.network_allowed %}<p class="fn-muted">Bank connections are not available yet. You can still add household members.</p>{% endif %}
       <p>{{ overview.consent_text }}</p>
+      <p class="form-text">Finn Nancy requests up to {{ overview.initial_history_days }} days of transactions for a new connection. Your bank may provide less.</p>
       <p class="form-text">Select the bank and accounts in Plaid, then return here and check the connection for {{ member_label }}.</p>
       <div class="fn-actions">
       {% if m.consented %}<p>Current consent saved for {{ member_label }}.</p><button class="btn btn-primary" type="button" data-action="link" data-member-id="{{ m.id }}" data-focus-key="link-{{ m.id }}"{% if not overview.network_allowed or local_read_only %} disabled{% endif %}>Connect bank for {{ member_label }}</button>

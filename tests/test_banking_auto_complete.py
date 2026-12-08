@@ -238,7 +238,19 @@ def test_repair_completes_from_current_shape_without_new_token(banking):
         conn.execute("UPDATE bank_link_sessions SET state='exited'")
         ident = conn.execute('''INSERT INTO bank_connections(member_id,item_id,token_ref,consent_version,state)
             VALUES (1,'generated-item',?,?,'needs_repair')''', (ref, CONSENT_VERSION)).lastrowid
+
+    repair_requests = []
+
+    def repair_provider(request):
+        if request.url.path == '/link/token/create':
+            repair_requests.append(json.loads(request.content))
+        return provider(request)
+
+    service.transport = httpx.MockTransport(repair_provider)
     started = service.start_link(member_id=1, browser='generated-browser', connection_id=ident)
+    [repair_request] = repair_requests
+    assert repair_request['access_token'] == ACCESS
+    assert 'transactions' not in repair_request and 'products' not in repair_request
     repaired = succeeded(public=None, session='generated-session-repair')
     provider.sessions = [repaired]
     result = service.finish_link(started['session_id'], browser='generated-browser')
