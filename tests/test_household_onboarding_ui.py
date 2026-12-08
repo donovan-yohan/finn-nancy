@@ -17,6 +17,7 @@ def render(**updates):
         'members': [], 'connections': [], 'accounts': [],
         'consent_version': 'synthetic-consent-v7',
         'consent_text': 'Authorize selected accounts for this household.',
+        'initial_history_days': 730,
         'network_allowed': False, 'read_only': False,
         'setup': {'state': 'disabled', 'ready': False,
                   'message': 'Bank connections are disabled. Ask the operator to enable access.'},
@@ -292,6 +293,7 @@ def test_real_backend_router_renders_empty_then_named_household_without_provider
         assert len(set(ids)) == 2
         page = client.get('/connections')
         assert 'Add family member' in page.text
+        assert 'requests up to 730 days of transactions for a new connection. Your bank may provide less.' in page.text
         for id_, name in zip(ids, ['Synthetic Avery', 'Synthetic Rowan']):
             assert f'data-member="{id_}"' in page.text
             assert f'Add bank for {name}' in page.text

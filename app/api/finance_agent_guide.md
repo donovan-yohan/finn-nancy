@@ -22,6 +22,8 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 3. **Resolve only supported, authorized cases.** For a split category, inspect its current state digest, submit a proposal with a stable `operation_key`, and use the existing approval form if authorized. A proposal is not an applied change. For feed or statement evidence, match the existing expense when supported; book a new one only if it is a distinct economic event. Leave unclear matches or currencies in review. See [initial history reconciliation](../../docs/INITIAL_RECONCILIATION.md) and the [bank-feed contract](../../docs/BANK_FEED_CONTRACT.md).
 4. **Read back and summarize.** After a write, re-read the exact proposal, split, or evidence association. Report what changed, what remains unresolved, and any action needed from the household. For money totals, give the period, currency, coverage caveats, and contributing rows or report. Accepted-category subtotals are not necessarily all spending.
 
+New Plaid connections request up to 730 days of transaction history. Do not infer coverage from that request or the first sync: the institution may provide less, and older transactions may arrive later. Existing connections are not backfilled by repair. Use statements for missing periods.
+
 ### Read and check
 
 | Request | Use it for |

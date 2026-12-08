@@ -25,6 +25,7 @@ from .secrets import PrivateStore
 logger = logging.getLogger('uvicorn.error.banking')
 
 CONSENT_VERSION = 'plaid-transactions-v1'
+INITIAL_HISTORY_DAYS = 730  # Plaid's maximum when Transactions is first initialized on an Item.
 CONSENT_TEXT = ('I authorize Plaid to access my selected bank accounts and transaction history for this household. '
     'The application sends connection identifiers and requests to Plaid in Production. '
     'Account access and inclusion are separate from economic ownership. Withdraw to stop further requests; '
@@ -261,7 +262,7 @@ class BankingService:
         setup = self.setup()
         return {'members': members, 'connections': connections, 'accounts': accounts, 'consent_version': CONSENT_VERSION,
             'consent_text': CONSENT_TEXT, 'setup': setup, 'network_allowed': setup['ready'],
-            'read_only': self.read_only()}
+            'read_only': self.read_only(), 'initial_history_days': INITIAL_HISTORY_DAYS}
 
     def bind(self, connection_id, provider_account_id, *, account_id=None, included,
              ownership, role, expected_revision, owner_member_id=None, new_name=None, new_kind=None):
@@ -334,6 +335,7 @@ class BankingService:
             payload['access_token']=self.store.get(c['token_ref'])
         else:
             payload['products']=['transactions']
+            payload['transactions'] = {'days_requested': INITIAL_HISTORY_DAYS}
         response = self._post(member_id, '/link/token/create',payload, connection=c, consent_id=consent['id'])
         link = text(response.get('link_token'),2000)
         hosted = text(response.get('hosted_link_url'),4000)

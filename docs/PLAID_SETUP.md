@@ -58,12 +58,18 @@ Turning strict-local mode off also removes that global block for other optional 
 5. For the same joint account observed through two members' connections, intentionally map both to the same ledger account and select primary/secondary roles. Do not create two economic accounts for one shared account.
 6. Sync, then review Bank feed. Sync creates observations, not an automatic booking decision or a complete account statement. Reconcile the period's statements before closing.
 
+For a new connection, Finn Nancy requests up to **730 days** of history. The institution may provide less, and older rows may arrive in later syncs. Repairing or syncing an existing connection does not extend its original history request. Import statements for missing periods rather than disconnecting a working Item just to backfill it.
+
+If sync reports `sync_window_too_large`, the provider window did not fit the app's limit of 50 pages and 25,000 observations. The app does not save a partial window or advance its cursor. Retrying the same oversized window does not backfill it; use statement imports to cover missing periods while the sync issue is investigated.
+
 See [bank-feed accounting](BANK_FEED_CONTRACT.md) for reviewed booking and evidence rules.
 
 <details>
 <summary>Hosted Link, OAuth, and webhooks: what this app actually sends</summary>
 
 Finn Nancy sends a `hosted_link` object with `completion_redirect_uri` in `/link/token/create`. It saves the Link token privately and checks `/link/token/get` on the server before exchanging a verified public token. It does not trust a public token supplied by the browser.
+
+New connections set [`transactions.days_requested`](https://plaid.com/docs/api/link/#link-token-create-request-transactions-days-requested) to `730` when creating the Link token. Repair requests use update mode with the existing access token; they do not request a new history window.
 
 There is **no public webhook requirement** in this implementation. Plaid recommends webhooks for Hosted Link, but also documents polling via `/link/token/get`; Finn Nancy uses that server-verification path. Do not open public ingress or add an invented webhook setting.
 
