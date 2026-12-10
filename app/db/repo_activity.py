@@ -255,6 +255,11 @@ def _match_names(*values) -> set[str]:
     return exact
 
 
+def _independent_merchant(value: str | None, descriptor: str) -> str:
+    merchant = " ".join((value or "").split())
+    return merchant if merchant.casefold() != " ".join(descriptor.split()).casefold() else ""
+
+
 def _read_sources(conn, start, end, home_currency, states):
     ledger = {}
     window = {"start": start or "0001-01-01", "end": end or "9999-12-31"}
@@ -278,8 +283,8 @@ def _read_sources(conn, start, end, home_currency, states):
         if row["source"] == "bank_feed":
             # Booking stores the bank descriptor in the ledger. Activity links
             # to its existing private record instead of newly republishing it.
-            merchant = row["counterparty"] if row["counterparty"].strip().casefold() != row["description"].strip().casefold() else ""
-            record["description"] = " ".join(merchant[:160].split()) or "Plaid transaction"
+            merchant = _independent_merchant(row["counterparty"], row["description"])
+            record["description"] = merchant[:160].rstrip() or "Plaid transaction"
             record["counterparty"] = ""
         ledger[row["id"]] = record
 
@@ -313,13 +318,11 @@ def _read_sources(conn, start, end, home_currency, states):
                 and row["binding_id"] == row["accepted_binding_id"]):
             continue
         raw = row["description"]
-        merchant = row["merchant"] if isinstance(row["merchant"], str) else ""
-        separate_merchant = merchant if merchant.strip().casefold() != raw.strip().casefold() else ""
-        display = " ".join(separate_merchant[:160].split())
+        separate_merchant = _independent_merchant(row["merchant"], raw)
+        display = separate_merchant[:160].rstrip()
         record = _base({**dict(row), "description": display or "Plaid transaction", "flow_kind": "unknown"}, "plaid",
                        _fingerprint("plaid:v2", row["incarnation"], row["observation_id"], row["binding_id"],
                                     row["association_epoch"], row["revocation_epoch"], row["excluded"]), states)
-        record["names"] = _match_names(merchant)
         ordinary = _primary(row["suggestion_json"]) in _PLAID_PURCHASE_PRIMARY
         signal = "explicit" if _PURCHASE.match(raw) else ("ordinary" if ordinary else "")
         # A private descriptor without an independent merchant must resolve to
@@ -327,6 +330,9 @@ def _read_sources(conn, start, end, home_currency, states):
         knowledge_text = separate_merchant or _PURCHASE.sub("", raw, count=1)
         reason = _staged_spending(record, home_currency=home_currency, claims=claims, movement_text=raw,
                                   merchant_text=knowledge_text, signal=signal, require_confirmed=not separate_merchant)
+        # Reuse exactly the basis that admitted the row as spending. A private
+        # unconfirmed descriptor (including migration 049 evidence) is not a key.
+        record["names"] = _match_names(knowledge_text if reason == "household_purchase" else separate_merchant)
         _finish_staged(record, ref, reason)
         staged.append(record)
     return list(ledger.values()) + staged
@@ -390,9 +396,24 @@ def _finish_staged(record, ref, reason):
         record["contribution_cents"] = -record["amount_cents"]
 
 
-def _overlap(rows, home_currency):
+# A candidate bucket represents zero, one ID, or at least two distinct IDs.
+# Combining summaries is exact for uniqueness, even when the same row matches
+# multiple merchant/date paths. Never enumerate a cross product of tied rows.
+_MANY = object()
+
+
+def _union_candidate(one, other):
+    if one is None:
+        return other
+    if other is None or one == other:
+        return one
+    return _MANY
+
+
+def _overlap(rows, home_currency, *, start="", end=""):
     """Conservatively hold unlinked evidence, without pretending it is merged."""
     blocks = defaultdict(list)
+    days = {}
     for row in rows:
         if (row["account_id"] is not None and row["currency"] == home_currency
                 and row.get("account_currency", home_currency) == home_currency
@@ -401,70 +422,102 @@ def _overlap(rows, home_currency):
                 and row.get("review_disposition", "active") == "active" and row.get("match_status") != "ignored"
                 and row["amount_cents"] != 0):
             blocks[row["account_id"], row["amount_cents"]].append(row)
+
+    def nearby(when):
+        if when not in days:
+            days[when] = tuple(_cutoff(when, shift) for shift in range(-3, 4))
+        return days[when]
+
     for block in blocks.values():
-        by_date = defaultdict(list)
         kinds = {row["source_kind"] for row in block}
         if len(kinds) == 1:
             continue
-        for row in block:
-            by_date[row["posted_on"], row["source_kind"]].append(row)
-        alias_by_date = defaultdict(list)
-        for canonical in block:
-            for source, when, names in canonical["overlap_aliases"]:
-                alias_by_date[when].append((canonical, source, names))
-        ledger_incoming = defaultdict(int)
-        candidates = {}
-        for row in block:
-            if row["source_kind"] == "ledger":
-                continue
-            peers = []
-            for shift in range(-3, 4):
-                day = _cutoff(row["posted_on"], shift)
-                for kind in kinds - {row["source_kind"]}:
-                    for peer in by_date.get((day, kind), ()):
-                        same_merchant = bool(row["names"] & peer["names"])
-                        if shift == 0 or same_merchant:
-                            peers.append((peer, same_merchant and shift == 0))
-            seen = {peer["activity_id"] for peer, _ in peers}
-            for shift in range(-3, 4):
-                day = _cutoff(row["posted_on"], shift)
-                for canonical, source, names in alias_by_date.get(day, ()):
-                    if source != row["source_kind"] and row["names"] & names and canonical["activity_id"] not in seen:
-                        # This proves a possible copy, not an exact direct ledger match.
-                        peers.append((canonical, False))
-                        seen.add(canonical["activity_id"])
-            for peer, _ in peers:
-                if peer["source_kind"] == "ledger":
-                    ledger_incoming[peer["id"]] += 1
-            candidates[row["activity_id"]] = peers
+        subjects = {row["activity_id"]: row for row in block}
+        by_date, by_name, aliases = {}, {}, {}
 
-        # A canonical row owns its report contribution, even if the feed/line
-        # has better-looking descriptive text. Multiple staged rows never merge.
-        for row in block:
-            peers = candidates.get(row["activity_id"], [])
-            if not peers:
+        def record(index, key, subject):
+            index[key] = _union_candidate(index.get(key), subject)
+
+        for subject, row in subjects.items():
+            kind, when = row["source_kind"], row["posted_on"]
+            record(by_date, (kind, when), subject)
+            for name in row["names"]:
+                record(by_name, (kind, when, name), subject)
+            for alias_kind, alias_date, names in row["overlap_aliases"]:
+                for name in names:
+                    record(aliases, (alias_kind, alias_date, name), subject)
+
+        def named(index, kind, when, names, current=None):
+            for day in nearby(when):
+                for name in names:
+                    current = _union_candidate(current, index.get((kind, day, name)))
+                    if current is _MANY:
+                        return current
+            return current
+
+        def direct(row, kind):
+            return named(by_name, kind, row["posted_on"], row["names"], by_date.get((kind, row["posted_on"])))
+
+        def canonical_peer(row):
+            candidate = direct(row, "ledger")
+            for source in ("plaid", "statement"):
+                if source != row["source_kind"] and candidate is not _MANY:
+                    candidate = named(aliases, source, row["posted_on"], row["names"], candidate)
+            return candidate
+
+        def sole_incoming(canonical):
+            # A ledger alias can be farther from the displayed month than the
+            # direct duplicate window. Do not suggest an exact match unless
+            # every date that could supply a competing claim was actually read.
+            for when in (canonical["posted_on"], *(when for _, when, _ in canonical["overlap_aliases"])):
+                extent = nearby(when)
+                if (start and extent[0] < start) or (end and extent[-1] > end):
+                    return None
+            possible = None
+            for kind in kinds - {"ledger"}:
+                possible = _union_candidate(possible, direct(canonical, kind))
+                for source, when, names in canonical["overlap_aliases"]:
+                    if source != kind and possible is not _MANY:
+                        possible = named(by_name, kind, when, names, possible)
+                if possible is _MANY:
+                    return None
+            return possible
+
+        # A canonical row owns its report contribution. Multiple staged rows
+        # never merge, and a preference needs reciprocal uniqueness.
+        incoming = {}
+        for subject, row in subjects.items():
+            kind = row["source_kind"]
+            if kind == "ledger":
                 continue
-            canonical = [(peer, exact) for peer, exact in peers if peer["source_kind"] == "ledger"]
-            if canonical:
-                if len(canonical) == 1 and len(peers) == 1:
-                    peer, exact = canonical[0]
-                    if (exact and ledger_incoming[peer["id"]] == 1 and not peer["wrong"]
-                            and row["contribution_reason"] not in {"changed_linked_source"}):
-                        row["suggestions"].append({"kind": "match", "activity_id": peer["activity_id"],
-                            "href": f"/txn/{peer['id']}/edit", "reason": "Exact account, date, amount and merchant"})
+            peer_kind = "statement" if kind == "plaid" else "plaid"
+            staged = direct(row, peer_kind)
+            canonical = canonical_peer(row)
+            if canonical is not None:
+                if staged is None and canonical is not _MANY:
+                    peer = subjects[canonical]
+                    if (row["posted_on"] == peer["posted_on"] and not row["names"].isdisjoint(peer["names"])
+                            and not peer["wrong"] and row["contribution_reason"] != "changed_linked_source"):
+                        if canonical not in incoming:
+                            incoming[canonical] = sole_incoming(peer)
+                        if incoming[canonical] == subject:
+                            row["suggestions"].append({"kind": "match", "activity_id": peer["activity_id"],
+                                "href": f"/txn/{peer['id']}/edit", "reason": "Exact account, date, amount and merchant"})
                 _hold(row, "possible_ledger_copy")
                 continue
-            if len(peers) == 1:
-                peer, exact = peers[0]
-                if (exact and len(candidates.get(peer["activity_id"], ())) == 1):
-                    statement = row if row["source_kind"] == "statement" else peer
+            if staged is None:
+                continue
+            if staged is not _MANY:
+                peer = subjects[staged]
+                if (row["posted_on"] == peer["posted_on"] and not row["names"].isdisjoint(peer["names"])
+                        and direct(peer, kind) == subject and canonical_peer(peer) is None):
+                    statement = row if kind == "statement" else peer
                     if statement["contribution_cents"] is not None and not statement["wrong"]:
                         if row is statement:
                             continue
                         _hold(row, "possible_statement_copy")
                         continue
             _hold(row, "ambiguous_overlap")
-
 
 def _hold(row, reason):
     # Preserve more specific intrinsic reasons (pending/currency/secondary/etc.)
@@ -504,7 +557,7 @@ def query(conn, *, home_currency, month=None, mode="all", contributors="", triag
     lo, hi = _cutoff(date_from, -6), _cutoff(date_to, 6)
     states = _review_states(conn, lo, hi)
     rows = _read_sources(conn, lo, hi, home_currency, states)
-    _overlap(rows, home_currency)
+    _overlap(rows, home_currency, start=lo, end=hi)
     current = {(row["activity_id"], row["revision"]) for row in rows} if include_follow_up else set()
     related = {}
     if include_follow_up:

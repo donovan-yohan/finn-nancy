@@ -181,6 +181,9 @@ def _stage_transaction_first_plaid(root: Path) -> None:
             'merchant_name': 'Generated cafe', 'name': 'POS PURCHASE Generated private merchant descriptor',
         }], 'modified': [], 'removed': [], 'next_cursor': 'generated-browser-cursor', 'has_more': False})
 
+    # macOS's /var alias is not an admissible ancestor for the private store.
+    # Canonicalize the test caller, not the service's production guard.
+    root = root.resolve(strict=True)
     credentials = root / 'credentials.json'
     credentials.write_text(json.dumps({'client_id': secrets.token_hex(12), 'secret': secrets.token_hex(24)}))
     credentials.chmod(0o600)

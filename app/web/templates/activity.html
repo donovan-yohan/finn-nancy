@@ -11,19 +11,13 @@
 <p role="status">{{ 'Review saved.' if transactions else 'Activity changed since this review was saved.' }}</p>
 {% else %}
 {% if activity_projection is defined %}
-{% if resumed %}
-<form id="private-activity-modes" action="/activity/resume" method="post">
-  {% for name, value in private_resume_fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
-</form>
-{% endif %}
-{% set mode_form = 'private-activity-modes' if resumed else 'activity-filters' %}
 {# Keep Enter in Search bound to applying filters, not the first mode button. #}
-{% if not resumed %}<button type="submit" form="activity-filters" hidden>Apply filters</button>{% endif %}
+<button type="submit" form="activity-filters" hidden>Apply filters</button>
 <nav class="fn-actions activity-modes" aria-label="Activity mode">
-  <button class="btn btn-outline-secondary" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="all"{% if activity_projection.mode == 'all' and not filters.triage %} aria-current="true"{% endif %}>All</button>
-  <button class="btn btn-outline-secondary" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="confirmed"{% if activity_projection.mode == 'confirmed' and not filters.triage %} aria-current="true"{% endif %}>Confirmed only</button>
-  <button class="btn btn-link" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="flagged"{% if filters.triage == 'flagged' %} aria-current="true"{% endif %}>Flagged</button>
-  <button class="btn btn-link" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="wrong"{% if filters.triage == 'wrong' %} aria-current="true"{% endif %}>Marked wrong</button>
+  <button class="btn btn-outline-secondary" type="submit" form="activity-filters" formaction="{{ private_mode_action or '/activity' }}" name="selection" value="all"{% if activity_projection.mode == 'all' and not filters.triage %} aria-current="true"{% endif %}>All</button>
+  <button class="btn btn-outline-secondary" type="submit" form="activity-filters" formaction="{{ private_mode_action or '/activity' }}" name="selection" value="confirmed"{% if activity_projection.mode == 'confirmed' and not filters.triage %} aria-current="true"{% endif %}>Confirmed only</button>
+  <button class="btn btn-link" type="submit" form="activity-filters" formaction="{{ private_mode_action or '/activity' }}" name="selection" value="flagged"{% if filters.triage == 'flagged' %} aria-current="true"{% endif %}>Flagged</button>
+  <button class="btn btn-link" type="submit" form="activity-filters" formaction="{{ private_mode_action or '/activity' }}" name="selection" value="wrong"{% if filters.triage == 'wrong' %} aria-current="true"{% endif %}>Marked wrong</button>
 </nav>
 {% if filters.month or filters.contributors %}
 <p class="tx-scope">{{ filters.month }}{% if not filters.month %}Spending{% endif %} · <a href="/activity">Clear scope</a></p>
@@ -34,9 +28,11 @@
 <details class="fn-disclosure activity-cohort-filters"{% if filters.q or filters.account_id or filters.category_id or filters.date_from or filters.date_to or filters.flow_kind %} open{% endif %}>
   <summary>Search and filters</summary>
 {% endif %}
-<form id="activity-filters" class="tx-filters"{% if resumed %} action="/activity/save-view" method="post"
-      {% else %} action="/activity" method="get" hx-get="/transactions" hx-target="#tx" hx-swap="innerHTML"
-      hx-trigger="submit, change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms"{% endif %}>
+<form id="activity-filters" class="tx-filters"
+      {% if private_filter_action %}action="{{ private_filter_action }}" method="post" hx-post="{{ private_filter_action }}"
+      {% else %}action="/activity" method="get" hx-get="/transactions"{% endif %}
+      hx-target="#tx" hx-swap="innerHTML"
+      hx-trigger="{% if not private_filter_action %}submit, {% endif %}change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms">
   <div class="tx-toolbar">
     <div class="tx-search-field">
       <label class="visually-hidden" for="activity-search">Search transactions</label>
@@ -44,7 +40,7 @@
       <input class="form-control tx-search" id="activity-search" type="search" name="q" value="{{ filters.q }}"
              placeholder="Search description or merchant">
     </div>
-    {% if not resumed %}<button class="btn btn-outline-secondary" type="submit">Apply filters</button>{% endif %}
+    <button class="btn btn-outline-secondary" type="submit">Apply filters</button>
     <a class="btn btn-link" href="/activity">Clear filters</a>
     {% if can_manage_views and not save_error and can_save_query|default(true) %}
     <button class="btn btn-outline-secondary" formaction="/activity/save-view" formmethod="post" type="submit"{% if resumed %} autofocus{% endif %}>Save filters for household…</button>
@@ -84,14 +80,16 @@
         <input class="form-control" id="filter-date_to" type="date" name="date_to" value="{{ filters.date_to }}" aria-describedby="activity-date-error">
         <p class="fn-feedback" id="activity-date-error" hidden>From must be on or before To.</p>
       </div>
+      {% if not (filters.mode or filters.triage or filters.contributors) %}
       <label class="fn-check tx-filter-wide" for="filter-semantic-review">
         <input class="form-check-input" id="filter-semantic-review" type="checkbox" name="semantic_review" value="1"{% if filters.semantic_review %} checked{% endif %}>
         Needs accounting review
       </label>
+      {% endif %}
     </div>
   </details>
   {% for field in ("month", "mode", "contributors", "triage") %}
-    {% if not resumed and filters[field] %}<input type="hidden" name="{{ field }}" value="{{ filters[field] }}">{% endif %}
+    {% if not private_filter_action and filters[field] %}<input type="hidden" name="{{ field }}" value="{{ filters[field] }}">{% endif %}
   {% endfor %}
   {% if filters.report_bucket %}<input type="hidden" name="report_bucket" value="{{ filters.report_bucket }}">{% endif %}
   {% if filters.category_resolution %}<input type="hidden" name="category_resolution" value="accepted">{% endif %}

@@ -27,9 +27,7 @@ def unique_fields(fields):
     return values
 
 
-async def view_form_fields(request: Request):
-    if get_settings().read_only:
-        raise HTTPException(403, 'This workspace is read-only.')
+async def view_read_fields(request: Request):
     origin = f'{request.url.scheme}://{request.url.netloc}'
     same_origin = request.headers.getlist('origin') == [origin] and request.headers.get('sec-fetch-site') != 'cross-site'
     if not is_api_request(request) and not same_origin:
@@ -39,6 +37,12 @@ async def view_form_fields(request: Request):
             return unique_fields(form)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+async def view_form_fields(request: Request):
+    if get_settings().read_only:
+        raise HTTPException(403, 'This workspace is read-only.')
+    return await view_read_fields(request)
 
 
 @router.post('/activity/save-view', response_class=HTMLResponse)

@@ -294,6 +294,12 @@ def test_local_category_suggestion_is_proven_and_conflicts_abstain(banking, monk
     assert hint["category_id"] == category and hint["claim_ids"] == [claim]
     assert not plaid["confirmed"]
     with engine.write_tx(service.db_path) as conn:
+        neighbor = _statement(conn, "13", "POS PURCHASE Generated Cafe", -1789, account=account)
+    overlap = _summary(client)
+    assert overlap["spending_cents"] == 2224  # 9.90 and 12.34; both ambiguous offset copies held.
+    assert _row(overlap, private_id)["contribution_reason"] == "ambiguous_overlap"
+    assert _row(overlap, neighbor)["contribution_reason"] == "ambiguous_overlap"
+    with engine.write_tx(service.db_path) as conn:
         alternative = _ledger(conn, "02", "Generated Cafe other visit", -990, account=account)
         alt_id = int(alternative.split(":")[1])
         conn.execute("UPDATE transaction_splits SET category_id=? WHERE transaction_id=?", (other, alt_id))
@@ -501,7 +507,7 @@ def test_cancelled_private_filter_stays_post_only_through_mode_and_review(empty_
     prepared = client.post("/activity/save-view", headers=ORIGIN, data={"q": private})
     fields = preview_fields(prepared, "/activity/resume")
     resumed = client.post("/activity/resume", headers=ORIGIN, data=fields)
-    assert resumed.status_code == 200 and "private-activity-modes" in resumed.text
+    assert resumed.status_code == 200 and 'action="/activity/filter" method="post" hx-post="/activity/filter"' in resumed.text
     assert 'hx-get="/transactions"' not in resumed.text
     import re
     assert not re.search(r'(?:href|hx-get|action|formaction)="[^"]*[?&]q=', resumed.text)
@@ -533,3 +539,168 @@ def test_cancelled_private_filter_stays_post_only_through_mode_and_review(empty_
         assert not response.request.url.query
         assert not re.search(r'(?:href|hx-get|action|formaction)="[^"]*[?&]q=', response.text)
     assert private not in caplog.text and "private+search" not in caplog.text
+
+
+def test_provider_merchant_whitespace_duplicate_stays_private_before_and_after_booking(banking, monkeypatch, tmp_path):
+    service, connection, _, pages, _ = banking
+    client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
+    raw = "POS PURCHASE Generated legacy private"
+    pages[0]["added"] = [
+        bank_row(name=raw, merchant_name="pos  purchase Generated\u00a0legacy    private"),
+        bank_row(transaction_id="generated-independent", name="POS PURCHASE Generated private separate descriptor",
+                 merchant_name="Generated independent shop", amount=23.45),
+    ]
+    service.sync(connection)
+    rows = _summary(client)["rows"]
+    duplicate = next(row for row in rows if row["amount_cents"] == -1234)
+    assert duplicate["description"] == "Plaid transaction" and duplicate["contribution_cents"] is None
+    assert next(row for row in rows if row["amount_cents"] == -2345)["description"] == "Generated independent shop"
+    for row in rows:
+        plan = service.review_plan(row["id"])
+        assert service.decide(row["id"], fingerprint=plan["fingerprint"], operation_key=f"generated:book:{row['id']}",
+                              action="new", flow_kind="purchase", reason="Generated reviewed purchase")["status"] == "booked"
+    booked = _summary(client)["rows"]
+    assert {row["description"] for row in booked} == {"Plaid transaction", "Generated independent shop"}
+    assert all(row["source_kind"] == "ledger" and row["counterparty"] == "" for row in booked)
+    assert "legacy private" not in client.get(f"/activity?month={MONTH}").text.casefold()
+
+
+def test_overlap_uses_bounded_buckets_for_dense_ties():
+    from app.db.repo_activity import _overlap
+
+    class MeteredRow(dict):
+        reads = 0
+
+        def __getitem__(self, key):
+            if key in {"names", "activity_id", "source_kind"}:
+                type(self).reads += 1
+            return super().__getitem__(key)
+
+    def row(source, id, cents, name="Generated repeated tie"):
+        return MeteredRow(source_kind=source, activity_id=f"{source}:{id}", id=id, posted_on=f"{MONTH}-20",
+            account_id=1, currency="CAD", amount_cents=-cents, contribution_cents=cents,
+            contribution_reason="purchase_marker", names={name}, overlap_aliases=[], wrong=False, suggestions=[])
+
+    count = 1000
+    ties = [row(source, index, 995) for source in ("plaid", "statement") for index in range(1, count + 1)]
+    stmt, plaid = row("statement", 2001, 222), row("plaid", 2001, 222)
+    distinct = [row("statement", index, 333) for index in (2002, 2003)]
+    _overlap(ties + [stmt, plaid] + distinct, "CAD")
+    assert MeteredRow.reads < 16 * len(ties)
+    assert all(item["contribution_reason"] == "ambiguous_overlap" and item["contribution_cents"] is None for item in ties)
+    assert stmt["contribution_cents"] == 222 and plaid["contribution_reason"] == "possible_statement_copy"
+    assert [item["contribution_cents"] for item in distinct] == [333, 333]
+
+
+def test_match_suggestion_abstains_when_accepted_alias_can_reach_past_month_window(banking, monkeypatch, tmp_path):
+    service, connection, account, pages, _ = banking
+    client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
+    pages[0]["added"] = [bank_row(date="2026-07-07", name="POS PURCHASE Generated Cafe")]
+    service.sync(connection)
+    with engine.write_tx(service.db_path) as conn:
+        canonical = _ledger(conn, "30", "Generated Cafe", -1234, account=account)
+        candidate = _statement(conn, "30", "POS PURCHASE Generated Cafe", -1234, account=account)
+        competitor = _statement(conn, "07", "POS PURCHASE Generated Cafe competitor", -1234, account=account)
+        conn.execute("UPDATE statement_lines SET posted_on='2026-07-07',raw_description='POS PURCHASE Generated Cafe' WHERE id=?",
+                     (int(competitor.split(":")[1]),))
+        _ledger(conn, "30", "Generated unique market", -2999, account=account)
+        control = _statement(conn, "30", "POS PURCHASE Generated unique market", -2999, account=account)
+    subject = service.feed()[0]["id"]
+    plan = service.review_plan(subject)
+    assert service.decide(subject, fingerprint=plan["fingerprint"], operation_key="generated:alias-month-end",
+        action="match", transaction_id=int(canonical.split(":")[1]), reason="Generated accepted offset date")["status"] == "matched"
+    monthly = _summary(client)
+    assert _row(monthly, candidate)["contribution_reason"] == "possible_ledger_copy"
+    assert not _row(monthly, candidate)["suggestions"]
+    assert _row(monthly, control)["suggestions"][0]["kind"] == "match"
+    from app.db import repo_activity
+    with engine.read_conn(service.db_path) as conn:
+        unfiltered = repo_activity.query(conn, home_currency="CAD")
+    assert not _row(unfiltered, candidate)["suggestions"]
+    assert _row(unfiltered, competitor)["contribution_reason"] == "possible_ledger_copy"
+
+
+def test_open_saved_view_keeps_review_private_through_continuation(empty_db, tmp_path, monkeypatch, caplog):
+    import logging
+    from urllib.parse import unquote_plus
+    from tests.test_activity_views import continuation, save
+
+    caplog.set_level(logging.INFO, logger="uvicorn.error.requests")
+    client = _client(empty_db, monkeypatch, tmp_path / "data")
+    client.headers.update(ORIGIN)
+    client.follow_redirects = False
+    with engine.write_tx(empty_db) as conn:
+        _account(conn, 2, "Generated statement card")
+        last = _statement(conn, "01", "POS PURCHASE Generated private store", -1800)
+        for index in range(50):
+            _statement(conn, "12", f"POS PURCHASE Generated private store {index}", -100)
+    q = "gEnErAtEd PrIvAtE sToRe"
+    url = save(client, q=q)
+    assert q not in unquote_plus(url)
+    opened = client.get(url)
+    assert opened.status_code == 200
+    link = continuation(opened)
+    assert link.startswith(url + "?cursor=") and q not in unquote_plus(link)
+    page = client.get(link)
+    assert page.status_code == 200
+    fields = _wrong_form(page.text)
+    assert fields["activity_id"] == last
+    assert fields["destination"] == "private_resume" and not fields["scope"]
+    assert not any(q in value for value in fields.values())
+    receipt = client.post("/activity/review", data=fields)
+    assert receipt.status_code == 200 and "location" not in receipt.headers and not receipt.request.url.query
+    assert q not in unquote_plus(receipt.text) and "Undo mark wrong" in receipt.text
+    assert _row(_summary(client, triage="wrong"), last)["wrong"]
+    undone = client.post("/activity/review", data=_review_form(receipt.text, "undo_wrong"))
+    assert undone.status_code == 200 and "Undo mark wrong" not in undone.text
+    assert _summary(client, triage="wrong")["rows"] == []
+    assert '"route":"/activity/review"' in caplog.text and q not in unquote_plus(caplog.text)
+
+
+def test_semantic_review_respects_month_and_rejects_incompatible_selection(empty_db, tmp_path, monkeypatch):
+    client = _client(empty_db, monkeypatch, tmp_path / "data")
+    with engine.write_tx(empty_db) as conn:
+        _account(conn, 1, "Generated statement card")
+        _ledger(conn, "22", "Generated June unresolved", -100, flow="unknown")
+        july = _ledger(conn, "23", "Generated July unresolved", -200, flow="unknown")
+        conn.execute("UPDATE transactions SET posted_on='2026-07-23' WHERE id=?", (int(july.split(":")[1]),))
+    filters = {"month": "2026-07", "semantic_review": "1"}
+    for path in ("/activity", "/transactions"):
+        scoped = client.get(path, params=filters)
+        assert scoped.status_code == 200 and "Generated July unresolved" in scoped.text
+        assert "Generated June unresolved" not in scoped.text and 'aria-label="Activity mode"' not in scoped.text
+        for incompatible in ({"mode": "confirmed"}, {"contributors": "1"}, {"triage": "wrong"}, {"month": "2026-13"}):
+            refused = client.get(path, params=filters | incompatible)
+            assert refused.status_code == 400
+    scoped = client.get("/activity", params={"month": "2026-07", "mode": "confirmed"})
+    assert 'id="filter-semantic-review"' not in scoped.text
+
+
+def test_statement_match_lifetime_rejects_aba_without_breaking_exact_replay(empty_db, tmp_path, monkeypatch):
+    from app.db import repo_statements
+
+    client = _client(empty_db, monkeypatch, tmp_path / "data")
+    with engine.write_tx(empty_db) as conn:
+        _account(conn, 2, "Generated statement card")
+        ledger = _ledger(conn, "12", "Generated ledger copy", -1800, account=2)
+        alternate = _ledger(conn, "12", "Generated different ledger copy", -1800, account=2)
+        subject = _statement(conn, "12", "POS PURCHASE Generated store", -1800)
+    shown = _row(_summary(client), subject)
+    assert _command(client, shown, "flag", "generated:flag-before-match").status_code == 200
+    stale = _row(_summary(client), subject)
+    with engine.write_tx(empty_db) as conn:
+        repo_statements.set_match(conn, shown["id"], status="unmatched")
+    assert _row(_summary(client), subject)["revision"] == stale["revision"]
+    with engine.write_tx(empty_db) as conn:
+        first_id, second_id = (int(value.split(":")[1]) for value in (ledger, alternate))
+        repo_statements.set_match(conn, shown["id"], status="matched", transaction_id=first_id)
+        matched = conn.execute("SELECT revision FROM activity_subject_incarnations WHERE statement_line_id=?", (shown["id"],)).fetchone()[0]
+        repo_statements.set_match(conn, shown["id"], status="matched", transaction_id=second_id)
+        repo_statements.set_match(conn, shown["id"], status="matched", transaction_id=first_id)
+        assert conn.execute("SELECT revision FROM activity_subject_incarnations WHERE statement_line_id=?", (shown["id"],)).fetchone()[0] == matched + 2
+        repo_statements.set_match(conn, shown["id"], status="unmatched")
+    assert _command(client, stale, "wrong", "generated:uncommitted-before-match").status_code == 409
+    assert _command(client, shown, "flag", "generated:flag-before-match").status_code == 200
+    refreshed = _row(_summary(client), subject)
+    assert refreshed["revision"] != stale["revision"] and not refreshed["flagged"]
+    assert _command(client, refreshed, "wrong", "generated:fresh-after-match").status_code == 200

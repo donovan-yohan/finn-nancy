@@ -86,5 +86,104 @@ module.exports = async function transactionFirst({cdp, visit, theme, click, scre
     results.push({width, appearance, all: 6500, confirmed: 4000, flag: true, wrong: true, undo: true,
       liveSearchMode: true, plaidOnly: true, recognize: true});
   }
-  return {results};
+  const privateView = await savedViewJourney({cdp, visit, click, screenshot});
+  return {results, privateView};
 };
+
+async function savedViewJourney({cdp, visit, click, screenshot}) {
+  const canary = 'gEnErAtEd MaRkEt';
+  const requests = [];
+  let observe = false;
+  cdp.listeners.push(event => {
+    if (observe && event.method === 'Network.requestWillBeSent') {
+      const {method, url} = event.params.request;
+      if (new URL(url).pathname.startsWith('/activity') || new URL(url).pathname === '/transactions') {
+        requests.push({method, url});
+      }
+    }
+  });
+  const safe = () => assert.deepEqual(requests.filter(({url}) => {
+    const parsed = new URL(url);
+    return parsed.searchParams.has('q') || decodeURIComponent(url.replace(/\+/g, ' ')).includes(canary);
+  }), [], 'Private search escaped in an actual outgoing URL');
+  const allRows = "[...document.querySelectorAll('[data-activity-id]')].map(node=>node.dataset.activityId)";
+  const selected = (mode) => `document.readyState==='complete' && document.querySelector('.activity-modes button[value=${mode}]')?.getAttribute('aria-current')==='true'`;
+  await visit('/activity');
+  observe = true;
+  const saved = await cdp.eval(`(async()=>{
+    const form = new URLSearchParams({q:${JSON.stringify(canary)},date_from:'2026-06-01',date_to:'2026-06-30'});
+    const preview = await fetch('/activity/save-view', {method:'POST',body:form});
+    const doc = new DOMParser().parseFromString(await preview.text(),'text/html');
+    form.set('confirmation',doc.querySelector('#cancel-preview input[name=confirmation]').value);
+    form.set('name','Generated private market view');
+    const created = await fetch('/activity/views', {method:'POST',body:form});
+    return new URL(created.url).pathname;
+  })()`);
+  assert.match(saved, /^\/activity\/views\/[0-9a-f]{32}$/);
+  await visit('/activity');
+  await click('#saved-views > summary');
+  await click(`.activity-view-row>a[href="${saved}"]`);
+  await cdp.until(`location.pathname===${JSON.stringify(saved)} && !!document.querySelector('#opened-view')`);
+  const first = await cdp.eval(allRows);
+  assert.equal(first.length, 50);
+  await click('.activity-modes button[value=confirmed]');
+  await cdp.until(selected('confirmed'));
+  safe(); // Baseline RED: native mode navigation exposes the persisted query.
+  assert.deepEqual(await cdp.eval(allRows), []);
+  assert.match(await cdp.eval("document.querySelector('#opened-view').textContent"), /Generated private market view/);
+  await click('.activity-modes button[value=all]');
+  await cdp.until(selected('all'));
+  assert.deepEqual(await cdp.eval(allRows), first);
+  const liveSearch = async (value, count) => {
+    await click('#activity-search');
+    await cdp.eval('document.activeElement.select()');
+    await cdp.call('Input.insertText',{text:value});
+    await cdp.until(`document.querySelectorAll('[data-activity-id]').length===${count}`);
+  };
+  await liveSearch(canary+' 000', 1);
+  assert.equal(await cdp.eval("document.querySelector('#opened-view')?.checkVisibility()||false"),false);
+  await click('#activity-filters .tx-toolbar button:not([formaction])');
+  await cdp.until("location.pathname==='/activity/filter' && document.readyState==='complete' && document.querySelectorAll('[data-activity-id]').length===1");
+  await click('.activity-modes button[value=confirmed]');
+  await cdp.until(selected('confirmed'));
+  assert.deepEqual(await cdp.eval(allRows), []);
+  await click('.activity-modes button[value=all]');
+  await cdp.until(selected('all'));
+  assert.equal((await cdp.eval(allRows)).length,1);
+  safe();
+
+  await visit(saved);
+  await click('.tx-toolbar button[formaction="/activity/save-view"]');
+  await cdp.until("location.pathname==='/activity/save-view' && document.querySelector('#cancel-preview')");
+  await click('button[form=cancel-preview]');
+  await cdp.until("location.pathname==='/activity/resume' && document.readyState==='complete'");
+  assert.deepEqual(await cdp.eval(allRows), first);
+  await liveSearch(canary+' 000', 1);
+  await liveSearch(canary, 50);
+  assert.deepEqual(await cdp.eval(allRows), first);
+  await click('.activity-modes button[value=confirmed]');
+  await cdp.until(selected('confirmed'));
+  assert.deepEqual(await cdp.eval(allRows), []);
+  await click('.activity-modes button[value=all]');
+  await cdp.until(selected('all'));
+  assert.deepEqual(await cdp.eval(allRows), first);
+  await click('.load-more');
+  await cdp.until("document.querySelectorAll('[data-activity-id]').length===64");
+  const complete = await cdp.eval(allRows);
+  assert.equal(new Set(complete).size,64);
+  const last = `[data-activity-id="${complete.at(-1)}"]`;
+  await click(`${last} summary`);
+  await click(`${last} button[value=wrong]`);
+  await cdp.until("location.pathname==='/activity/review' && document.querySelector('button[value=undo_wrong]')?.checkVisibility()");
+  assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);
+  await screenshot('transaction-first-private-review');
+  await click('button[value=undo_wrong]');
+  await cdp.until("location.pathname==='/activity/review' && document.body.textContent.includes('Review saved.') && !document.querySelector('button[value=undo_wrong]')");
+  assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);
+  safe();
+  const history = await cdp.call('Page.getNavigationHistory');
+  assert.equal(history.entries.some(({url})=>decodeURIComponent(url.replace(/\+/g,' ')).includes(canary)),false);
+  assert.ok(requests.some(({method,url}) => method==='POST' && new URL(url).pathname==='/activity/filter'));
+  assert.ok(requests.filter(({method,url}) => method==='POST' && new URL(url).pathname==='/activity/resume').length >= 2);
+  return {opened:true, cancelled:true, confirmedAll:true, liveSearch:true, apply:true, pages:complete.length, undo:true, noQueryInRequests:true};
+}

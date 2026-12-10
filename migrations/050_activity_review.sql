@@ -30,9 +30,11 @@ BEGIN
   UPDATE activity_subject_incarnations SET revision=revision+1 WHERE transaction_id=NEW.id;
 END;
 CREATE TRIGGER activity_statement_revision AFTER UPDATE OF account_id, posted_on, raw_description, amount_cents,
-    currency, flow_kind, is_pending, source_document_id ON statement_lines
-WHEN (OLD.account_id,OLD.posted_on,OLD.raw_description,OLD.amount_cents,OLD.currency,OLD.flow_kind,OLD.is_pending,OLD.source_document_id)
-  IS NOT (NEW.account_id,NEW.posted_on,NEW.raw_description,NEW.amount_cents,NEW.currency,NEW.flow_kind,NEW.is_pending,NEW.source_document_id)
+    currency, flow_kind, is_pending, source_document_id, match_status, matched_transaction_id ON statement_lines
+WHEN (OLD.account_id,OLD.posted_on,OLD.raw_description,OLD.amount_cents,OLD.currency,OLD.flow_kind,OLD.is_pending,
+      OLD.source_document_id,OLD.match_status,OLD.matched_transaction_id)
+  IS NOT (NEW.account_id,NEW.posted_on,NEW.raw_description,NEW.amount_cents,NEW.currency,NEW.flow_kind,NEW.is_pending,
+          NEW.source_document_id,NEW.match_status,NEW.matched_transaction_id)
 BEGIN
   UPDATE activity_subject_incarnations SET revision=revision+1 WHERE statement_line_id=NEW.id;
 END;

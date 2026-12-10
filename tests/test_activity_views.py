@@ -307,3 +307,83 @@ def test_preparation_and_invalid_keyed_call(http, app_env, monkeypatch):
     keyed = http.post('/activity/save-view', headers=headers, data={'q':'Generated'})
     assert http.post(ROOT, headers=headers, data=submission(keyed, name='Keyed view')).status_code == 303
     assert 'Keyed view' in http.get('/activity').text
+
+
+def test_open_and_cancel_keep_live_and_native_filters_on_private_post(http, app_env, caplog):
+    from html.parser import HTMLParser
+    from urllib.parse import parse_qs, urlsplit
+
+    caplog.set_level(logging.INFO, logger='uvicorn.error.requests')
+    _category_contributors(app_env)
+    term = 'gEnErAtEd CoNtRiBuToR'
+    scope = {'q': term, 'date_from': '2026-06-01', 'date_to': '2026-06-30'}
+    opened = save(http, **scope)
+
+    class Controls(HTMLParser):
+        def __init__(self, body):
+            super().__init__()
+            self.form = {}
+            self.modes = {}
+            self.feed(body)
+
+        def handle_starttag(self, tag, attrs):
+            attributes = dict(attrs)
+            if tag == 'form' and attributes.get('id') == 'activity-filters':
+                self.form = attributes
+            if tag == 'button' and attributes.get('name') == 'selection':
+                self.modes[attributes['value']] = attributes
+
+    private_requests = []
+    def dispatch(path, body, *, hx=False):
+        assert not parse_qs(urlsplit(path).query).keys() - {'view', 'selection'}
+        assert term not in path
+        response = http.post(path, data=body, headers={'HX-Request': 'true'} if hx else {})
+        private_requests.append(response)
+        assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+        assert 'location' not in response.headers
+        return response
+
+    preview = http.post('/activity/save-view', data=scope)
+    cancelled = http.post('/activity/resume', data=preview_fields(preview, '/activity/resume'))
+    for start in (http.get(opened), cancelled):
+        first = Controls(start.text)
+        assert first.form['method'] == 'post'
+        assert first.form['action'] == first.form['hx-post'] and 'hx-get' not in first.form
+        assert 'submit' not in first.form['hx-trigger']  # Apply and mode use native POST.
+        assert first.form['action'].startswith('/activity/filter')
+        assert all(mode['formaction'].startswith('/activity/filter') for mode in first.modes.values())
+        assert len(re.findall('class="tx-row"', start.text)) == 50
+        confirmed = dispatch(first.modes['confirmed']['formaction'], scope | {'selection': 'confirmed'})
+        current = Controls(confirmed.text)
+        assert current.modes['confirmed']['aria-current'] == 'true'
+        assert current.form['action'].endswith('selection=confirmed')
+        all_page = dispatch(current.modes['all']['formaction'], scope | {'selection': 'all'})
+        assert Controls(all_page.text).modes['all']['aria-current'] == 'true'
+        assert len(re.findall('class="tx-row"', all_page.text)) == 50
+        if start.request.method == 'GET':
+            assert 'id="opened-view"' in confirmed.text and 'id="opened-view"' in all_page.text
+        narrower = scope | {'q': term, 'date_from': '2026-06-02'}
+        live = dispatch(first.form['hx-post'], narrower, hx=True)
+        assert '<html' not in live.text and len(re.findall('class="tx-row"', live.text)) == 50
+        next_page = re.search(r"""hx-post="/activity/resume" hx-vals='([^']+)'""", live.text)
+        assert next_page
+        cursor_fields = json.loads(unescape(next_page[1]))
+        assert cursor_fields['date_from'] == '2026-06-02'
+        assert http.post('/activity/resume', data=cursor_fields | {'date_from': '2026-06-01'}).status_code == 409
+        assert http.post('/activity/resume', data=cursor_fields).status_code == 200
+        applied = dispatch(first.form['action'], narrower)
+        assert '<html' in applied.text and 'id="opened-view"' not in applied.text
+        assert 'value="2026-06-02"' in applied.text
+        assert 'hx-get="/transactions"' not in applied.text
+    with engine.read_conn(app_env) as db:
+        assert json.loads(db.execute('SELECT definition FROM activity_views').fetchone()[0]) == scope
+        assert db.execute('SELECT COUNT(*) FROM activity_views').fetchone()[0] == 1
+    for bad in ('?q=leak', '?view=malformed', '?selection=all&selection=confirmed'):
+        assert http.post('/activity/filter'+bad, data=scope).status_code == 400
+    assert http.post('/activity/filter', data=scope | {'cursor': '2026-06-06:1'}).status_code == 400
+    assert http.post('/activity/filter', data=scope, headers={'Origin':'https://other.invalid'}).status_code == 403
+    assert http.get('/activity/filter').status_code == 405
+    logs = ''.join(record.getMessage() for record in caplog.records if record.name == 'uvicorn.error.requests')
+    assert private_requests and '"route":"/activity/filter"' in logs and term not in logs
+    public = Controls(http.get('/activity', params={'q':'Generated'}).text)
+    assert public.form.get('method') == 'get' and public.form.get('hx-get') == '/transactions'
