@@ -8,6 +8,7 @@ from datetime import date, timedelta
 
 from ..db import repo_ledger, repo_period_policy
 from ..banking.client import BankingError
+from ..banking.evidence import project_category
 
 
 def canonical(value):
@@ -15,13 +16,14 @@ def canonical(value):
 
 
 def plan(conn: sqlite3.Connection, subject_id: int, home_currency: str) -> dict:
-    subject = conn.execute('''SELECT s.id,s.observation_id,o.* FROM bank_subjects s
-        JOIN bank_observations o ON o.id=s.observation_id WHERE s.id=?''', (subject_id,)).fetchone()
+    subject = conn.execute('''SELECT s.id,s.observation_id,o.window_id,o.connection_id,
+        o.provider_transaction_id,o.provider_account_id,o.kind,o.amount_cents,o.currency,o.posted_on,
+        o.pending,o.pending_predecessor,o.merchant,o.description,o.suggestion_json,o.created_at
+        FROM bank_subjects s JOIN bank_observations o ON o.id=s.observation_id WHERE s.id=?''',
+        (subject_id,)).fetchone()
     if subject is None:
         raise BankingError('subject_not_found')
-    o = dict(subject)
-    # SELECT duplicate id is subject id; observation identity is explicit.
-    o['id'] = subject_id
+    o = project_category(dict(subject))
     binding = conn.execute('''SELECT b.*, a.currency,a.is_active FROM bank_accounts ba
         JOIN v_bank_bindings b ON b.bank_account_id=ba.id JOIN accounts a ON a.id=b.account_id
         WHERE ba.connection_id=? AND ba.provider_account_id=?''',

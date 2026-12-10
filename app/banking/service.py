@@ -20,14 +20,23 @@ import httpx
 from ..db import engine, repo_budgets, repo_period_policy
 from ..reconcile import feed
 from .client import BankingError, PlaidClient
+from .evidence import category, private_observation_evidence, project_category
 from .secrets import PrivateStore
 
 logger = logging.getLogger('uvicorn.error.banking')
 
 CONSENT_VERSION = 'plaid-transactions-v1'
 INITIAL_HISTORY_DAYS = 730  # Plaid's maximum when Transactions is first initialized on an Item.
+_SCHEDULED_ACCOUNT = '''SELECT 1 FROM bank_accounts ba
+    JOIN v_bank_bindings b ON b.bank_account_id=ba.id AND b.included=1
+    JOIN accounts a ON a.id=b.account_id AND a.is_active=1
+    WHERE ba.connection_id='''
+_LATEST_WINDOW = '''SELECT w.created_at FROM bank_windows w
+    WHERE w.connection_id=c.id ORDER BY w.generation DESC LIMIT 1'''
+_DUE_FOR_SYNC = f"""COALESCE(unixepoch(({_LATEST_WINDOW}))<=unixepoch('now')-?,1)"""
 CONSENT_TEXT = ('I authorize Plaid to access my selected bank accounts and transaction history for this household. '
     'The application sends connection identifiers and requests to Plaid in Production. '
+    'If automatic sync is enabled, requests can run even when this page is closed. '
     'Account access and inclusion are separate from economic ownership. Withdraw to stop further requests; '
     'disconnect while consent is active to revoke provider access. Retained evidence is not deleted.')
 
@@ -122,6 +131,8 @@ class BankingService:
         self.transport = transport
         self._store = None
         self._finish_lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._sync_inflight = set()
         self._last_server_check = {}
 
     @property
@@ -146,6 +157,7 @@ class BankingService:
             raise BankingError('link_consent_changed_start_new_session')
         if not member or not consent or not consent['granted'] or consent['version'] != CONSENT_VERSION:
             raise BankingError('current_member_consent_required')
+        return consent['id']
 
     def _policy(self, member_id, consent_id=None):
         with engine.read_conn(self.db_path) as conn:
@@ -157,13 +169,16 @@ class BankingService:
                               ('member_id', 'state', 'generation', 'cursor', 'token_ref')):
             raise BankingError('stale_connection')
 
-    def _post(self, member_id, endpoint, payload, *, connection=None, consent_id=None):
+    def _post(self, member_id, endpoint, payload, *, connection=None, consent_id=None, check_dispatch=None):
         def policy():
-            self._policy(member_id, consent_id)
             self.store._check()
-            if connection is not None:
-                with engine.read_conn(self.db_path) as conn:
+            with engine.read_conn(self.db_path) as conn:
+                current_consent = self._check_consent(conn, member_id, consent_id)
+                if connection is not None:
                     self._check_connection(conn, connection)
+                if check_dispatch is not None:
+                    check_dispatch(conn, current_consent)
+        self._policy(member_id, consent_id)  # no secret-store initialization before base permission
         policy()
         credentials_file = self.credentials_file
         if credentials_file is None:
@@ -252,8 +267,9 @@ class BankingService:
             for member in members:
                 c = conn.execute('SELECT * FROM bank_consents WHERE member_id=? ORDER BY id DESC LIMIT 1', (member['id'],)).fetchone()
                 member['consented'] = bool(c and c['granted'] and c['version']==CONSENT_VERSION)
-            connections = [dict(r) for r in conn.execute('''SELECT c.id,c.member_id,m.name AS member_name,c.state,c.generation,
-                c.created_at FROM bank_connections c JOIN household_members m ON m.id=c.member_id ORDER BY c.id''')]
+            connections = [dict(r) for r in conn.execute(f'''SELECT c.id,c.member_id,m.name AS member_name,c.state,c.generation,
+                c.created_at, replace(({_LATEST_WINDOW}),' ','T') || 'Z' AS last_staged_at
+                FROM bank_connections c JOIN household_members m ON m.id=c.member_id ORDER BY c.id''')]
             for c in connections:
                 c['accounts'] = [dict(r) for r in conn.execute('''SELECT a.id,a.provider_account_id,a.name,a.currency,a.kind,
                     b.account_id,b.included,b.ownership,b.owner_member_id,b.role,COALESCE(b.revision,0) AS revision
@@ -599,37 +615,86 @@ class BankingService:
                 'kind':kind, 'amount_cents':-int(amount), 'currency':raw.get('iso_currency_code') or '',
                 'posted_on':posted, 'pending':int(raw['pending']), 'pending_predecessor':raw.get('pending_transaction_id'),
                 'merchant':raw.get('merchant_name') or '', 'description':text(raw['name'],2000),
-                'suggestion_json':json.dumps(raw.get('personal_finance_category') or {}, sort_keys=True)}
+                'suggestion_json':json.dumps(category(raw.get('personal_finance_category')), sort_keys=True),
+                'private_evidence':private_observation_evidence(raw)}
         except (KeyError, ValueError, TypeError, InvalidOperation):
             raise BankingError('invalid_provider_transaction') from None
 
-    def sync(self, connection_id):
+    def due_sync_connections(self, interval_seconds):
+        if not self.enabled() or self.strict_local() or self.read_only() or self.credentials_file is None:
+            return []
+        with engine.read_conn(self.db_path) as conn:
+            return [r['id'] for r in conn.execute(f'''SELECT c.id FROM bank_connections c
+                WHERE state='active' AND EXISTS ({_SCHEDULED_ACCOUNT}c.id) AND {_DUE_FOR_SYNC}
+                ORDER BY c.id''', (interval_seconds,))]
+
+    def sync(self, connection_id, *, schedule=None):
+        # No wait/duplicate fetch when the app's manual and background callers overlap.
+        # The immutable window/cursor CAS remains authoritative across processes.
+        with self._sync_lock:
+            if connection_id in self._sync_inflight:
+                raise BankingError('sync_in_progress')
+            self._sync_inflight.add(connection_id)
+        try:
+            return self._sync_window(connection_id, schedule)
+        finally:
+            with self._sync_lock:
+                self._sync_inflight.remove(connection_id)
+
+    def _sync_window(self, connection_id, schedule):
         c = self._connection(connection_id)
-        self._policy(c['member_id'])
-        if c['state'] != 'active':
-            raise BankingError('connection_not_active')
+
+        def check_automatic(conn):
+            if schedule is not None and (not schedule.may_continue() or not conn.execute(
+                    _SCHEDULED_ACCOUNT + '?', (connection_id,)).fetchone()):
+                raise BankingError('auto_sync_ineligible')
+
+        def check_dispatch(conn, current_consent):
+            if current_consent != consent_id:
+                raise BankingError('sync_consent_changed')
+            check_automatic(conn)
+
+        with engine.read_conn(self.db_path) as conn:
+            consent_id = self._check_consent(conn, c['member_id'])
+            if c['state'] != 'active':
+                raise BankingError('connection_not_active')
+            self._check_connection(conn, c)
+            check_automatic(conn)
+            if schedule is not None and not conn.execute(f'''SELECT 1 FROM bank_connections c
+                    WHERE c.id=? AND {_DUE_FOR_SYNC}''', (connection_id, schedule.interval_seconds)).fetchone():
+                raise BankingError('auto_sync_not_due')
         cursor = c['cursor']
         staged = []
         seen = set()
-        for _ in range(50):
-            payload = {'access_token': self.store.get(c['token_ref']), 'count': 500}
+        for page_index in range(50):
+            payload = {'access_token': self.store.get(c['token_ref']), 'count': 500,
+                       'options': {'include_original_description': True}}
             if cursor:
                 payload['cursor'] = cursor
             try:
-                page = self._post(c['member_id'], '/transactions/sync', payload, connection=c)
+                page = self._post(c['member_id'], '/transactions/sync', payload, connection=c,
+                                  check_dispatch=check_dispatch)
             except BankingError as exc:
                 if str(exc)=='ITEM_LOGIN_REQUIRED':
                     with engine.write_tx(self.db_path) as conn:
+                        check_dispatch(conn, self._check_consent(conn, c['member_id']))
+                        self._check_connection(conn, c)
                         conn.execute("UPDATE bank_connections SET state='needs_repair',generation=generation+1 WHERE id=? AND state='active' AND generation=?",
                                      (connection_id,c['generation']))
                 raise
             if type(page.get('has_more')) is not bool:
                 raise BankingError('invalid_sync_window')
+            # Plaid may not have data ready on the cursorless first request.
+            # Only the exact empty terminal envelope is a non-error; later empty cursors remain invalid.
+            kinds = ('added', 'modified', 'removed')
+            if (page_index == 0 and not cursor and page['has_more'] is False and page.get('next_cursor') == ''
+                    and all(page.get(kind) == [] for kind in kinds)):
+                return {'status': 'not_ready', 'observations': 0}
             next_cursor = text(page.get('next_cursor'),2000)
             if page['has_more'] and (next_cursor==cursor or next_cursor in seen):
                 raise BankingError('invalid_sync_cursor')
             seen.add(next_cursor)
-            for kind in ('added','modified','removed'):
+            for kind in kinds:
                 rows = page.get(kind)
                 if not isinstance(rows,list) or len(rows)>500:
                     raise BankingError('invalid_sync_window')
@@ -641,17 +706,21 @@ class BankingService:
                 break
         else:
             raise BankingError('sync_window_too_large')
-        self._policy(c['member_id'])
         with engine.write_tx(self.db_path) as conn:
-            current = conn.execute('SELECT * FROM bank_connections WHERE id=?', (connection_id,)).fetchone()
-            if current['generation']!=c['generation'] or current['cursor']!=c['cursor'] or current['state']!='active':
-                raise BankingError('stale_sync_window')
+            check_dispatch(conn, self._check_consent(conn, c['member_id']))
+            try:
+                self._check_connection(conn, c)
+            except BankingError:
+                raise BankingError('stale_sync_window') from None
             window = conn.execute('INSERT INTO bank_windows(connection_id,generation,from_cursor,to_cursor) VALUES (?,?,?,?)',
                                   (connection_id,c['generation']+1,c['cursor'],cursor)).lastrowid
             for observation in staged:
-                prior = conn.execute('''SELECT o.* FROM bank_subjects s JOIN bank_observations o ON o.id=s.observation_id
-                    WHERE s.connection_id=? AND s.provider_transaction_id=?''', (connection_id,observation['provider_transaction_id'])).fetchone()
                 if observation['kind']=='removed':
+                    prior = conn.execute('''SELECT o.provider_account_id,o.amount_cents,o.currency,o.posted_on,
+                        o.pending,o.pending_predecessor,o.merchant,o.description,o.suggestion_json
+                        FROM bank_subjects s JOIN bank_observations o ON o.id=s.observation_id
+                        WHERE s.connection_id=? AND s.provider_transaction_id=?''',
+                        (connection_id,observation['provider_transaction_id'])).fetchone()
                     if prior is None:
                         raise BankingError('removed_transaction_unknown')
                     observation = {**dict(prior), **observation}
@@ -663,6 +732,11 @@ class BankingService:
                 fields = ('provider_transaction_id','provider_account_id','kind','amount_cents','currency','posted_on','pending','pending_predecessor','merchant','description','suggestion_json')
                 oid = conn.execute('INSERT INTO bank_observations(window_id,connection_id,'+','.join(fields)+') VALUES ('+','.join('?' for _ in range(13))+')',
                     (window,connection_id,*(observation.get(k) for k in fields))).lastrowid
+                private_evidence = observation.get('private_evidence')
+                if private_evidence and any(private_evidence):
+                    conn.execute('''INSERT INTO bank_observation_private_evidence
+                        (observation_id,merchant_entity_id,original_description,counterparties_json) VALUES (?,?,?,?)''',
+                        (oid,*private_evidence))
                 conn.execute('''INSERT INTO bank_subjects(connection_id,provider_transaction_id,observation_id) VALUES (?,?,?)
                     ON CONFLICT(connection_id,provider_transaction_id) DO UPDATE SET observation_id=excluded.observation_id''',
                     (connection_id,observation['provider_transaction_id'],oid))
@@ -672,7 +746,8 @@ class BankingService:
 
     def feed(self):
         with engine.read_conn(self.db_path) as conn:
-            return [dict(r) for r in conn.execute('''SELECT s.id,o.amount_cents,o.currency,o.posted_on,o.merchant,o.description,
+            return [project_category(dict(r)) for r in conn.execute('''SELECT s.id,o.amount_cents,o.currency,o.posted_on,o.merchant,o.description,
+                o.suggestion_json,
                 o.kind,o.pending,o.id AS observation_id,c.member_id,m.name AS member_name,
                 ba.name AS account_name,b.account_id,b.included,b.role,
                 (SELECT transaction_id FROM v_bank_associations WHERE subject_id=s.id) AS transaction_id,

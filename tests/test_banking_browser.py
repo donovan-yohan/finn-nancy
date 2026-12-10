@@ -1,5 +1,6 @@
 """Composed household banking journey with generated provider fixtures only."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -29,4 +30,6 @@ def test_two_member_banking_browser_journey():
         capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert '"passed":8' in result.stdout
+    receipt = json.loads(result.stdout.splitlines()[-1])
+    assert receipt['passed'] == len(receipt['cases']) == 9
+    assert any('Plaid facts, missing evidence, no preselection' in case for case in receipt['cases'])

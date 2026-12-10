@@ -78,7 +78,17 @@ async function main(){
    else{await set(form+' [name=account_id]','1');await set(form+' [name=role]','secondary');}
    await set(form+' [name=owner]','shared');await set(form+' [name=included]','include');await click(form+' [type=submit]');await settled();
    assert.equal(await c.eval(`document.querySelector(${JSON.stringify(form)}).dataset.revision`),'1');
+   assert.match(await c.eval(`document.querySelector('[data-connection="${ordinal}"]').innerText`), /Last staged successfully: Never/);
+   if(ordinal===2){
+    await fetch(base+'/__banking_fixture/failure/sync_not_ready',{method:'POST'});
+    await click(`[data-action="sync"][data-connection-id="${ordinal}"]`);await settled();
+    const notReady=await c.eval(`document.querySelector('[data-connection="${ordinal}"]').innerText`);
+    assert.match(notReady,/Plaid isn’t ready yet. Nothing was staged/);
+    assert.match(notReady,/Last staged successfully: Never/);
+    assert.equal(await c.eval('document.querySelectorAll("[data-connection] time[datetime]").length'),1);
+   }
    await click(`[data-action="sync"][data-connection-id="${ordinal}"]`);await settled();
+   assert.match(await c.eval(`document.querySelector('[data-connection="${ordinal}"]').innerText`), /Bank feed sync finished/);
    cases.push(`member ${ordinal} consent → hosted server verification → explicit ${ordinal===1?'primary new account':'secondary joint binding'} → sync`);
   }
   await c.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -122,6 +132,19 @@ async function main(){
    await capture(`enlarged-${theme}-390`);await c.eval('document.documentElement.style.fontSize=""');await click('[data-connection="1"] [data-editor] > summary');
   }
   cases.push('draft rejection and held committed-write/read-failure recovery preserve identity; blocked policies and enlarged phone controls');
+  await visit('/connections');assert.equal(await c.eval('document.querySelectorAll("[data-connection] time[datetime]").length'),2);
+  await capture('connections-staging-time');
+  await visit('/bank-feed');await click('.banking-row > summary');
+  assert.match(await c.eval('document.querySelector(".banking-row[open] .banking-category").innerText'), /Plaid category/);
+  await capture('feed-evidence-before-booking');
+  await visit('/bank-feed/1');
+  const category=await c.eval('document.querySelector(".banking-category").innerText');
+  assert.match(category,/Food and drink · Coffee/);assert.match(category,/Very high/);assert.match(category,/No household suggestion yet/);
+  assert.equal(await c.eval('document.querySelectorAll("input[name=action]:checked").length'),0);
+  assert.doesNotMatch(await c.eval('document.documentElement.outerHTML'), /BrowserPrivate|suggestion_json/);
+  await capture('review-evidence-before-booking');
+  await visit('/bank-feed/2');assert.match(await c.eval('document.querySelector(".banking-category").innerText'), /Not provided/);
+  cases.push('Plaid facts, missing evidence, no preselection, privacy and committed local staging time');
   await visit('/bank-feed/1');await click('[name=action][value=new]');await set('[name=flow_kind]','purchase');await set('[name=reason]','Reviewed generated daily expense');await click('#banking-decision [type=submit]');await c.until("location.pathname==='/bank-feed'&&document.readyState==='complete'");
   await visit('/bank-feed/2');await click('[name=action][value="match:1"]');await set('[name=reason]','Reviewed same shared charge');await click('#banking-decision [type=submit]');await c.until("location.pathname==='/bank-feed'&&document.readyState==='complete'");
   const evidence=await(await fetch(base+'/__banking_fixture')).json();assert.equal(evidence.transactions,1);assert.equal(evidence.associations,2);cases.push('primary explicit purchase + secondary explicit match = one canonical booking');

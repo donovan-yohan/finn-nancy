@@ -1,10 +1,11 @@
 {% extends 'foundation_base.html' %}
+{% from '_banking_category.html' import plaid_category %}
 {% block title %}Bank feed · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/banking.css">{% endblock %}
 {% block content %}
 <section class="banking" data-banking="feed">
   <header class="fn-page-head"><h1>Bank feed</h1><a class="btn btn-link" href="/connections">Connections</a></header>
-  <p class="fn-muted banking-context">Review before recording. Bank feeds do not replace statements.</p>
+  <p class="fn-muted banking-context">Plaid transactions land here before they appear in Activity.</p>
   {% if rogers or receipts %}<div id="banking-error" class="fn-feedback banking-notice" role="alert" hidden></div>{% endif %}
   <div class="banking-feed">
     {% for row in rows %}
@@ -17,6 +18,7 @@
       </summary>
       <div class="banking-evidence">
         <p>{{ row.description }}</p>
+        {{ plaid_category(row.provider_category) }}
         <dl class="banking-facts"><div><dt>Household view</dt><dd>{{ 'Included' if row.included else 'Not included' }}</dd></div><div><dt>Feed role</dt><dd>{{ row.role or 'Unassigned' }}</dd></div></dl>
         <div class="fn-actions"><a class="btn btn-outline-secondary" href="/bank-feed/{{ row.id }}">Review transaction</a>{% if row.transaction_id %}<a class="btn btn-link" href="/txn/{{ row.transaction_id }}/edit">Ledger transaction {{ row.transaction_id }}</a>{% endif %}</div>
       </div>

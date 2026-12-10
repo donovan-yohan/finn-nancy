@@ -21,7 +21,7 @@ Run the reconciliation evaluation commands when their scoring, corpus, policy, o
 
 A change is ready only when its focused tests and risk-appropriate acceptance evidence pass at the reviewed head. Record the revision, commands, exit status, pass/skip counts, artifacts, migration impact, rollback, and unresolved caveats. Security, persistence, protocol, and runtime changes require current-head evidence; an older green result is not sufficient.
 
-Migration `048_account_groups.sql` follows `047_category_targets.sql` and reuses the account lifetimes introduced by `046`. Preserve that application order: `/version` verifies the complete migration sequence in application order. Rehearse upgrades on a consistent copy. Roll back a release using its pre-migration backup, not by deleting migration ledger rows.
+Migration `049_bank_observation_private_evidence.sql` follows `048_account_groups.sql`. It adds an empty table without backfilling observations or changing pointers. Preserve the application order: `/version` verifies the complete migration sequence in application order. Rehearse upgrades on a consistent copy. Roll back a release using its pre-migration backup, not by deleting migration ledger rows.
 
 ## Deployment boundary
 

@@ -31,7 +31,8 @@ def generated_context() -> dict[str, Any]:
     subject = dict(id=11, posted_on='2026-06-12', merchant='Generated <cafe>',
                    description='Generated original description', amount_cents=-1234,
                    currency=None, observation_id=21, kind='added', pending=False,
-                   suggestion_json='Generated suggestion, not approved', account_name='Generated chequing',
+                   provider_category=dict(primary='FOOD_AND_DRINK', detailed='FOOD_AND_DRINK_COFFEE',
+                                          confidence_level='VERY_HIGH'), account_name='Generated chequing',
                    member_name='Generated Alex', account_id=7, included=True, role='primary',
                    transaction_id=None, needs_review=True)
     candidate = dict(id=31, posted_on='2026-06-12', counterparty='Generated cafe',

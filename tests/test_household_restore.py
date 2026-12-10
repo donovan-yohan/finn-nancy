@@ -43,9 +43,16 @@ def test_generated_household_restore_preserves_data_evidence_and_token_reference
             sha256=digest, mime_type='text/plain', status='processed')
         conn.execute('UPDATE transactions SET source_document_id=? WHERE id=3', (document,))
         conn.execute("INSERT INTO bank_connections(member_id,item_id,token_ref,consent_version,state) VALUES (?,'generated-recovery-item',?,?,'active')", (member_id, reference, CONSENT_VERSION))
-        expected = {table: [tuple(row) for row in conn.execute(f'SELECT * FROM {table} ORDER BY id')]
+        conn.execute("INSERT INTO bank_windows(connection_id,generation,from_cursor,to_cursor) VALUES (1,1,'','generated')")
+        conn.execute('''INSERT INTO bank_observations(window_id,connection_id,provider_transaction_id,provider_account_id,
+            kind,amount_cents,currency,posted_on,pending,merchant,description)
+            VALUES (1,1,'generated-txn','generated-account','added',-100,'CAD','2026-06-01',0,'Generated','Generated')''')
+        conn.execute("INSERT INTO bank_observation_private_evidence(observation_id,original_description) "
+                     "VALUES (1,'Generated private backup evidence')")
+        expected = {table: [tuple(row) for row in conn.execute(f'SELECT * FROM {table}')]
                     for table in ('accounts', 'transactions', 'transaction_splits', 'source_documents',
-                                  'bank_connections', 'bank_consents', 'transaction_relationships')}
+                                  'bank_connections', 'bank_consents', 'transaction_relationships',
+                                  'bank_windows', 'bank_observations', 'bank_observation_private_evidence')}
         identity = migrate.read_database_identity(conn)
     # WAL may still contain recent writes: exercise the real online backup entrypoint.
     backup = tmp_path / 'backup'
@@ -63,7 +70,7 @@ def test_generated_household_restore_preserves_data_evidence_and_token_reference
     assert migrate.init_db(restored / 'ledger.sqlite') == []
     with engine.read_conn(restored / 'ledger.sqlite') as conn:
         for table, rows in expected.items():
-            assert [tuple(row) for row in conn.execute(f'SELECT * FROM {table} ORDER BY id')] == rows
+            assert sorted(tuple(row) for row in conn.execute(f'SELECT * FROM {table}')) == sorted(rows)
         assert migrate.read_database_identity(conn) == identity
         assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
         assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
@@ -97,6 +104,7 @@ def test_generated_household_restore_preserves_data_evidence_and_token_reference
         assert version['database_identity'] == identity
         assert version['schema_digest'] == receipt['candidate']['schema_digest']
         assert version['migration_sequence_matches'] is True
+        assert version['applied_migration_head'] == '049_bank_observation_private_evidence.sql'
         assert version['applied_migration_digest'] == receipt['candidate']['migration_digest']
         headers = {'Authorization': 'Bearer generated-recovery-api-key'}
         assert client.get('/api/finance/transactions/3').status_code == 401

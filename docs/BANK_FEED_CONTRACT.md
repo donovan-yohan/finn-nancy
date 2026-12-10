@@ -10,7 +10,7 @@ Use a first-class reviewed feed subject, separate from statement lines. A corrob
 
 - Connection: integer local ID, production Item identity, canonical household member, private token reference, consent version, lifecycle, cursor and generation.
 - Binding: provider account scoped to connection, canonical account, inclusion, economic ownership, primary/secondary role and revision. One active primary per canonical account. Ownership is not access control.
-- Observation: immutable added/modified/removed revision with scoped provider transaction identity, exact signed cents, currency, date, pending predecessor, normalized merchant and retained description. Provider categories are suggestions.
+- Observation: immutable added/modified/removed revision with scoped provider transaction identity, exact signed cents, currency, date, pending predecessor, normalized merchant and retained description. Plaid primary/detailed categories and confidence are provider evidence, not household categories. Supplemental descriptors, entity IDs and selected counterparty fields remain private and do not change ledger descriptions.
 - Feed subject: current observation pointer and state. Latest provider evidence does not overwrite previously accepted evidence.
 - Review plan: subject/binding/target revisions, all eligible same-amount recent candidates, actionable blockers and fingerprint.
 - Decision: match existing, explicitly record new with flow meaning, or exclude with reason. Operation key and expected plan fingerprint are required. New despite candidates requires explicit acknowledgement.
@@ -21,7 +21,7 @@ Use a first-class reviewed feed subject, separate from statement lines. A corrob
 1. Member gives explicit versioned Plaid consent. The shared private household interface records that attribution; it does not claim individual authentication.
 2. Start server-bound Link, finish through a server-verifiable completion flow, then discover accounts. Unknown exchange outcomes remain uncertain rather than retrying one-shot operations.
 3. Bind each account explicitly, including joint accounts. One primary source may create new bookings. Secondary sources may only corroborate existing transactions. Never infer identity from name or suffix.
-4. Sync fetches outside write locks, validates the complete bounded window, then atomically activates observations and cursor against the original generation/cursor. Sync never books.
+4. Sync fetches outside write locks, validates the complete bounded window, then atomically activates observations and cursor against the original generation/cursor. Manual and opt-in automatic sync take the same staging-only path; neither books transactions, creates associations, modifies statements, nor requires a statement upload.
 5. Review a posted home-currency subject. Match existing receipts or cleared statement transactions without clearing/reassigning them. Or explicitly record a new uncleared transaction with validated flow meaning and a balanced Uncategorized split. Do not automatically accept provider category suggestions.
 6. Receipt-first, feed-first and statement-first arrival orders each retain one economic booking. Late receipt candidates enter review rather than independent automatic insertion. Later statement reconciliation may clear an uncleared feed booking.
 7. Changed/removed/superseded associated observations create durable review work while ledger history remains unchanged. Unresolved discrepancies block clean close but feed synchronization never satisfies statement expectations.

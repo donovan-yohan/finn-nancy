@@ -113,6 +113,7 @@ def test_031_conservative_legacy_and_copied_database_backfill(tmp_path):
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
     ]
     with engine.read_conn(copy) as conn:
         review = conn.execute("SELECT * FROM statement_reviews").fetchone()

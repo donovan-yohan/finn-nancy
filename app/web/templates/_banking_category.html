@@ -1,0 +1,10 @@
+{% macro plaid_category(category) %}
+<dl class="banking-facts banking-category">
+  {% set primary_label = category.primary|replace('_', ' ')|capitalize if category.primary else 'Not provided' %}
+  {% set prefix = category.primary ~ '_' if category.primary and category.primary != 'UNKNOWN' else '' %}
+  {% set detail_code = category.detailed|replace(prefix, '', 1) if prefix and category.detailed else category.detailed %}
+  <div><dt>Plaid category</dt><dd>{{ primary_label }}{% if detail_code and detail_code != category.primary %} · {{ detail_code|replace('_', ' ')|capitalize }}{% endif %}</dd></div>
+  <div><dt>Plaid confidence</dt><dd>{{ category.confidence_level|replace('_', ' ')|capitalize if category.confidence_level else 'Not provided' }}</dd></div>
+  <div><dt>Household category</dt><dd>No household suggestion yet</dd></div>
+</dl>
+{% endmacro %}

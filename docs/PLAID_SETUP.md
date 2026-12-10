@@ -56,13 +56,40 @@ Turning strict-local mode off also removes that global block for other optional 
 3. Choose Add bank and complete the external Plaid Hosted Link authorization. No return click is needed: the server checks open link sessions with Plaid every 10 seconds, and Connections also checks when it loads or regains focus. A redirect alone never proves success; completion is read from `/link/token/get` and the public token is exchanged exactly once. If Plaid is closed without connecting, the attempt ends and a new connection can start. Each check is recorded without tokens or account details in `bank_link_checks` (outcome, Plaid session and request IDs, institution, exit and error codes) for diagnosis.
 4. Map each returned account explicitly: personal or shared ownership, the owner when personal, the ledger account, and household inclusion. Who connected a bank is not automatically who owns all its accounts.
 5. For the same joint account observed through two members' connections, intentionally map both to the same ledger account and select primary/secondary roles. Do not create two economic accounts for one shared account.
-6. Sync, then review Bank feed. Sync creates observations, not an automatic booking decision or a complete account statement. Reconcile the period's statements before closing.
+6. Choose Sync to stage the available Plaid observations in Bank feed. Sync requires no statement upload and does not add anything to Activity on its own.
 
 For a new connection, Finn Nancy requests up to **730 days** of history. The institution may provide less, and older rows may arrive in later syncs. Repairing or syncing an existing connection does not extend its original history request. Import statements for missing periods rather than disconnecting a working Item just to backfill it.
 
 If sync reports `sync_window_too_large`, the provider window did not fit the app's limit of 50 pages and 25,000 observations. The app does not save a partial window or advance its cursor. Retrying the same oversized window does not backfill it; use statement imports to cover missing periods while the sync issue is investigated.
 
 See [bank-feed accounting](BANK_FEED_CONTRACT.md) for reviewed booking and evidence rules.
+
+## Optional automatic staging
+
+The default is manual sync. With the Plaid connection configured, set
+`PLAID_AUTO_SYNC_ENABLED=true` in the server environment and restart the app.
+`PLAID_SYNC_INTERVAL_SECONDS` defaults to `3600` and accepts `900`–`86400`.
+The app checks once a minute for due connections, including on startup. It
+requires a writable instance, Plaid enabled, strict-local mode off, current
+member consent, an active connection and at least one included mapping to an
+active ledger account. Operator opt-in starts automatic staging for existing
+eligible connections under their current member grants; it does not ask members
+to consent again or relink. Withdrawing consent stops both manual and automatic
+requests; disabling automatic staging alone leaves manual sync available. The request is Item-wide: Plaid may return observations
+for other already discovered accounts on that connection, without including or
+mapping them automatically.
+
+A due failure or an initial “Plaid isn’t ready yet” response retries no sooner
+than 15 minutes later while eligible; that delay is process-local and reset by
+a restart. The initial not-ready response does not save a window or advance
+the cursor. A connection that needs
+repair stops polling until repaired. Manual Sync remains available; if that
+connection is already syncing, wait for it to finish. Connections shows the
+last successfully staged window (including a ready but empty result), not when
+the bank last updated. Reload Connections to check for updates. Automatic sync only fetches and stages available observations;
+it does not book, match, classify, update statements, force a provider refresh
+or need a webhook. Turn it off with `PLAID_AUTO_SYNC_ENABLED=false` and restart;
+strict-local mode and consent withdrawal still block further dispatches.
 
 <details>
 <summary>Hosted Link, OAuth, and webhooks: what this app actually sends</summary>

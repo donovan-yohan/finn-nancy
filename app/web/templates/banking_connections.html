@@ -6,6 +6,7 @@
 <section data-household-onboarding data-consent-version="{{ overview.consent_version }}" data-read-only="{{ 'true' if overview.read_only else 'false' }}" data-network-allowed="{{ 'true' if overview.network_allowed else 'false' }}">
 {% call ui.page_header('Connections') %}<a class="btn btn-link" href="/bank-feed">Review bank feed</a>{% endcall %}
 <div class="household-refresh" data-refresh-panel hidden><p data-refresh-message role="alert"></p><button class="btn btn-outline-secondary" type="button" data-action="refresh">Check current state</button></div>
+{% if overview.connections %}<p class="fn-muted">Staging times reflect this page load. Reload to check for updates.</p>{% endif %}
 {% if not overview.network_allowed %}<p class="household-setup">{{ overview.setup.message if overview.setup is defined else 'Bank connections are disabled. Ask the operator to configure access.' }}</p>{% endif %}
 <section class="household-add" data-scope="member-add">
   <h2>Your household</h2>
@@ -53,6 +54,7 @@
   {% for c in overview.connections if c.member_id == m.id %}
   <section class="household-connection" data-connection="{{ c.id }}" data-scope="connection-{{ c.id }}">
     <header class="household-connection-head"><h3 tabindex="-1" data-focus-key="connection-{{ c.id }}-title">Connection {{ loop.index }} · {{ member_label }}</h3><span class="fn-muted">{{ c.state|replace('_',' ')|capitalize }}</span></header>
+    <p class="fn-muted">Last staged successfully: {% if c.last_staged_at %}<time datetime="{{ c.last_staged_at }}">{{ c.last_staged_at|replace('T', ' ')|replace('Z', ' UTC') }}</time>{% else %}Never{% endif %}.{% if c.state == 'needs_repair' %} Repair required before staging can resume.{% endif %}</p>
     {% if member_active %}<div class="fn-actions">
       <button class="btn btn-outline-secondary" type="button" data-action="accounts" data-connection-id="{{ c.id }}" data-focus-key="accounts-{{ c.id }}"{% if not overview.network_allowed or local_read_only or c.state != 'active' %} disabled{% endif %}>Load accounts</button>
       <button class="btn btn-outline-secondary" type="button" data-action="sync" data-connection-id="{{ c.id }}" data-focus-key="sync-{{ c.id }}"{% if not overview.network_allowed or local_read_only or c.state != 'active' %} disabled{% endif %}>Sync</button>

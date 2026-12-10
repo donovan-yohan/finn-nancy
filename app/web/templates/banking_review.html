@@ -1,4 +1,5 @@
 {% extends 'foundation_base.html' %}
+{% from '_banking_category.html' import plaid_category %}
 {% block title %}Review bank transaction · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/banking.css">{% endblock %}
 {% block content %}
@@ -9,9 +10,10 @@
     <p class="banking-review-amount">{{ plan.subject.amount_cents|money }} {{ plan.subject.currency or 'Currency unknown' }}</p>
     <p class="fn-muted">{{ plan.subject.posted_on }} · Ledger {{ plan.binding.account_id if plan.binding else 'unmapped' }} · {{ 'Associated with ledger transaction ' ~ plan.association.transaction_id if plan.association else 'Not booked' }}</p>
     <dl class="banking-facts"><div><dt>Household view</dt><dd>{{ 'Included' if plan.binding and plan.binding.included else 'Not included' }}</dd></div><div><dt>Feed role</dt><dd>{{ plan.binding.role if plan.binding else 'Unassigned' }}</dd></div></dl>
+    {{ plaid_category(plan.subject.provider_category) }}
   </div>
   <div id="banking-error" class="fn-feedback banking-notice" role="alert" hidden></div>
-  <details class="fn-disclosure banking-provider"><summary>Provider evidence</summary><div class="banking-evidence"><p>{{ plan.subject.description }}</p><p class="fn-muted">Observation {{ plan.subject.observation_id }} · {{ plan.subject.kind }}{% if plan.subject.pending %} · Bank pending{% endif %}</p><p class="banking-suggestion">Provider category suggestion: {{ plan.subject.suggestion_json }}</p></div></details>
+  <details class="fn-disclosure banking-provider"><summary>Provider evidence</summary><div class="banking-evidence"><p>{{ plan.subject.description }}</p><p class="fn-muted">Observation {{ plan.subject.observation_id }} · {{ plan.subject.kind }}{% if plan.subject.pending %} · Bank pending{% endif %}</p></div></details>
   {% if plan.blockers %}<p class="banking-notice">{{ plan.blockers|join(' · ')|replace('_',' ') }}</p>{% endif %}
   {% if plan.association %}
   <form id="banking-decision" class="fn-editor banking-decision">
