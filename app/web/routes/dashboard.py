@@ -1,8 +1,9 @@
 """Portal routes: home summary, activity, budgets, insights, health."""
 from __future__ import annotations
 
-import re
 import sqlite3
+from datetime import date
+from uuid import uuid4
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -10,9 +11,10 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 from ...config import get_settings
 from ...accounting.contract import FlowKind
-from ...db import repo_activity_views as presets
+from ...db import repo_activity, repo_activity_views as presets
 from ...db import engine, repo_budgets, repo_category_targets, repo_insight_prose, repo_jobs, repo_period_policy, views
 from ...diagnostics import version_payload
+from .activity_review import can_browser_review
 from .activity_views import problem, view_form_fields, unique_fields
 from ..forms import dollars_to_cents
 from ..filters import money
@@ -21,10 +23,25 @@ from ..templating import templates
 router = APIRouter()
 
 
-def _context(tx_limit: int, month: str | None = None) -> dict:
+def _projected_rows(conn, result):
+    rows = result["rows"]
+    views.attach_originals(conn, [row for row in rows if row["source_kind"] == "ledger"])
+    return rows
+
+
+def _context(tx_limit: int, month: str | None = None, mode: str = "all") -> dict:
     settings = get_settings()
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        ctx = views.dashboard_context(conn, tx_limit, str(settings.db_path), month=month)
+    repo_activity.check_scope(mode, "", "")
+    current = date.today().isoformat()[:7]
+    month = current if month is None else month
+    repo_activity.month_bounds(month)
+    with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
+        ctx = views.dashboard_context(conn, 0, str(settings.db_path), month=month)
+        summary = repo_activity.query(conn, month=month, mode=mode, limit=tx_limit, home_currency=settings.home_currency)
+        ctx.update(spending=summary, months=sorted(set(repo_activity.months(conn)) | {month, current}, reverse=True),
+                   transactions=_projected_rows(conn, summary), review_scope=urlencode({"month": month, "mode": mode}),
+                   review_nonce=uuid4().hex, review_destination="home")
         ctx["review_count"] = conn.execute(
             "SELECT COUNT(*) FROM source_documents WHERE status='needs_review'"
         ).fetchone()[0]
@@ -32,13 +49,15 @@ def _context(tx_limit: int, month: str | None = None) -> dict:
 
 
 @router.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, month: str | None = None):
+def dashboard(request: Request, month: str | None = None, mode: str = "all"):
     try:
-        context = _context(6, month)
+        context = _context(6, month, mode)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return templates.TemplateResponse(
-        request, "dashboard.html", {**context, "active": "home", "brand": "shared"}
+        request, "dashboard.html", {**context, "active": "home", "brand": "shared",
+                                    "can_review_activity": can_browser_review(request)},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -58,6 +77,11 @@ def _activity_context(
     resume_proof: str | None = None,
     report_bucket: str = "",
     category_resolution: str = "",
+    projected: bool = False,
+    month: str | None = None,
+    mode: str = "all",
+    contributors: str = "",
+    triage: str = "",
 ) -> dict:
     """Assemble the filtered/paginated activity context shared by /activity and /transactions.
 
@@ -72,19 +96,27 @@ def _activity_context(
         raise HTTPException(400, "category_resolution must be accepted")
     if category_resolution and views._int_or_none(category_id) is None:
         raise HTTPException(400, "accepted category contributions require category_id")
-    result = views.activity_results(
-        conn,
-        q=q,
-        account_id=account_id,
-        category_id=category_id,
-        date_from=date_from,
-        date_to=date_to,
-        flow_kind=flow_kind,
-        semantic_review=semantic_review,
-        report_bucket=report_bucket,
-        category_resolution=category_resolution,
-        cursor=cursor,
-    )
+    fields: dict[str, object] = dict(q=q.strip(), account_id=account_id.strip(), category_id=category_id.strip(),
+                  date_from=date_from.strip(), date_to=date_to.strip(), flow_kind=flow_kind.strip(),
+                  semantic_review=semantic_review)
+    scope = {}
+    if projected and not (report_bucket or category_resolution or semantic_review):
+        settings = get_settings()
+        try:
+            activity = repo_activity.query(conn, **fields, cursor=cursor, month=month, mode=mode,
+                contributors=contributors, triage=triage, home_currency=settings.home_currency)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        result = {"transactions": _projected_rows(conn, activity), "next_cursor": activity["next_cursor"]}
+        scope = {"month": month or "", "mode": mode if mode != "all" else "",
+                 "contributors": contributors, "triage": triage}
+        extra = {"activity_projection": activity, "review_nonce": uuid4().hex,
+                 "review_destination": "private_resume" if resume_proof else "activity"}
+    else:
+        result = views.activity_results(conn, q=q, account_id=account_id, category_id=category_id,
+            date_from=date_from, date_to=date_to, flow_kind=flow_kind, semantic_review=semantic_review,
+            report_bucket=report_bucket, category_resolution=category_resolution, cursor=cursor)
+        extra = {}
     options = views.filter_options(conn)
     pending_flow_review_count = int(
         conn.execute(
@@ -110,13 +142,20 @@ def _activity_context(
         "report_bucket": report_bucket,
         "category_resolution": category_resolution,
         "semantic_review": "1" if semantic_review else "",
+        **scope,
     }
+    active_filters = {key: value for key, value in filters.items() if value}
+    # A row on a loaded continuation returns to its actual slice after a native
+    # review POST; otherwise its focus anchor and Undo can be outside page one.
+    review_filters = {**active_filters, "cursor": cursor} if cursor and repo_activity.parse_cursor(cursor) else active_filters
     cursor = result['next_cursor']
     continuation = resume_fields = None
     if cursor:
-        active_filters = {k: v for k, v in filters.items() if v}
         if resume_proof is not None:
-            resume_fields = {**active_filters, 'confirmation': resume_proof, 'cursor': cursor}
+            resume_fields = {key: value for key, value in active_filters.items() if key in presets.FILTERS}
+            resume_fields.update(confirmation=resume_proof, cursor=cursor)
+            if triage or mode != "all":
+                resume_fields["selection"] = triage or mode
         elif saved_view_id is not None:
             continuation = f'/activity/views/{saved_view_id}?' + urlencode({'cursor': cursor})
         else:
@@ -130,7 +169,19 @@ def _activity_context(
         "append": append,
         "flow_kinds": [item.value for item in FlowKind],
         "pending_flow_review_count": pending_flow_review_count,
+        "review_scope": "" if resume_proof else urlencode(review_filters),
+        **extra,
     }
+
+
+def _mode_selection(selection: str, mode: str, triage: str, contributors: str) -> tuple[str, str, str]:
+    if not selection:
+        return mode, triage, contributors
+    if selection in {"all", "confirmed"}:
+        return selection, "", contributors
+    if selection in {"flagged", "wrong"}:
+        return "all", selection, ""
+    raise HTTPException(400, "Invalid Activity selection.")
 
 
 @router.get("/activity", response_class=HTMLResponse)
@@ -146,36 +197,46 @@ def activity(
     report_bucket: str = "",
     category_resolution: str = "",
     cursor: str = "",
+    month: str | None = None,
+    mode: str = "all",
+    contributors: str = "",
+    triage: str = "",
+    selection: str = "",
 ):
     settings = get_settings()
+    mode, triage, contributors = _mode_selection(selection, mode, triage, contributors)
     with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
         ctx = _activity_context(conn, q=q, category_id=category_id, account_id=account_id,
             date_from=date_from, date_to=date_to, flow_kind=flow_kind, semantic_review=semantic_review == '1',
-            report_bucket=report_bucket, category_resolution=category_resolution, cursor=cursor, append=False)
+            report_bucket=report_bucket, category_resolution=category_resolution, cursor=cursor, append=False,
+            projected=True, month=month, mode=mode, contributors=contributors, triage=triage)
         ctx['saved_views'] = presets.list_views(conn)
         ctx['can_manage_views'] = not settings.read_only
         try:
             raw = unique_fields(request.query_params)
             raw.pop('cursor', None)  # A page position is never a saved filter.
-            presets.validated(conn, raw)
+            if any(key in raw for key in ('month', 'mode', 'contributors', 'triage', 'selection')):
+                ctx['can_save_query'] = False
+            else:
+                presets.validated(conn, raw)
         except ValueError as exc:
             ctx['save_error'] = str(exc)
     return templates.TemplateResponse(
-        request, "activity.html", {**ctx, "active": "activity", "brand": "finn"},
+        request, "activity.html", {**ctx, "active": "activity", "brand": "finn",
+                                   "can_review_activity": can_browser_review(request)},
         headers={"Cache-Control": "no-store"},
     )
 
 
 def _valid_cursor(cursor: object) -> bool:
-    return (isinstance(cursor, str)
-            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}:[1-9][0-9]{0,18}', cursor) is not None
-            and int(cursor.split(':')[1]) <= 2**63 - 1)
+    return isinstance(cursor, str) and repo_activity.parse_cursor(cursor) is not None
 
 
 def _view_context(conn, definition, cursor, **scope):
     filters = dict.fromkeys(presets.FILTERS, '') | definition
     return _activity_context(conn, **(filters | {'semantic_review': filters['semantic_review'] == '1'}),
-                             cursor=cursor, append=bool(cursor), **scope)
+                             cursor=cursor, append=bool(cursor), projected=True, **scope)
 
 
 @router.post('/activity/resume', response_class=HTMLResponse)
@@ -186,6 +247,7 @@ def resume_activity(request: Request, fields: dict = Depends(view_form_fields)):
     if request.query_params or (cursor is not None and not _valid_cursor(cursor)):
         return problem(request, 'Invalid Activity page position.', 400)
     proof = fields.pop('confirmation', '')
+    mode, triage, _ = _mode_selection(fields.pop('selection', ''), 'all', '', '')
     with engine.read_conn(get_settings().db_path) as conn:
         conn.execute('BEGIN')
         try:
@@ -194,10 +256,11 @@ def resume_activity(request: Request, fields: dict = Depends(view_form_fields)):
             return problem(request, str(exc), 409)
         except ValueError as exc:
             return problem(request, str(exc), 400)
-        ctx = _view_context(conn, shown.filters, cursor or '', resume_proof=shown.confirmation)
+        ctx = _view_context(conn, shown.filters, cursor or '', resume_proof=shown.confirmation, mode=mode, triage=triage)
+        ctx['can_review_activity'] = can_browser_review(request)
         if not cursor:
             ctx.update(saved_views=presets.list_views(conn), can_manage_views=True, resumed=True,
-                       active='activity', brand='finn')
+                       private_resume_fields={**shown.filters, 'confirmation': shown.confirmation}, active='activity', brand='finn')
     template = 'transactions_partial.html' if cursor else 'activity.html'
     return templates.TemplateResponse(request, template, ctx, headers={'Cache-Control': 'no-store'})
 
@@ -223,6 +286,7 @@ def open_activity_view(request: Request, view_id: str):
         except ValueError as exc:
             return problem(request, str(exc), 409)
         ctx = _view_context(conn, definition, cursor, saved_view_id=view_id)
+        ctx['can_review_activity'] = can_browser_review(request)
         if not cursor:
             ctx.update(saved_views=presets.list_views(conn), can_manage_views=not settings.read_only,
                        opened_view=name, active='activity', brand='finn')
@@ -398,13 +462,21 @@ def transactions(
     report_bucket: str = "",
     category_resolution: str = "",
     cursor: str = "",
+    month: str | None = None,
+    mode: str = "all",
+    contributors: str = "",
+    triage: str = "",
 ):
     with engine.read_conn(get_settings().db_path) as conn:
+        conn.execute("BEGIN")
         ctx = _activity_context(conn, q=q, category_id=category_id, account_id=account_id,
             date_from=date_from, date_to=date_to, flow_kind=flow_kind, semantic_review=semantic_review == '1',
             report_bucket=report_bucket, category_resolution=category_resolution, cursor=cursor,
-            append=bool(views._parse_cursor(cursor)))
-    return templates.TemplateResponse(request, "transactions_partial.html", ctx)
+            append=bool(repo_activity.parse_cursor(cursor)), projected=True, month=month, mode=mode,
+            contributors=contributors, triage=triage)
+    return templates.TemplateResponse(request, "transactions_partial.html",
+                                      {**ctx, "can_review_activity": can_browser_review(request)},
+                                      headers={"Cache-Control": "no-store"})
 
 
 @router.get("/healthz", response_class=PlainTextResponse)

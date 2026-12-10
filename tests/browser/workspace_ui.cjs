@@ -96,9 +96,10 @@ function inspectPage() {
 
 async function main() {
   const homeOnly=process.argv.includes('--home-month-only');
+  const activityOnly=process.argv.includes('--transaction-first-only');
   const interactionsOnly=process.argv.includes('--interactions-only');
   const sweepOnly=process.argv.includes('--sweep-only');
-  assert.ok([homeOnly,interactionsOnly,sweepOnly].filter(Boolean).length<=1,'Choose one browser task');
+  assert.ok([homeOnly,activityOnly,interactionsOnly,sweepOnly].filter(Boolean).length<=1,'Choose one browser task');
   if(homeOnly)assert.ok(process.env.TMPDIR,'Set TMPDIR to task-owned scratch');
   // Optional exact manifest routes, not substrings. Default always sweeps every route.
   const requested=process.env.WORKSPACE_ROUTES?JSON.parse(process.env.WORKSPACE_ROUTES):null;
@@ -109,7 +110,7 @@ async function main() {
   const artifacts = path.join(root,'artifacts'); fs.mkdirSync(artifacts);
   console.log('ARTIFACTS '+artifacts);
   const port = await freePort(), debug = await freePort(), base = `http://127.0.0.1:${port}`;
-  const fixture=homeOnly?'generated_home_workspace':'generated_workspace';
+  const fixture=activityOnly?'generated_transaction_first_workspace':homeOnly?'generated_home_workspace':'generated_workspace';
   const code = `import sys; from pathlib import Path; import uvicorn; from tests.browser.workspace_ui_fixture import ${fixture}; uvicorn.run(${fixture}(Path(sys.argv[1])),host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level='warning',access_log=False)`;
   const server = spawn(path.resolve('.venv/bin/python'),['-c',code,path.join(root,'data'),String(port)],{
     env:{PATH:process.env.PATH,PYTHONPATH:process.cwd(),TMPDIR:root,STRICT_LOCAL_MODE:'true',PLAID_ENABLED:'false'},detached:true,stdio:['ignore','ignore','pipe']});
@@ -139,7 +140,7 @@ async function main() {
     }
   };
   function save() {
-    fs.writeFileSync(path.join(artifacts,'workspace-browser.json'),JSON.stringify({kind:'generated Chromium canonical workspace',mode:homeOnly?'home-month-only':interactionsOnly?'interactions-only':sweepOnly?'sweep-only':'all',filtered:homeOnly||!!requested,manifestRoutes:manifest?.routes,selectedRoutes:homeOnly?['/','/activity']:requested||manifest?.routes,cases,issues,errors,external,timedOut},null,2));
+    fs.writeFileSync(path.join(artifacts,'workspace-browser.json'),JSON.stringify({kind:'generated Chromium canonical workspace',mode:activityOnly?'transaction-first-only':homeOnly?'home-month-only':interactionsOnly?'interactions-only':sweepOnly?'sweep-only':'all',filtered:activityOnly||homeOnly||!!requested,manifestRoutes:manifest?.routes,selectedRoutes:activityOnly||homeOnly?['/','/activity']:requested||manifest?.routes,cases,issues,errors,external,timedOut},null,2));
     fs.writeFileSync(path.join(artifacts,'workspace-density.json'),JSON.stringify(density,null,2));
     fs.writeFileSync(path.join(artifacts,'workspace-interactions.json'),JSON.stringify(interactions,null,2));
   }
@@ -219,15 +220,20 @@ async function main() {
       assert.equal(point.hit,true,'Pointer target occluded: '+selector);
       for(const type of ['mousePressed','mouseReleased'])await cdp.call('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,x:point.x,y:point.y});
     }
-    async function screenshot(name) {
+    async function screenshot(name, keepScroll=false) {
       if(process.env.WORKSPACE_SCREENSHOTS==='0')return;
-      await cdp.eval('scrollTo(0,0)');
+      if(!keepScroll)await cdp.eval('scrollTo(0,0)');
       const image=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
       fs.writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(image.data,'base64'));
     }
     function record(appearance,width,route,state,result) {
       const entry={appearance,width,route,state,...result};cases.push(entry);
       if(result.overflow||result.offenders.length||result.targets.length||result.smallFoundation.length||result.unnamedScrollers.length||result.current!==1||result.main!==1||result.headings!==1||!result.shell||result.legacy||result.appearance!==appearance||result.theme!==appearance||result.bootstrapTheme!==appearance||result.background!==(appearance==='dark'?'rgb(0, 0, 0)':'rgb(255, 255, 255)'))issues.push(entry);
+    }
+    if(activityOnly) {
+      const result=await require('./transaction_first.cjs')({cdp,base,visit,theme,click,screenshot});
+      interactions.push(result);await drain();assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+      console.log(JSON.stringify(result));return;
     }
     if(homeOnly) {
       // Include committed WAL pages in the comparison, without checkpointing the fixture.
@@ -306,8 +312,9 @@ async function main() {
       for(const type of ['keyDown','keyUp'])await cdp.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:36,...(type==='keyDown'?{text:'\r',unmodifiedText:'\r'}:{})});
       await cdp.until("!document.querySelector('.tx-row').open");
       await click('.load-more');
-      await cdp.until("document.querySelectorAll('.tx-row').length===63");await settled();
-      assert.equal(await cdp.eval("new Set([...document.querySelectorAll('.tx-row')].map(n=>n.id)).size"),63);
+      await cdp.until("document.querySelectorAll('.tx-row').length===64");await settled();
+      assert.equal(await cdp.eval("new Set([...document.querySelectorAll('.tx-row')].map(n=>n.id)).size"),64);
+      assert.deepEqual(await cdp.eval("[...document.querySelectorAll('.tx-row[data-activity-id^=statement]')].map(n=>n.id)"), ['statement-'+manifest.activityStatement]);
       assert.equal(await cdp.eval(`document.getElementById(${JSON.stringify(firstId)})===window.workspaceFirstRow&&window.workspaceFirstRow.isConnected`),true,'Pagination must append to the same DOM rows');
       await cdp.eval('scrollTo(0,document.documentElement.scrollHeight)');
       assert.equal(await cdp.eval("(()=>{const n=[...document.querySelectorAll('.tx-row')].at(-1),r=n.getBoundingClientRect(),x=r.x+r.width/2,y=Math.min(innerHeight-1,r.bottom-2);return r.bottom<=innerHeight+1&&n.contains(document.elementFromPoint(x,y));})()"),true,'last row remains visible and hit-testable');
@@ -316,7 +323,7 @@ async function main() {
       assert.equal(await cdp.eval("document.querySelector('.tx-amount').scrollWidth<=document.querySelector('.tx-amount').clientWidth+1"),true);
       assert.equal(await cdp.eval(`document.documentElement.dataset.theme===${JSON.stringify(appearance)}&&document.querySelector('[data-theme-select]').value===${JSON.stringify(appearance)}`),true,'Appearance survives navigation');
       await screenshot(`extreme-${appearance}-${width}`);
-      interactions.push({appearance,width,nativeSpace:true,nativeEnter:true,closedAX:true,expandedAX:true,cursorRows:63,exactMoney:'-$90,071,992,547,409.91 CAD',persistentAppearance:true});save();
+      interactions.push({appearance,width,nativeSpace:true,nativeEnter:true,closedAX:true,expandedAX:true,cursorRows:64,exactMoney:'-$90,071,992,547,409.91 CAD',persistentAppearance:true});save();
     }
     await visit('/activity');
     for(const appearance of ['dark','light']) {
@@ -346,7 +353,7 @@ async function main() {
     await visit('/');
     await cdp.eval("const month=document.querySelector('#home-month');month.value='2026-01';month.dispatchEvent(new Event('change',{bubbles:true}))");
     await cdp.until("location.search==='?month=2026-01'&&document.readyState==='complete'&&document.querySelector('#home-month')?.value==='2026-01'");
-    assert.ok(await cdp.eval("document.querySelector('.home-recent a.btn-link').href.includes('date_from=2026-01-01')"));
+    assert.ok(await cdp.eval("document.querySelector('.home-recent a.btn-link').getAttribute('href')==='/activity?month=2026-01&mode=all'"));
     await click('.fn-more > summary');
     assert.equal(await cdp.eval("document.querySelector('.fn-more').open&&[...document.querySelectorAll('.fn-more nav a')].every(n=>n.checkVisibility()&&n.getBoundingClientRect().height>=48)"),true);
     assert.equal(await cdp.eval('document.documentElement.scrollWidth<=innerWidth+1'),true);

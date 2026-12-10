@@ -23,6 +23,7 @@ This map points contributors to the executable contracts before they change beha
 - `docs/HOUSEHOLD_RECOVERY.md` and `tests/test_household_restore.py` — complete ledger/originals/private-reference restore scope and generated isolated recovery proof.
 - `app/db/repo_category_targets.py` — one-month plans entered from an Insights overrun. Only this planning surface reads the targets; ordinary budgets, goals, and period reports do not. Current category split evidence is not a frozen close verdict.
 - `app/db/repo_*.py` — persistence operations; do not bypass these with route-local SQL writers.
+- `app/db/repo_activity.py` — provisional Home spending and source-aware Activity; uses existing ledger, staged statements and Plaid evidence without changing Close/report accounting. Activity review events annotate source revisions only. See [Activity and follow-up](REMOTE_API.md#activity-and-follow-up).
 - `migrations/` — ordered, additive schema changes.
 - `app/accounting/flows.py` — flow semantics and transaction relationships.
 - `docs/ACCOUNTING_CONTRACT.md` — signed-cents, evidence, reconciliation, and reporting invariants.

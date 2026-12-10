@@ -4,12 +4,39 @@
 {% block content %}
 <header class="fn-page-head">
   <h1>Activity</h1>
-  <a class="btn btn-finn" href="/txn/new">Add transaction</a>
+  {% if review_saved %}<a class="btn btn-link" href="/activity">Back to Activity</a>
+  {% else %}<a class="btn btn-link" href="/txn/new">Add transaction</a>{% endif %}
 </header>
+{% if review_saved %}
+<p role="status">{{ 'Review saved.' if transactions else 'Activity changed since this review was saved.' }}</p>
+{% else %}
+{% if activity_projection is defined %}
+{% if resumed %}
+<form id="private-activity-modes" action="/activity/resume" method="post">
+  {% for name, value in private_resume_fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+</form>
+{% endif %}
+{% set mode_form = 'private-activity-modes' if resumed else 'activity-filters' %}
+{# Keep Enter in Search bound to applying filters, not the first mode button. #}
+{% if not resumed %}<button type="submit" form="activity-filters" hidden>Apply filters</button>{% endif %}
+<nav class="fn-actions activity-modes" aria-label="Activity mode">
+  <button class="btn btn-outline-secondary" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="all"{% if activity_projection.mode == 'all' and not filters.triage %} aria-current="true"{% endif %}>All</button>
+  <button class="btn btn-outline-secondary" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="confirmed"{% if activity_projection.mode == 'confirmed' and not filters.triage %} aria-current="true"{% endif %}>Confirmed only</button>
+  <button class="btn btn-link" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="flagged"{% if filters.triage == 'flagged' %} aria-current="true"{% endif %}>Flagged</button>
+  <button class="btn btn-link" type="submit" form="{{ mode_form }}"{% if not resumed %} formaction="/activity"{% endif %} name="selection" value="wrong"{% if filters.triage == 'wrong' %} aria-current="true"{% endif %}>Marked wrong</button>
+</nav>
+{% if filters.month or filters.contributors %}
+<p class="tx-scope">{{ filters.month }}{% if not filters.month %}Spending{% endif %} · <a href="/activity">Clear scope</a></p>
+{% endif %}
+{% endif %}
 
-<form id="activity-filters" class="tx-filters" action="/activity" method="get"
-      hx-get="/transactions" hx-target="#tx" hx-swap="innerHTML"
-      hx-trigger="submit, change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms">
+{% if filters.contributors %}
+<details class="fn-disclosure activity-cohort-filters"{% if filters.q or filters.account_id or filters.category_id or filters.date_from or filters.date_to or filters.flow_kind %} open{% endif %}>
+  <summary>Search and filters</summary>
+{% endif %}
+<form id="activity-filters" class="tx-filters"{% if resumed %} action="/activity/save-view" method="post"
+      {% else %} action="/activity" method="get" hx-get="/transactions" hx-target="#tx" hx-swap="innerHTML"
+      hx-trigger="submit, change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms"{% endif %}>
   <div class="tx-toolbar">
     <div class="tx-search-field">
       <label class="visually-hidden" for="activity-search">Search transactions</label>
@@ -17,9 +44,9 @@
       <input class="form-control tx-search" id="activity-search" type="search" name="q" value="{{ filters.q }}"
              placeholder="Search description or merchant">
     </div>
-    <button class="btn btn-outline-secondary" type="submit">Apply filters</button>
+    {% if not resumed %}<button class="btn btn-outline-secondary" type="submit">Apply filters</button>{% endif %}
     <a class="btn btn-link" href="/activity">Clear filters</a>
-    {% if can_manage_views and not save_error %}
+    {% if can_manage_views and not save_error and can_save_query|default(true) %}
     <button class="btn btn-outline-secondary" formaction="/activity/save-view" formmethod="post" type="submit"{% if resumed %} autofocus{% endif %}>Save filters for household…</button>
     {% endif %}
   </div>
@@ -63,13 +90,18 @@
       </label>
     </div>
   </details>
+  {% for field in ("month", "mode", "contributors", "triage") %}
+    {% if not resumed and filters[field] %}<input type="hidden" name="{{ field }}" value="{{ filters[field] }}">{% endif %}
+  {% endfor %}
   {% if filters.report_bucket %}<input type="hidden" name="report_bucket" value="{{ filters.report_bucket }}">{% endif %}
   {% if filters.category_resolution %}<input type="hidden" name="category_resolution" value="accepted">{% endif %}
   {% if filters.report_bucket or filters.category_resolution %}
   <p class="tx-scope">{% if filters.category_resolution %}Accepted category contributions{% else %}{{ 'Income' if filters.report_bucket == 'income' else 'Money out' }} contributors{% endif %} · <a href="/activity">Clear scope</a></p>
   {% endif %}
 </form>
+{% if filters.contributors %}</details>{% endif %}
 
+{% if not filters.contributors %}
 <details class="fn-disclosure activity-saved" id="saved-views">
   <summary>Saved views{% if saved_views %} ({{ saved_views|length }}){% endif %}</summary>
   {% for view in saved_views %}
@@ -101,25 +133,30 @@
   <a class="btn btn-link" href="/activity?semantic_review=1">Review excluded movements</a>
 </details>
 {% endif %}
+{% endif %}
 <p class="tx-loading fn-muted" id="activity-loading" role="status" hidden>Loading activity…</p>
 <div class="tx-read-error" id="activity-read-error" role="alert" hidden>
   <h2>Activity could not load.</h2>
   <p>Your saved records have not changed. Check your connection, then retry.</p>
   <button class="btn btn-outline-secondary" id="activity-retry" type="button">Retry</button>
 </div>
-<div id="tx" aria-label="Recorded transactions">
+{% endif %}
+{% if not review_saved or transactions %}
+<div id="tx" aria-label="{{ 'Activity' if review_saved or activity_projection is defined else 'Recorded transactions' }}">
   {% include "transactions_partial.html" %}
 </div>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 {{ super() }}
+{% if not review_saved %}
 <script>
 (function () {
   var form = document.querySelector('.tx-filters');
   var error = document.getElementById('activity-read-error');
   var loading = document.getElementById('activity-loading');
   var target = document.getElementById('tx');
-  if (location.hash === '#saved-views') document.getElementById('saved-views').open = true;
+  if (location.hash === '#saved-views' && document.getElementById('saved-views')) document.getElementById('saved-views').open = true;
   // This submitter navigates with a native POST (also without JavaScript),
   // not the HTMX result fragment. It includes the live controls, never a cursor.
   form.addEventListener('submit', function (event) {
@@ -146,7 +183,7 @@
   }
   form.addEventListener('input', validateDates);
   form.addEventListener('change', validateDates);
-  form.addEventListener('submit', function (event) { if (!validateDates()) { event.preventDefault(); form.reportValidity(); } });
+  document.body.addEventListener('submit', function (event) { if (event.target === form && !validateDates()) { event.preventDefault(); form.reportValidity(); } }, true);
   document.body.addEventListener('htmx:beforeRequest', function (event) {
     if (!owned(event)) return;
     if (!validateDates()) { event.preventDefault(); form.reportValidity(); return; }
@@ -179,4 +216,5 @@
   validateDates();
 })();
 </script>
+{% endif %}
 {% endblock %}

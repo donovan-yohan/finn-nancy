@@ -46,6 +46,21 @@ New Plaid connections request up to 730 days of transaction history. Do not infe
 | `GET /api/finance/schema` | Discover the allowed financial SQL views and fields. |
 | `POST /api/finance/query` | Run a bounded, read-only financial query; see [Financial SQL](../../docs/FINANCIAL_SQL.md). |
 
+### Follow up on Activity flags
+
+Use `GET /api/activity?month=2026-06&triage=flagged` for flagged activity and
+`triage=wrong` for disputed activity, including dates, mapped account, exact
+signed cents, local source references and any confirmed-household suggestions.
+`prior_revision_follow_up` retains signals on replaced or consumed evidence;
+check the current source before following up on one. Neither list books,
+reconciles, clears, or approves categories. Use `mode=all&contributors=1` or
+`mode=confirmed&contributors=1` to explain provisional spending by exact rows.
+These are not the sources of truth for official reports or close.
+
+Use [the Activity review API](../../docs/REMOTE_API.md#activity-and-follow-up)
+only when authorized to change a review signal. Follow the existing guarded
+source workflow for a real accounting correction.
+
 ### Apply changes only within the agreed scope
 
 Send writes only to a known writable deployment with the operator's authorization. `READ_ONLY` is not a bearer permission boundary; do not rely on it to refuse legacy frontend forms.

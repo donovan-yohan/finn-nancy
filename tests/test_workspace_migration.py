@@ -30,7 +30,8 @@ def test_category_and_banking_upgrade_preserve_copied_ledger(tmp_path, monkeypat
     assert migrate.init_db(proof) == ['040_category_operations.sql', '041_bank_feed.sql',
                                      '042_household_onboarding.sql', '043_bank_link_checks.sql', '044_rogers_alerts.sql',
                                      '045_activity_views.sql', '046_activity_reference_incarnations.sql', '047_category_targets.sql',
-                                     '048_account_groups.sql']
+                                     '048_account_groups.sql',
+                                     '050_activity_review.sql']
     assert migrate.init_db(proof) == []
     with engine.read_conn(proof) as conn:
         observed = {
