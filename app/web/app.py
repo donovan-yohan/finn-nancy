@@ -26,6 +26,7 @@ from ..llm.warm import warm
 from ..workers.runner import run_worker
 from .routes.account_groups import router as account_groups_router
 from .routes.actions import router as actions_router
+from .routes.activity_review import router as activity_review_router
 from .routes.activity_views import router as activity_views_router
 from .routes.backlog import router as backlog_router
 from .routes.chat import router as chat_router
@@ -155,6 +156,7 @@ def create_app() -> FastAPI:
     app.include_router(account_groups_router)
     app.include_router(actions_router)
     app.include_router(activity_views_router)
+    app.include_router(activity_review_router)
     app.include_router(backlog_router)
     app.include_router(api_router)
     app.include_router(finance_router)

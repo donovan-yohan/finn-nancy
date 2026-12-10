@@ -17,12 +17,26 @@
       {% if selected_month not in months %}<option value="{{ selected_month }}" selected>{{ selected_month }}</option>{% endif %}
       {% for month in months %}<option value="{{ month }}"{% if month == selected_month %} selected{% endif %}>{{ month }}</option>{% endfor %}
     </select>
+    {% if spending.mode == "confirmed" %}<input type="hidden" name="mode" value="confirmed">{% endif %}
     <button class="btn btn-outline-secondary" type="submit">View</button>
   </form>
   {% endif %}
 </header>
 
 <div class="home-workspace">
+  {% if selected_month %}
+  <section class="home-spending" aria-labelledby="home-spending-heading">
+    <div class="home-section-head">
+      <h2 id="home-spending-heading">Spending</h2>
+      <nav class="fn-actions" aria-label="Spending mode">
+        <a class="btn btn-outline-secondary" href="/?month={{ selected_month }}&amp;mode=all"{% if spending.mode == 'all' %} aria-current="true"{% endif %}>All</a>
+        <a class="btn btn-outline-secondary" href="/?month={{ selected_month }}&amp;mode=confirmed"{% if spending.mode == 'confirmed' %} aria-current="true"{% endif %}>Confirmed only</a>
+      </nav>
+    </div>
+    <a class="spending-number" data-spending-cents="{{ spending.spending_cents }}"
+       href="/activity?month={{ selected_month }}&amp;mode={{ spending.mode }}&amp;contributors=1">{{ exact_amount(spending.spending_cents) }} {{ spending.currency }}</a>
+    <p class="fn-muted">{{ 'Confirmed activity' if spending.mode == 'confirmed' else 'Provisional spending' }} · {{ selected_month }}</p>
+  </section>
   {% set pending = pending_action_count() %}
   {% if review_count or pending %}
   <nav class="fn-actions home-attention" aria-label="Needs attention">
@@ -30,7 +44,6 @@
     {% if pending %}<a class="btn btn-link" href="/actions">Approvals ({{ pending }})</a>{% endif %}
   </nav>
   {% endif %}
-  {% if selected_month %}
   <p class="home-period fn-muted">{{ selected_month }}{% if cashflow %} · <a class="home-period-link" href="/statements?month={{ cashflow[-1].month }}">Latest period statement{% if cashflow[-1].month != selected_month %} · {{ cashflow[-1].month }}{% endif %}</a>{% endif %}</p>
   <section class="home-stats" aria-label="Recorded totals for {{ selected_month }}">
     <div><p>Money in</p><a class="stat-number" href="/activity?date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}&amp;report_bucket=income">{{ exact_amount(stats.money_in_cents) }}</a></div>
@@ -48,7 +61,7 @@
     {% if transactions or selected_month %}
     <div class="home-section-head">
       <h2 id="home-recent-heading">Recent transactions</h2>
-      <a class="btn btn-link" href="/activity?date_from={{ period_date_from }}&amp;date_to={{ period_date_to }}">See all</a>
+      <a class="btn btn-link" href="/activity?month={{ selected_month }}&amp;mode={{ spending.mode }}">See activity</a>
     </div>
     {% endif %}
     <div id="transactions">{% include "transactions_partial.html" %}</div>

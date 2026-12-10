@@ -32,6 +32,7 @@ SENSITIVE_TABLES = frozenset(
         "transaction_relationships",
         "transaction_flow_reviews",
         "transaction_flow_audit",
+        "activity_review_events",
         "statement_lines",
         "statement_reviews",
         "statement_review_pages",
@@ -129,6 +130,7 @@ EXPECTED_SENSITIVE_WRITERS: dict[str, dict[str, int]] = {
     "app/db/repo_actions.py::snooze": {
         "update:proposed_actions": 1,
     },
+    "app/db/repo_activity.py::review": {"insert:activity_review_events": 1},
     "app/db/repo_admin.py::delete_document": {
         "delete:transactions": 1,
     },
@@ -323,6 +325,11 @@ EXPECTED_DYNAMIC_SQL_SITES = {
     "app/db/repo_account_groups.py::_write_name": 1,
     "app/db/repo_account_groups.py::get_group": 1,
     "app/db/repo_account_groups.py::list_groups": 1,
+    # Activity uses only module-owned SELECTs and bounded predicate columns;
+    # date, review and filter values are bound. No mutation is dynamically assembled.
+    "app/db/repo_activity.py::_dated": 1,
+    "app/db/repo_activity.py::_read_sources": 1,
+    "app/db/repo_activity.py::_attach_accepted_links": 2,
     "app/db/repo_actions.py::list_proposals": 1,
     "app/db/repo_assertions.py::list_assertions": 1,
     "app/db/repo_budgets.py::_apply_planning_action_fields": 1,
@@ -339,7 +346,8 @@ EXPECTED_DYNAMIC_SQL_SITES = {
     "app/db/repo_statements.py::lines_for_document": 1,
     # Fixed read-only original-document CTE; interpolation creates only bind
     # placeholders for the returned page. Canonical IDs remain bound values.
-    "app/db/views.py::activity_results": 2,
+    "app/db/views.py::activity_results": 1,
+    "app/db/views.py::attach_originals": 1,
     "app/db/views.py::dashboard_context": 2,
     "app/db/views.py::filter_options": 2,
     "app/evals/recon_insight.py::_existing_ids": 1,

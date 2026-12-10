@@ -1,4 +1,22 @@
+{% macro review_form(t, action, label, accessible='', pressed=none) -%}
+<form class="activity-review-form" action="/activity/review" method="post">
+  <input type="hidden" name="activity_id" value="{{ t.activity_id }}">
+  <input type="hidden" name="revision" value="{{ t.revision }}">
+  <input type="hidden" name="month" value="{{ t.posted_on[:7] }}">
+  <input type="hidden" name="expected_event_id" value="{{ t.review_event_id }}">
+  <input type="hidden" name="operation_key" value="{{ review_nonce }}:{{ t.activity_id }}:{{ action }}">
+  <input type="hidden" name="scope" value="{{ review_scope }}">
+  <input type="hidden" name="destination" value="{{ review_destination }}">
+  <button class="btn btn-outline-secondary" name="action" value="{{ action }}"{% if accessible %} aria-label="{{ accessible }}"{% endif %}{% if pressed is not none %} aria-pressed="{{ 'true' if pressed else 'false' }}"{% endif %}>{{ label }}</button>
+</form>
+{%- endmacro %}
+{% if filters is defined and filters.contributors and not append %}
+<p class="tx-scope" data-spending-cents="{{ activity_projection.spending_cents }}">{{ activity_projection.spending_cents|money }} {{ activity_projection.currency }} · Spending contributors</p>
+{% endif %}
 {% if not append %}
+{% if (activity_projection is defined or spending is defined) and not can_review_activity %}
+<p class="fn-muted activity-read-only">Activity review is read-only on this connection.</p>
+{% endif %}
 <div class="tx-list" id="tx-list">
   <div class="tx-head" aria-hidden="true">
     <span>Date</span><span>Description</span><span>Account</span><span>Categories</span><span class="tx-money">Transaction amount</span><span></span>
@@ -6,26 +24,46 @@
 {% endif %}
   {% for t in transactions %}
   {% set formatted_amount = t.amount_cents | money %}
-  <details class="tx-row" data-why-url="/chat?why={{ t.id }}" id="transaction-{{ t.id }}">
+  {% set ledger = not t.source_kind is defined or t.source_kind == 'ledger' %}
+  <details class="tx-row"{% if ledger %} data-why-url="/chat?why={{ t.id }}"{% endif %}{% if t.activity_id is defined %} data-activity-id="{{ t.activity_id }}"{% if t.contribution_cents is not none %} data-contribution-cents="{{ t.contribution_cents }}"{% endif %}{% endif %} id="{{ 'transaction' if ledger else t.source_kind }}-{{ t.id }}">
     <summary class="tx-summary{% if formatted_amount|length > 20 %} tx-summary-long{% endif %}">
       <span class="tx-date">{{ t.posted_on }}</span>
       <strong class="tx-desc">{{ t.description }}</strong>
-      <span class="tx-account">{{ t.account_name }}</span>
-      <span class="tx-cats">{{ t.categories or 'Uncategorized' }}{% if t.semantic_status != 'complete' %}<span class="tx-review">Needs accounting review</span>{% endif %}</span>
+      <span class="tx-account">{{ t.account_name or 'Account not mapped' }}</span>
+      <span class="tx-cats">
+        {% if t.categories or ledger %}{{ t.categories or 'Uncategorized' }}{% endif %}
+        {% if t.source_chips is defined %}{% for source in t.source_chips %}<span class="activity-source">{{ source }}</span>{% endfor %}{% endif %}
+        {% if t.wrong %}<span class="tx-review">Marked wrong</span>{% endif %}
+        {% if t.flagged %}<span class="tx-review">Flagged</span>{% endif %}
+        {% if t.recognized and not t.wrong %}<span class="activity-source">Recognized</span>{% endif %}
+        {% if t.contribution_reason == 'pending' %}<span class="activity-source">Pending</span>{% endif %}
+        {% if t.contribution_reason in ('possible_ledger_copy', 'possible_statement_copy', 'ambiguous_overlap') %}<span class="activity-source">Possible overlap</span>{% endif %}
+        {% if ledger and t.semantic_status != 'complete' %}<span class="tx-review">Needs accounting review</span>{% endif %}
+      </span>
       <span class="tx-amount tx-money" data-label="amount">{% if formatted_amount|length > 20 %}{% for chunk in formatted_amount.split(',') %}<span class="tx-money-chunk">{{ chunk }}{% if not loop.last %},{% endif %}</span>{% if not loop.last %}<wbr>{% endif %}{% endfor %}{% else %}{{ formatted_amount }}{% endif %} {{ t.currency or 'Currency unknown' }}</span>
       <span class="tx-chevron" aria-hidden="true">⌄</span>
     </summary>
     <div class="tx-evidence">
       <dl>
+        {% if ledger %}
         <div><dt>Transaction</dt><dd>#{{ t.id }}</dd></div>
         <div><dt>Counterparty</dt><dd>{{ t.counterparty or '—' }}</dd></div>
         <div><dt>Accounting flow</dt><dd>{{ t.flow_kind | replace('_', ' ') }}</dd></div>
+        {% endif %}
         <div><dt>Posted date</dt><dd>{{ t.posted_on }}</dd></div>
         <div><dt>Account</dt><dd>{{ t.account_name }}</dd></div>
         <div><dt>Currency</dt><dd>{{ t.currency or 'Currency unknown' }}</dd></div>
-        {% if t.semantic_status != 'complete' %}<div><dt>Needs accounting review</dt><dd>{{ t.semantic_reason }}</dd></div>{% endif %}
+        {% if ledger and t.semantic_status != 'complete' %}<div><dt>Needs accounting review</dt><dd>{{ t.semantic_reason }}</dd></div>{% endif %}
+        {% if t.activity_id is defined %}
+          {% set reasons = {'ledger_report': 'Recorded spending', 'statement_flow': 'Statement flow', 'purchase_marker': 'Purchase shown by source', 'household_purchase': 'Confirmed household evidence', 'unmapped_account': 'Account not mapped', 'pending': 'Pending', 'not_spending': 'Not spending', 'marked_wrong': 'Marked wrong', 'excluded_source': 'Source excluded', 'unsupported_currency': 'Unsupported currency', 'changed_linked_source': 'Linked source changed', 'unresolved_flow': 'Spending not established', 'possible_ledger_copy': 'Possible copy of a recorded transaction', 'possible_statement_copy': 'Possible copy of a statement purchase', 'ambiguous_overlap': 'Possible overlap with another source', 'secondary_source': 'Secondary Plaid source'} %}
+          <div><dt>Spending</dt><dd>{% if t.contribution_cents is not none %}{{ t.contribution_cents|money }} · {% else %}Not counted · {% endif %}{{ reasons[t.contribution_reason] }}</dd></div>
+          {% for hint in t.suggestions %}
+            <div><dt>{{ 'Possible match' if hint.kind == 'match' else 'Suggested category' }}</dt>
+              <dd>{% if hint.kind == 'match' %}<a href="{{ hint.href }}">View recorded transaction</a>{% else %}{{ hint.label }}{% endif %} · {{ hint.reason }}</dd></div>
+          {% endfor %}
+        {% endif %}
       </dl>
-      <div class="tx-originals">
+      {% if ledger %}<div class="tx-originals">
         <h3>Linked originals</h3>
         {% if t.originals %}
         <ul>
@@ -36,17 +74,31 @@
         {% else %}
         <p class="fn-muted">No linked originals.</p>
         {% endif %}
-      </div>
+      </div>{% endif %}
       <div class="fn-actions">
+        {% if ledger %}
         <a class="btn btn-link" href="/txn/{{ t.id }}/edit">Edit transaction</a>
         <a class="btn btn-link" href="/chat?why={{ t.id }}">Why this transaction?</a>
+        {% endif %}
+        {% for source in t.source_refs %}
+          {% if source.kind == 'plaid' %}<a class="btn btn-link" href="{{ source.href }}">{{ 'Plaid source changed' if source.changed else 'View Plaid source' }}</a>
+          {% elif source.kind == 'statement' and not ledger %}<a class="btn btn-link" href="{{ source.original_href }}">View statement original</a>{% endif %}
+        {% endfor %}
+        {% if can_review_activity and t.can_review and not t.wrong %}{{ review_form(t, 'wrong', 'Mark wrong') }}{% endif %}
       </div>
     </div>
   </details>
+  {% if can_review_activity and t.can_review %}
+  <div class="fn-actions activity-row-actions">
+    {% if t.wrong %}{{ review_form(t, 'undo_wrong', 'Undo mark wrong', 'Undo mark wrong: ' ~ t.description) }}
+    {% else %}{{ review_form(t, 'unrecognize' if t.recognized else 'recognize', 'Recognize', 'Recognize: ' ~ t.description, t.recognized) }}{% endif %}
+    {{ review_form(t, 'unflag' if t.flagged else 'flag', '?', 'Flag for follow-up: ' ~ t.description, t.flagged) }}
+  </div>
+  {% endif %}
   {% endfor %}
   {% if not transactions and not append %}
   <div class="tx-empty">
-    {% if (filters is defined and (filters.q or filters.category_id or filters.account_id or filters.flow_kind or filters.date_from or filters.date_to or filters.semantic_review or filters.report_bucket or filters.category_resolution)) or (selected_month is defined and selected_month) %}
+    {% if (filters is defined and (filters.q or filters.category_id or filters.account_id or filters.flow_kind or filters.date_from or filters.date_to or filters.semantic_review or filters.report_bucket or filters.category_resolution or filters.month or filters.mode or filters.contributors or filters.triage)) or (selected_month is defined and selected_month) %}
     <h2>No matching activity.</h2>
     <p class="fn-muted">Try another merchant or clear your filters.</p>
     <a class="btn btn-outline-secondary" href="/activity">Clear filters</a>

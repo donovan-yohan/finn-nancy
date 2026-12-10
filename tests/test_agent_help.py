@@ -49,7 +49,7 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 1
+    assert guide['guide_version'] == 2
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']

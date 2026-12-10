@@ -181,6 +181,11 @@ def activity_results(
         last = rows[-1]
         next_cursor = f"{last['posted_on']}:{last['id']}"
 
+    attach_originals(conn, rows)
+    return {"transactions": rows, "next_cursor": next_cursor}
+
+
+def attach_originals(conn: sqlite3.Connection, rows: list[dict]) -> None:
     # Resolve originals only for the returned page (not the look-ahead row).
     # UNION deduplicates a document reached by more than one canonical edge.
     sources: dict[int, list[dict]] = {row["id"]: [] for row in rows}
@@ -211,8 +216,6 @@ def activity_results(
             sources[source.pop("transaction_id")].append(source)
     for row in rows:
         row["originals"] = sources[row["id"]]
-
-    return {"transactions": rows, "next_cursor": next_cursor}
 
 
 def filter_options(conn: sqlite3.Connection) -> dict:
@@ -298,7 +301,7 @@ def dashboard_context(
         category["pct_of_total"] = (
             round(100 * category["magnitude_cents"] / magnitude, 1) if magnitude else 0
         )
-    recent = activity_results(conn, date_from=start, date_to=end, limit=tx_limit)
+    recent = activity_results(conn, date_from=start, date_to=end, limit=tx_limit) if tx_limit else {"transactions": []}
     category_resolution = conn.execute(
         "SELECT * FROM v_expense_resolution_monthly_control WHERE month=?",
         (selected_month,),

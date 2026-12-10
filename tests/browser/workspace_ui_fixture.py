@@ -89,6 +89,7 @@ def generated_workspace(root: Path) -> FastAPI:
             conn, source_document_id=doc, account_id=1, parsed=parsed,
             row_anchor_ids=repo_statement_reviews.row_anchor_ids(parsed, envelope.page_anchor_ids),
         )
+        activity_statement = conn.execute('SELECT id FROM statement_lines WHERE source_document_id=?', (doc,)).fetchone()[0]
         repo_statement_reviews.record_row_evidence(
             conn, review_id=int(envelope.review["id"]), extraction_id=extraction,
             parsed=parsed, account_id=1, anchors=envelope.page_anchor_ids,
@@ -101,10 +102,19 @@ def generated_workspace(root: Path) -> FastAPI:
     from app.web.app import create_app
 
     app = create_app()
+    from datetime import date
+    from app.web.routes import dashboard
+
+    class FixtureDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 6, 15)
+
+    dashboard.date = FixtureDate
     # Uvicorn runs with lifespan=off: no background work or model warm-up.
     @app.get('/__fixture')
     def manifest():
-        return {"statement": doc, "run": run, "proposal": proposal,
+        return {"statement": doc, "activityStatement": activity_statement, "run": run, "proposal": proposal,
                 "routes": ['/', '/activity', '/upload', '/insights?month=2026-06',
                            '/goals?month=2026-06', '/chat', '/processing', '/statements?month=2026-06',
                            '/actions', '/close?month=2026-06', '/recon?month=2026-06',
@@ -129,6 +139,73 @@ def generated_workspace(root: Path) -> FastAPI:
 
     socket.socket.connect = local_connect
     return app
+
+
+def generated_transaction_first_workspace(root: Path) -> FastAPI:
+    app = generated_workspace(root)
+    from app.db import engine, repo_activity, repo_documents, repo_statements
+    from app.ingest.schemas import ExtractedStatement, StatementRow
+
+    with engine.write_tx(root / 'workspace.sqlite') as conn:
+        txn = conn.execute("""INSERT INTO transactions(account_id, posted_on, description, amount_cents,
+             source, external_id, flow_kind) VALUES (1,'2026-07-06','Generated recognized purchase',-4000,
+             'manual','generated-activity-browser','purchase')""").lastrowid
+        conn.execute('INSERT INTO transaction_splits(transaction_id,category_id,amount_cents) VALUES (?,4,-4000)', (txn,))
+        doc = repo_documents.insert_source_document(conn, kind='statement', original_name='generated-activity.csv',
+            storage_ref='generated-activity.csv', sha256='b' * 64, mime_type='text/csv')
+        repo_statements.stage_lines(conn, source_document_id=doc, account_id=3, parsed=ExtractedStatement(
+            currency='CAD', statement_period='2026-07', rows=[StatementRow(posted_on='2026-07-07',
+            description='POS PURCHASE Generated market', amount_cents=-2500)]))
+        row = next(row for row in repo_activity.query(conn, month='2026-07', home_currency='CAD')['rows']
+                   if row['activity_id'] == f'ledger:{txn}')
+        repo_activity.review(conn, activity_id=row['activity_id'], revision=row['revision'], month='2026-07',
+            expected_event_id=0, action='recognize', operation_key='generated:browser:recognize',
+            actor='fixture', home_currency='CAD')
+    _stage_transaction_first_plaid(root)
+    return app
+
+
+def _stage_transaction_first_plaid(root: Path) -> None:
+    import json
+    import secrets
+    import httpx
+
+    from app.banking.service import BankingService, CONSENT_VERSION
+    from app.db import engine
+
+    def provider(request):
+        assert request.url.path == '/transactions/sync'
+        return httpx.Response(200, json={'added': [{
+            'transaction_id': 'generated-browser-purchase', 'account_id': 'generated-browser-account',
+            'date': '2026-08-12', 'amount': '17.25', 'iso_currency_code': 'CAD', 'pending': False,
+            'merchant_name': 'Generated cafe', 'name': 'POS PURCHASE Generated private merchant descriptor',
+        }], 'modified': [], 'removed': [], 'next_cursor': 'generated-browser-cursor', 'has_more': False})
+
+    # macOS's /var alias is not an admissible ancestor for the private store.
+    # Canonicalize the test caller, not the service's production guard.
+    root = root.resolve(strict=True)
+    credentials = root / 'credentials.json'
+    credentials.write_text(json.dumps({'client_id': secrets.token_hex(12), 'secret': secrets.token_hex(24)}))
+    credentials.chmod(0o600)
+    db = root / 'workspace.sqlite'
+    service = BankingService(db_path=db, private_dir=root / 'private', credentials_file=credentials,
+        origin='http://banking.example.invalid', completion_uri='http://banking.example.invalid/connections',
+        enabled=lambda: True, strict_local=lambda: False, read_only=lambda: False, home_currency='CAD',
+        transport=httpx.MockTransport(provider))
+    with engine.write_tx(db) as conn:
+        member = conn.execute("""INSERT INTO household_members(name,slug,source,is_active,name_required)
+            VALUES ('Generated Activity owner','generated-activity-owner','manual',1,0)""").lastrowid
+        account = conn.execute("INSERT INTO accounts(name,kind,currency) VALUES ('Generated Plaid-only card','credit','CAD')").lastrowid
+    service.consent(member, granted=True, version=CONSENT_VERSION)
+    ref = service.store.put('generated-access-' + secrets.token_hex(12))
+    with engine.write_tx(db) as conn:
+        connection = conn.execute("""INSERT INTO bank_connections(member_id,item_id,token_ref,consent_version,state)
+            VALUES (?,'generated-browser-item',?,?,'active')""", (member, ref, CONSENT_VERSION)).lastrowid
+        conn.execute("""INSERT INTO bank_accounts(connection_id,provider_account_id,name,currency,kind)
+            VALUES (?,'generated-browser-account','Generated feed','CAD','credit')""", (connection,))
+    service.bind(connection, 'generated-browser-account', account_id=account, included=True, ownership='shared',
+                 role='primary', expected_revision=0)
+    assert service.sync(connection)['observations'] == 1
 
 
 def generated_home_workspace(root: Path) -> FastAPI:

@@ -24,7 +24,7 @@ def finance_agent_help(request: Request, response: Response) -> FinanceAgentHelp
     """Discover the daily bookkeeping guide and the current build's HTTP schema."""
     response.headers["Cache-Control"] = "no-store"
     return FinanceAgentHelp(
-        guide_version=1,
+        guide_version=2,
         guide_markdown=_AGENT_GUIDE,
         openapi_path=request.app.openapi_url,
     )

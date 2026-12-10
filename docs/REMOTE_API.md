@@ -28,6 +28,44 @@ For first-time bank history against an existing ledger, use [Initial history rec
 
 `--data FILE` reads one JSON object, bounded to 1,000,000 input bytes. `--data -` reads it from stdin. Normal mode sends JSON without changing explicit booleans or nulls. `--form` sends scalar fields using the frontend's form encoding; null fields are omitted and nested objects/arrays are refused. Use each route's actual field names and current fingerprint/operation key. This generic client does not invent a second financial writer or bypass route validation.
 
+## Activity and follow-up
+
+```sh
+fn api GET '/api/activity?month=2026-06&mode=all&contributors=1'
+fn api GET '/api/activity?month=2026-06&triage=flagged'
+fn api GET '/api/activity?month=2026-06&triage=wrong'
+fn api POST /api/activity/review --data activity-review.json
+```
+
+Use `next_cursor` with the same filters to continue returned `rows`. The monthly
+`spending_cents` is the sum of `contribution_cents` in the selected mode/cohort,
+not a sum of original source amounts. Omit `contributors` to see noncontributing
+evidence and its reasons. `mode=confirmed` selects recognized or independently
+approved/reconciled eligible evidence, never Plaid classification on its own.
+For triage, `prior_revision_follow_up` retains flags/disputes from source versions
+no longer shown as current; the old revision is not write authority. If linked
+evidence still has a current Activity row, the result includes its local ID and
+source references. Continue history with `prior_revision_next_cursor` as
+`history_before`, independently of the ordinary row cursor.
+
+The review JSON object accepts only `activity_id`, `revision`, `month`,
+`expected_event_id` (copy `review_event_id`, including `0`), `action`, and a
+caller-chosen `operation_key`. Actions are `recognize`, `unrecognize`, `flag`,
+`unflag`, `wrong`, and `undo_wrong`. Flagging need not change recognition and
+never changes spending. `wrong` excludes a row from provisional spending only;
+the ledger, source evidence and official reports remain unchanged. A successful
+receipt describes what that exact request saved. If receipt delivery is
+uncertain, resend the same fields with the same operation key; do not change the
+key, action or revision. For a stale-state response reload the current row,
+review the newer facts, and send a new deliberate operation if still appropriate.
+Read-only workspaces and closed periods refuse new review events. On a private
+non-loopback deployment, configure `PLAID_ORIGIN` to the exact trusted browser
+origin **even if Plaid is disabled**. Without it, statements and other evidence
+remain visible, but browser review is read-only. A validated bearer retains its
+normal authority. Plaid's private purchase marker alone is not enough: without
+an independently supplied merchant or trustworthy local classification, the
+row stays visible but does not contribute.
+
 ## Output and retries
 
 Output is one JSON object with:
