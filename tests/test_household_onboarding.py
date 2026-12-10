@@ -94,7 +94,7 @@ def test_exact_seeds_retire_without_losing_history(tmp_path, monkeypatch, copied
         path = tmp_path / "generated-copy.sqlite"
         with sqlite3.connect(source) as src, sqlite3.connect(path) as dest:
             src.backup(dest)
-    assert migrate.init_db(path) == [MIGRATION, "043_bank_link_checks.sql", "044_rogers_alerts.sql", "045_activity_views.sql", "046_activity_reference_incarnations.sql", "047_category_targets.sql", "048_account_groups.sql", "050_activity_review.sql"]
+    assert migrate.init_db(path) == [MIGRATION, "043_bank_link_checks.sql", "044_rogers_alerts.sql", "045_activity_views.sql", "046_activity_reference_incarnations.sql", "047_category_targets.sql", "048_account_groups.sql", "049_bank_observation_private_evidence.sql", "050_activity_review.sql"]
     with engine.read_conn(path) as conn:
         member = dict(conn.execute("SELECT * FROM household_members WHERE id=1").fetchone())
         assert member["name"].startswith("Name required")
@@ -371,16 +371,18 @@ def test_copied_migration_preserves_booked_bank_associations(tmp_path, monkeypat
         conn.execute("INSERT INTO bank_subjects(connection_id,provider_transaction_id,observation_id) VALUES (1,'generated',1)")
         conn.execute("INSERT INTO bank_operations(operation_key,request_json,result_json,actor,reason) VALUES ('generated','{}','{}','generated','Generated')")
         conn.execute("INSERT INTO bank_associations(subject_id,observation_id,binding_id,transaction_id,operation_key,actor,reason) VALUES (1,1,1,?,'generated','generated','Generated')", (txn['id'],))
-        tables = ['transactions', 'transaction_splits', 'bank_associations', 'bank_observations', 'bank_operations', 'bank_bindings', 'bank_consents', 'bank_connections']
+        tables = ['transactions', 'transaction_splits', 'bank_associations', 'bank_observations', 'bank_operations',
+                  'bank_bindings', 'bank_consents', 'bank_connections', 'bank_subjects', 'bank_windows']
         before = {t: [tuple(r) for r in conn.execute(f'SELECT * FROM {t}')] for t in tables}
     copy = tmp_path / 'booked-copy.sqlite'
     with sqlite3.connect(path) as src, sqlite3.connect(copy) as dest:
         src.backup(dest)
-    assert migrate.init_db(copy) == [MIGRATION, "043_bank_link_checks.sql", "044_rogers_alerts.sql", "045_activity_views.sql", "046_activity_reference_incarnations.sql", "047_category_targets.sql", "048_account_groups.sql", "050_activity_review.sql"]
+    assert migrate.init_db(copy) == [MIGRATION, "043_bank_link_checks.sql", "044_rogers_alerts.sql", "045_activity_views.sql", "046_activity_reference_incarnations.sql", "047_category_targets.sql", "048_account_groups.sql", "049_bank_observation_private_evidence.sql", "050_activity_review.sql"]
     assert migrate.init_db(copy) == []
     with engine.read_conn(copy) as conn:
         assert {t: [tuple(r) for r in conn.execute(f'SELECT * FROM {t}')] for t in tables} == before
         assert conn.execute('SELECT count(*) FROM v_bank_associations').fetchone()[0] == 1
+        assert conn.execute('SELECT count(*) FROM bank_observation_private_evidence').fetchone()[0] == 0
         assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
     service = service_for(copy)
     assert service.feed()[0]['member_name'].startswith('Name required')

@@ -8,7 +8,11 @@
     "docs/media/reconciliation-desktop.png": "9bd5ce6c67f0a343ab38b574a1113117ad3c2de4e335fb30f07e5a7de407f887",
     "docs/media/household-accounts.png": "95997b9512d5823574902ad81e4c73bc4046809e6f7f24ef4af57b643d0bc541",
     "docs/media/period-statement.png": "99d21c228cd3066f4c5cd9e403d136cc77c2138e3f591e4ab18206f87d6a9143",
-    "docs/media/planning.png": "e988ae445e20b39ca11f88d05670679913884a9ea059d8440a88a864d095379e"
+    "docs/media/planning.png": "e988ae445e20b39ca11f88d05670679913884a9ea059d8440a88a864d095379e",
+    "docs/media/plaid-review-phone.png": "2879dd00efcd3fbe9b41c9566f97e8f905b4275e32b9762c2be7095e936febc5",
+    "docs/media/plaid-staging-desktop.png": "f00e12908b001d1b027e74c9c3b8761ecb326d2a04cac6a3cf8fa3291bf3c188",
+    "docs/media/transaction-first-phone.png": "7af672d9721447e9110410446f3dbb493c6a8df065a9954fb965ea5148dfb910",
+    "docs/media/transaction-first-home-desktop.png": "5fb5632521a41ed11baa713eb56f390367ad9cc736bc17367272f80b08cc767d"
   },
   "declaration": "Fixture files are deterministic synthetic data; opaque binaries are reviewed public assets.",
   "fixtures": {

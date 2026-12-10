@@ -476,6 +476,7 @@ def test_legacy_backfill_is_conservative_exact_and_audited(tmp_path):
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
     ]
     assert migrate.init_db(path) == []
@@ -617,6 +618,7 @@ def test_pre_migration_copy_upgrades_to_same_truth_and_preserves_identity(tmp_pa
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
     ]
     assert migrate.init_db(copied) == [
@@ -639,6 +641,7 @@ def test_pre_migration_copy_upgrades_to_same_truth_and_preserves_identity(tmp_pa
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
     ]
 

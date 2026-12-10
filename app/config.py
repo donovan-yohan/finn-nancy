@@ -96,6 +96,8 @@ class Settings(BaseSettings):
     # Production bank access is separately opt-in. Private credential/token
     # paths are explicit operator configuration, never inferred from DB_PATH.
     plaid_enabled: bool = False
+    plaid_auto_sync_enabled: bool = False
+    plaid_sync_interval_seconds: int = Field(default=3600, ge=900, le=86400)
     plaid_private_dir: Path | None = Field(default=None, repr=False)
     plaid_credentials_file: Path | None = Field(
         default=None, repr=False,

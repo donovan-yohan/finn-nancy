@@ -38,6 +38,7 @@ def test_035_adds_immutable_scoped_merchant_knowledge_schema(tmp_path):
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
     ]
     assert migrate.init_db(path) == []
@@ -117,6 +118,7 @@ def test_035_backfills_legacy_aliases_as_unverified_and_freezes_bypass(
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
     ]
 

@@ -393,20 +393,23 @@ def test_connection_is_rechecked_between_credentials_and_actual_dispatch(banking
     assert calls == []
 
 
-def test_credentials_git_boundary_is_rechecked_immediately_before_dispatch(tmp_path):
+def test_credentials_git_boundary_is_rechecked_after_request_preparation(tmp_path, monkeypatch):
     from app.banking.client import PlaidClient
     root = tmp_path/'generated-repo'
     root.mkdir()
     credential = root/'generated.json'
     credential.write_text(json.dumps({'client_id': 'generated-client', 'secret': 'generated-secret'}))
     credential.chmod(0o600)
-    checks = []
     calls = []
-    def policy():
-        checks.append(True)
-        if len(checks) == 2:
-            (root/'.git').mkdir()
-    client = PlaidClient(credential, policy=policy, transport=httpx.MockTransport(
+    build = httpx.Client.build_request
+
+    def build_then_mark(client, *args, **kwargs):
+        request = build(client, *args, **kwargs)
+        (root/'.git').mkdir()
+        return request
+
+    monkeypatch.setattr(httpx.Client, 'build_request', build_then_mark)
+    client = PlaidClient(credential, policy=lambda: None, transport=httpx.MockTransport(
         lambda req: (calls.append(req.url.path) or httpx.Response(200, json={}))))
     with pytest.raises(BankingError, match='private_path_inside_git'):
         client.post('/accounts/get', {})

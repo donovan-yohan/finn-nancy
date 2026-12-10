@@ -253,13 +253,19 @@ def test_local_category_suggestion_is_proven_and_conflicts_abstain(banking, monk
         bank_row(personal_finance_category={"primary": "FOOD_AND_DRINK"}),
         bank_row(transaction_id="generated-private-marker", merchant_name="", amount=17.89,
                  name="POS PURCHASE Generated Cafe"),
+        bank_row(transaction_id="generated-original-only", merchant_name="", amount=42.00,
+                 name="Generated unknown movement", original_description="POS PURCHASE GENERATED-ORIGINAL-ONLY"),
     ]
     service.sync(connection)
     unsupported = _summary(client)
     assert unsupported["spending_cents"] == 0
     private_id = next(row["activity_id"] for row in unsupported["rows"] if row["amount_cents"] == -1789)
+    original_only_id = next(row["activity_id"] for row in unsupported["rows"] if row["amount_cents"] == -4200)
     assert _row(unsupported, private_id)["description"] == "Plaid transaction"
     with engine.write_tx(service.db_path) as conn:
+        assert conn.execute("""SELECT p.original_description FROM bank_observation_private_evidence p
+            JOIN bank_observations o ON p.observation_id=o.id
+            WHERE o.provider_transaction_id='generated-original-only'""").fetchone()[0] == "POS PURCHASE GENERATED-ORIGINAL-ONLY"
         # Historical canonical evidence is the provenance, not Plaid's category.
         prior = _ledger(conn, "01", "Generated Cafe", -990, account=account)
         prior_id = int(prior.split(":")[1])
@@ -277,6 +283,10 @@ def test_local_category_suggestion_is_proven_and_conflicts_abstain(banking, monk
     private = next(row for row in rows if row["activity_id"] == private_id)
     assert private["contribution_cents"] == 1789 and private["description"] == "Plaid transaction"
     assert "POS PURCHASE Generated Cafe" not in str(private)
+    original_only = next(row for row in rows if row["activity_id"] == original_only_id)
+    assert original_only["contribution_cents"] is None and not original_only["suggestions"]
+    assert "GENERATED-ORIGINAL-ONLY" not in str(rows)
+    assert "GENERATED-ORIGINAL-ONLY" not in client.get(f"/activity?month={MONTH}").text
     assert len(plaid["suggestions"]) == 1
     hint = plaid["suggestions"][0]
     assert hint["category_id"] == category and hint["claim_ids"] == [claim]

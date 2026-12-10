@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from ..api.middleware import ApiGuardMiddleware
 from ..api.authority import RequestAuthorityMiddleware, configure_server_logging, unhandled_error_response
 from ..api.routes import router as api_router
 from ..api.finance_routes import router as finance_router
+from ..banking.auto_sync import run_auto_sync
 from ..banking.completion import run_link_completion
 from ..banking.rogers_mailbox import RogersMailbox, run_mailbox
 from ..banking.service import BankingService
@@ -56,6 +58,11 @@ async def lifespan(app: FastAPI):
     worker_task = asyncio.create_task(run_worker(stop))
     banking = getattr(app.state, 'banking_service', None)
     link_task = asyncio.create_task(run_link_completion(stop, banking)) if banking is not None else None
+    sync_stopping = threading.Event()
+    sync_task = (asyncio.create_task(run_auto_sync(stop, sync_stopping, banking,
+                     enabled=lambda: get_settings().plaid_auto_sync_enabled,
+                     interval_seconds=settings.plaid_sync_interval_seconds))
+                 if banking is not None and settings.plaid_auto_sync_enabled else None)
     mailbox = app.state.rogers_mailbox
     mail_task = (asyncio.create_task(run_mailbox(stop, mailbox))
                  if settings.email_alerts_enabled else None)
@@ -86,6 +93,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        sync_stopping.set()
         mailbox.stopping.set()
         if telegram_task is not None:
             telegram_stop.set()
@@ -110,6 +118,11 @@ async def lifespan(app: FastAPI):
                 await asyncio.wait_for(link_task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 link_task.cancel()
+        if sync_task is not None:
+            try:
+                await asyncio.wait_for(sync_task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError):
+                sync_task.cancel()
         if mail_task is not None:
             try:
                 await asyncio.wait_for(mail_task, timeout=5)

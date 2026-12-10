@@ -310,8 +310,12 @@ EXPECTED_DYNAMIC_SQL_SITES = {
     "app/api/service.py::_latest_month": 1,
     # Fixed search columns/operators, bound filter values and page limit.
     "app/api/finance.py::search_transactions": 1,
-    # Fixed observation field tuple; provider values are bound parameters.
-    "app/banking/service.py::BankingService.sync": 1,
+    # Fixed local window/account subqueries for scheduler admission and display (read-only).
+    "app/banking/service.py::BankingService.due_sync_connections": 1,
+    "app/banking/service.py::BankingService.overview": 1,
+    "app/banking/service.py::BankingService._sync_window.check_automatic": 1,
+    # Due-window read plus fixed observation field tuple; all provider values are bound parameters.
+    "app/banking/service.py::BankingService._sync_window": 2,
     "app/backlog/suggest.py::list_uncategorized_expense_backlog": 1,
     "app/db/migrate.py::apply_migrations": 1,
     "app/db/migrate.py::seed_sample": 1,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from collections.abc import Callable
@@ -50,9 +51,11 @@ class PlaidClient:
             # No ambient proxy, redirects, cookie jar, request hooks or retry loop.
             with httpx.Client(transport=self.transport, trust_env=False,
                               follow_redirects=False, timeout=httpx.Timeout(20, connect=5)) as client:
-                self.policy()  # includes withdrawal between credential read and dispatch
+                request = client.build_request('POST', 'https://production.plaid.com' + endpoint, json=body)
                 check_private_path(self.credentials_file)
-                with client.stream('POST', 'https://production.plaid.com' + endpoint, json=body) as response:
+                # Final authority check after filesystem and request-body preparation.
+                self.policy()
+                with closing(client.send(request, stream=True)) as response:
                     data = bytearray()
                     for chunk in response.iter_bytes():
                         data.extend(chunk)

@@ -341,6 +341,7 @@ def test_flow_backfill_migrates_legacy_rows_without_guessing_and_is_repeatable(t
         "046_activity_reference_incarnations.sql",
         "047_category_targets.sql",
         "048_account_groups.sql",
+        "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
     ]
     with engine.read_conn(path) as conn:
