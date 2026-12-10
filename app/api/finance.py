@@ -7,6 +7,7 @@ import base64
 from datetime import date
 
 from ..actions.category_state import category_state, state_digest
+from ..banking.evidence import project_category
 from ..config import get_settings
 from ..db import engine, repo_actions, repo_close
 from ..accounting.contract import FlowKind
@@ -114,7 +115,8 @@ def transaction_detail(transaction_id: int) -> dict:
         )]
         return {**state["transaction"], "currency": state["account"]["currency"],
                 "splits": state["splits"], "evidence": {
-                    k: v for k, v in state.items() if k not in {"transaction", "account", "splits"}
+                    **{k: v for k, v in state.items() if k not in {"transaction", "account", "splits", "bank_source_state"}},
+                    "bank_source_state": [project_category(dict(row)) for row in state["bank_source_state"]],
                 }, "flow_resolution": flow, "category_resolution": resolution,
                 "state_digest": state_digest(state)}
 

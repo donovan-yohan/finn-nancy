@@ -42,7 +42,7 @@ FRAGMENT_HOSTS = {
     "_tabbar.html": {"foundation_base.html"},
     "_statement_policy_form.html": {"manage.html", "statement_policy.html"},
 }
-SHARED = {"base.html", "foundation_base.html", "foundation_macros.html"}
+SHARED = {"base.html", "foundation_base.html", "foundation_macros.html", "_banking_category.html"}
 PAGES = set().union(*PAGE_STYLES.values())
 INVENTORY = PAGES | set(FRAGMENT_HOSTS) | SHARED
 SHEETS = ["/static/foundation/vendor/bootstrap.min.css", "/static/foundation/tokens.css",
@@ -77,7 +77,7 @@ class Markup(HTMLParser):
 
 def test_all_templates_have_explicit_foundation_or_fragment_ownership():
     actual = {path.name for path in TEMPLATES.glob("*.html")}
-    assert len(INVENTORY) == 47
+    assert len(INVENTORY) == 48
     assert actual == INVENTORY, "Assign new templates to their foundation page or fragment host"
     assert len(PAGES) + len(FRAGMENT_HOSTS) + len(SHARED) == len(INVENTORY)
     for name in PAGES | {"base.html"}:
@@ -97,6 +97,10 @@ def test_all_templates_have_explicit_foundation_or_fragment_ownership():
         if isinstance(node.template, nodes.Const)
     }
     assert "foundation_macros.html" in macros
+    for host in ("banking_feed.html", "banking_review.html"):
+        macros = {node.template.value for node in template_tree(host).find_all(nodes.FromImport)
+                  if isinstance(node.template, nodes.Const)}
+        assert "_banking_category.html" in macros, host
 
 
 def test_each_page_inherits_shared_assets_and_its_composition_sheet():

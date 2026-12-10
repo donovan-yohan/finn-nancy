@@ -19,7 +19,7 @@
 .banking-facts dt { font-size: var(--small); color: var(--muted); font-weight: 400; }
 .banking-facts dd { margin: var(--space-1) 0 0; }
 .banking-provider { border-block: 1px solid var(--line); }
-.banking-suggestion { color: var(--nancy); }
+.banking-review-summary .banking-category { margin-block-start: var(--space-4); }
 .banking-notice { margin-block: var(--space-4); padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); }
 .banking-decision { margin-top: var(--space-6); }
 .banking-decision fieldset { display: grid; gap: var(--space-3); min-width: 0; }

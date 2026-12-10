@@ -35,7 +35,7 @@ def generated_banking(root: Path, origin: str):
     app=create_app()
     service=app.state.banking_service
     mode = {'value': 'ready'}
-    failures = {'read': 0, 'bind': 0, 'hold_read': False, 'read_waiting': False}
+    failures = {'read': 0, 'bind': 0, 'sync_not_ready': 0, 'hold_read': False, 'read_waiting': False}
     @app.middleware('http')
     async def controlled_response(request, call_next):
         if request.method == 'GET' and request.url.path == '/connections':
@@ -82,9 +82,19 @@ def generated_banking(root: Path, origin: str):
             return httpx.Response(200,json={'accounts':[{'account_id':f'generated-account-{index}',
                 'name':'Generated joint chequing','type':'depository','subtype':'checking','balances':{'iso_currency_code':'CAD'}}]})
         if request.url.path=='/transactions/sync':
+            assert body.get('options') == {'include_original_description': True}
+            if failures['sync_not_ready']:
+                failures['sync_not_ready'] -= 1
+                assert 'cursor' not in body
+                return httpx.Response(200, json={'added': [], 'modified': [], 'removed': [],
+                                                'has_more': False, 'next_cursor': ''})
             rows=[] if body.get('cursor') else [{'transaction_id':f'generated-txn-{index}',
                 'account_id':f'generated-account-{index}','amount':12.34,'date':'2026-06-12',
-                'iso_currency_code':'CAD','pending':False,'name':'GENERATED CAFE ORIGINAL','merchant_name':'Generated Cafe'}]
+                'iso_currency_code':'CAD','pending':False,'name':'GENERATED CAFE ORIGINAL','merchant_name':'Generated Cafe',
+                'original_description':'BrowserPrivateOriginalCanary', 'merchant_entity_id':'BrowserPrivateEntityCanary',
+                'counterparties':[{'name':'BrowserPrivatePartyCanary','type':'merchant'}],
+                'personal_finance_category':{'primary':'FOOD_AND_DRINK','detailed':'FOOD_AND_DRINK_COFFEE',
+                    'confidence_level':'VERY_HIGH','ignored':'BrowserPrivateCategoryCanary'} if index == 1 else None}]
             return httpx.Response(200,json={'added':rows,'modified':[],'removed':[],'has_more':False,'next_cursor':f'cursor-{index}'})
         if request.url.path=='/item/remove':
             return httpx.Response(200,json={'removed':True})
@@ -106,7 +116,7 @@ def generated_banking(root: Path, origin: str):
                 'dispatched':dispatched,'failures':dict(failures),'fixture_only':True}
     @app.post('/__banking_fixture/failure/{phase}')
     def failure(phase: str):
-        if phase in {'read', 'bind'}:
+        if phase in {'read', 'bind', 'sync_not_ready'}:
             failures[phase] += 1
         elif phase == 'hold_read':
             failures['hold_read'] = True

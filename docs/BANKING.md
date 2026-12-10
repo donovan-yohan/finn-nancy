@@ -28,9 +28,43 @@ Validated shared API-key clients may use the same `/connections/data/*` endpoint
 
 Generated acceptance and source-freeze evidence will be recorded below after execution. No real provider authorization or rollout is part of local acceptance.
 
+## Transaction staging and disclosure
+
+Every `/transactions/sync` page asks Plaid for `options.include_original_description=true`.
+`name` remains the normal feed/ledger description. The original descriptor,
+merchant entity ID and up to 16 typed counterparties (name, entity ID, type and
+confidence only) are optional private evidence keyed to an immutable added or
+modified observation. Invalid optional fields are dropped, not substituted into
+the ledger. Removed observations do not inherit these details; prior evidence
+remains. No historical backfill is performed. The private table stays out of
+feed, plan, finance/detail, analysis, reports, logs and financial exports. Like
+other household data, it is retained in private database backups.
+
+Feed and review show Plaid category codes and confidence through an allowlist
+of documented v1/v2 codes, never a provider JSON blob. API fields are under
+`provider_category`; `null` means not provided and `UNKNOWN` means unknown or
+unrecognized. The finance detail bank source projection uses the same boundary
+without changing the internal category state digest. There is no pre-booking
+household category suggestion or automated selection.
+
+For each connection, `last_staged_at` is the UTC timestamp of its latest committed
+`bank_windows` generation, or `null` if none. An empty result with a valid cursor
+qualifies; a failed or rolled-back window does not. A cursorless initial request
+returning an empty terminal result with an empty `next_cursor` returns
+`not_ready` with no writes. It is retried on the normal paced schedule rather
+than reported as a failure. An empty cursor at any later point is invalid.
+Repair state does not erase the last successful stage. Connections shows a
+page-load snapshot of local staging time, not bank data age.
+
+See [optional setup](PLAID_SETUP.md#optional-automatic-staging) for automatic
+staging. The lifespan poller uses per-connection local single flight with manual
+sync and the same cursor/generation commit fence. It rechecks current member
+consent, the original consent revision, opt-in and an included active account at
+admission, dispatch and activation. No provider call spans a SQLite write lock.
+
 ## Frozen producer schema for category fingerprints
 
-Migration `041_bank_feed.sql` is the sole schema authority. Accepted evidence is
+Migration `041_bank_feed.sql` owns the original feed schema. Migration `049_bank_observation_private_evidence.sql` adds a separate, initially empty table; it does not alter observations, subject pointers or category fingerprints. Accepted evidence is
 `v_bank_associations` (append-only `bank_associations` minus `bank_revocations`).
 Each accepted row has `id`, `subject_id`, `observation_id`, `binding_id`,
 `transaction_id`, `operation_key`, `actor`, `reason`, `created_at`.
@@ -71,7 +105,8 @@ Exchange/revocation uncertainty is deliberately non-retryable. Current UI expose
 ## Lifecycle/security review A regression boundary
 
 Every connection-scoped dispatch checks the captured lifecycle, generation,
-cursor and token reference again immediately before HTTP. Disconnect claims its
+cursor, token reference and current authority immediately before handing the
+prepared request to HTTP, after credential-path and request-body preparation. Disconnect claims its
 own `removing` generation; entering repair and completing repair also advance
 generation. No database write lock spans a provider call. Account discovery
 revalidates the same snapshot inside its publishing transaction.

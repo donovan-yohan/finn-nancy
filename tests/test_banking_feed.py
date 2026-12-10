@@ -21,6 +21,7 @@ def banking(household_db, tmp_path):
         calls.append(request.url.path)
         assert request.url.host == 'production.plaid.com'
         if request.url.path == '/transactions/sync':
+            assert json.loads(request.content).get('options') == {'include_original_description': True}
             return httpx.Response(200, json=pages.pop(0))
         raise AssertionError(request.url.path)
     service = BankingService(db_path=household_db, private_dir=tmp_path / 'private',
@@ -67,6 +68,213 @@ def test_sync_then_explicit_review_books_one_uncleared_balanced_transaction(bank
         assert txn['cleared_on'] == ''
         assert conn.execute('SELECT SUM(amount_cents) FROM transaction_splits').fetchone()[0] == -1234
         assert conn.execute('SELECT COUNT(*) FROM bank_associations').fetchone()[0] == 1
+
+
+def test_feed_and_plan_project_only_the_plaid_category_fields(banking):
+    service, connection, _, pages, _ = banking
+    pages[0]['added'] = [row(personal_finance_category={
+        'primary': 'FOOD_AND_DRINK', 'detailed': 'FOOD_AND_DRINK_COFFEE', 'confidence_level': 'VERY_HIGH',
+        'unexpected': 'GENERATED_CATEGORY_CANARY',
+    })]
+    service.sync(connection)
+    [subject] = service.feed()
+    expected = {'primary': 'FOOD_AND_DRINK', 'detailed': 'FOOD_AND_DRINK_COFFEE', 'confidence_level': 'VERY_HIGH'}
+    plan_subject = service.review_plan(subject['id'])['subject']
+    for surface in (subject, plan_subject):
+        assert surface['provider_category'] == expected
+        assert 'suggestion_json' not in surface
+        assert 'GENERATED_CATEGORY_CANARY' not in json.dumps(surface)
+
+
+def test_private_evidence_is_append_only_per_observation(banking):
+    import sqlite3
+
+    service, connection, _, pages, _ = banking
+    pages[0]['added'] = [row(merchant_entity_id='generated-private-id', original_description=' Private original ',
+        counterparties=[{'name': 'Private party', 'entity_id': 'generated-party', 'type': 'marketplace',
+                         'confidence_level': 'HIGH', 'website': 'PRIVATE_UNSELECTED_FIELD'}])]
+    service.sync(connection)
+    with engine.read_conn(service.db_path) as conn:
+        [evidence] = conn.execute('SELECT * FROM bank_observation_private_evidence').fetchall()
+    assert evidence['merchant_entity_id'] == 'generated-private-id'
+    assert evidence['original_description'] == 'Private original'
+    assert json.loads(evidence['counterparties_json']) == [
+        {'type': 'marketplace', 'name': 'Private party', 'entity_id': 'generated-party', 'confidence_level': 'HIGH'},
+    ]
+    for sql in ("UPDATE bank_observation_private_evidence SET original_description='overwrite'",
+                'DELETE FROM bank_observation_private_evidence',
+                'INSERT OR REPLACE INTO bank_observation_private_evidence(observation_id,original_description) '
+                "VALUES (1,'replacement')"):
+        with engine.write_tx(service.db_path) as conn, pytest.raises(sqlite3.IntegrityError, match='immutable'):
+            conn.execute(sql)
+    pages.append({'added': [], 'modified': [row(merchant_entity_id='bad id!', original_description='x'*2001,
+        counterparties=[{'name': 'Reject control\u202e', 'type': 'merchant'}, {'name': 'Reject type', 'type': 'new_type'}])],
+        'removed': [], 'next_cursor': 'modified', 'has_more': False})
+    service.sync(connection)
+    pages.append({'added': [], 'modified': [], 'removed': [{'transaction_id': 'generated-txn'}],
+        'next_cursor': 'removed', 'has_more': False})
+    service.sync(connection)
+    with engine.read_conn(service.db_path) as conn:
+        assert [tuple(r) for r in conn.execute('SELECT * FROM bank_observation_private_evidence')] == [tuple(evidence)]
+        assert [r[0] for r in conn.execute('SELECT kind FROM bank_observations ORDER BY id')] == ['added', 'modified', 'removed']
+
+
+def test_initial_not_ready_and_ready_empty_are_distinct(banking):
+    service, connection, _, pages, calls = banking
+    empty = {'added': [], 'modified': [], 'removed': [], 'has_more': False}
+    pages[:] = [{**empty, 'next_cursor': ''}, {**empty, 'next_cursor': 'ready-cursor'}]
+    assert service.sync(connection) == {'status': 'not_ready', 'observations': 0}
+    with engine.read_conn(service.db_path) as conn:
+        assert tuple(conn.execute('SELECT cursor,generation FROM bank_connections').fetchone()) == ('', 0)
+        assert not conn.execute('SELECT 1 FROM bank_windows').fetchall()
+    assert service.overview()['connections'][0]['last_staged_at'] is None
+    assert service.sync(connection) == {'status': 'synced', 'observations': 0, 'generation': 1}
+    with engine.read_conn(service.db_path) as conn:
+        assert tuple(conn.execute('SELECT cursor,generation FROM bank_connections').fetchone()) == ('ready-cursor', 1)
+        assert [r[0] for r in conn.execute('SELECT to_cursor FROM bank_windows')] == ['ready-cursor']
+    assert service.overview()['connections'][0]['last_staged_at'] is not None
+    assert calls == ['/transactions/sync', '/transactions/sync']
+
+
+@pytest.mark.parametrize('state', ['later', 'pagination', 'has_more', 'nonempty', 'malformed', 'missing'])
+def test_invalid_empty_cursor_is_not_initial_not_ready(banking, state):
+    from app.banking.client import BankingError
+
+    service, connection, _, pages, calls = banking
+    empty = {'added': [], 'modified': [], 'removed': [], 'has_more': False}
+    reply = {**empty, 'next_cursor': ''}
+    pages.clear()
+    if state == 'later':
+        pages.append({**empty, 'next_cursor': 'committed-cursor'})
+        service.sync(connection)
+    elif state == 'pagination':
+        pages.append({**empty, 'next_cursor': 'page-two', 'has_more': True})
+    elif state == 'has_more':
+        reply['has_more'] = True
+    elif state == 'nonempty':
+        reply['added'] = [row()]
+    elif state == 'malformed':
+        reply['removed'] = None
+    elif state == 'missing':
+        reply.pop('next_cursor')
+    pages.append(reply)
+    before = service.overview()['connections'][0]['last_staged_at']
+    with pytest.raises(BankingError, match='invalid_'):
+        service.sync(connection)
+    assert service.overview()['connections'][0]['last_staged_at'] == before
+    assert len(calls) == (2 if state in {'later', 'pagination'} else 1)
+
+
+def test_last_staged_uses_only_committed_windows_including_empty(banking):
+    from app.banking.client import BankingError
+
+    service, connection, _, pages, _ = banking
+    overview = lambda: service.overview()['connections'][0]
+    assert overview()['last_staged_at'] is None
+    with engine.write_tx(service.db_path) as conn:
+        conn.execute("INSERT INTO bank_windows(connection_id,generation,from_cursor,to_cursor,created_at) "
+                     "VALUES (?,1,'','old-cursor','2000-01-01 00:00:00')", (connection,))
+        conn.execute("UPDATE bank_connections SET generation=1,cursor='old-cursor' WHERE id=?", (connection,))
+    assert overview()['last_staged_at'] == '2000-01-01T00:00:00Z'
+    pages[0]['added'] = []
+    assert service.sync(connection)['observations'] == 0
+    staged = overview()['last_staged_at']
+    assert staged > '2000-01-01T00:00:00Z'
+    pages.append({'added': [row(original_description='Generated rollback canary'), row(account_id='unregistered')],
+                  'modified': [], 'removed': [],
+                  'next_cursor': 'must-not-commit', 'has_more': False})
+    with pytest.raises(BankingError, match='unknown_provider_account'):
+        service.sync(connection)
+    with engine.read_conn(service.db_path) as conn:
+        assert [r[0] for r in conn.execute('SELECT to_cursor FROM bank_windows ORDER BY generation')] == ['old-cursor', 'cursor-one']
+        assert not conn.execute('SELECT 1 FROM bank_subjects').fetchall()
+        assert not conn.execute('SELECT 1 FROM bank_observation_private_evidence').fetchall()
+    assert overview()['last_staged_at'] == staged
+    service.transport = httpx.MockTransport(lambda req: httpx.Response(400, json={'error_code': 'ITEM_LOGIN_REQUIRED'}))
+    with pytest.raises(BankingError, match='ITEM_LOGIN_REQUIRED'):
+        service.sync(connection)
+    assert overview()['state'] == 'needs_repair'
+    assert overview()['last_staged_at'] == staged
+    with engine.write_tx(service.db_path) as conn:
+        conn.execute('''INSERT INTO bank_connections(member_id,item_id,token_ref,consent_version,state)
+            SELECT member_id,'generated-unsynced',token_ref,consent_version,'active' FROM bank_connections WHERE id=?''',
+            (connection,))
+    assert [c['last_staged_at'] for c in service.overview()['connections']] == [staged, None]
+
+
+@pytest.mark.parametrize('source, expected', [
+    (None, (None, None, None)),
+    ({'primary': 'GENERAL_MERCHANDISE', 'confidence_level': 'UNKNOWN'}, ('GENERAL_MERCHANDISE', None, 'UNKNOWN')),
+    ({'primary': 'PRIVATE_ENUM_CANARY', 'detailed': 'PRIVATE_ENUM_DETAIL', 'confidence_level': ['private']},
+     ('UNKNOWN', 'UNKNOWN', 'UNKNOWN')),
+    ({'primary': 'INCOME', 'detailed': 'FOOD_AND_DRINK_COFFEE', 'confidence_level': None}, ('INCOME', 'UNKNOWN', None)),
+])
+def test_missing_and_unknown_categories_are_not_guessed(banking, source, expected):
+    service, connection, _, pages, _ = banking
+    pages[0]['added'] = [row(personal_finance_category=source)]
+    service.sync(connection)
+    [subject] = service.feed()
+    expected = dict(zip(('primary', 'detailed', 'confidence_level'), expected, strict=True))
+    assert subject['provider_category'] == expected
+    assert service.review_plan(subject['id'])['subject']['provider_category'] == expected
+
+
+def test_private_evidence_never_leaves_canonical_read_surfaces(banking, monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+    from app.config import Settings, get_settings
+    from app.web import app as web
+
+    service, connection, _, pages, _ = banking
+    canaries = ('PrivateOriginalCanary', 'PrivateMerchantIdCanary', 'PrivatePartyNameCanary',
+                'PrivatePartyIdCanary', 'LegacyRawCategoryCanary')
+    original, merchant_id, name, party_id, legacy = canaries
+    pages[0]['added'] = [row(original_description=original, merchant_entity_id=merchant_id,
+        counterparties=[{'name': name, 'entity_id': party_id, 'type': 'merchant'}],
+        personal_finance_category={'primary': 'FOOD_AND_DRINK', 'detailed': 'FOOD_AND_DRINK_COFFEE',
+                                   'confidence_level': 'HIGH'})]
+    subject, txn = book(service)
+    # Simulate a previously retained category blob. Never add a backfill or rewrite accepted evidence.
+    with engine.write_tx(service.db_path) as conn:
+        oid = conn.execute('''INSERT INTO bank_observations(window_id,connection_id,provider_transaction_id,
+            provider_account_id,kind,amount_cents,currency,posted_on,pending,merchant,description,suggestion_json)
+            SELECT window_id,connection_id,provider_transaction_id,provider_account_id,'modified',amount_cents,currency,
+                   posted_on,pending,merchant,description,? FROM bank_observations WHERE id=1''',
+            (json.dumps({'primary': legacy, 'confidence_level': 'HIGH', 'other_field': legacy}),)).lastrowid
+        conn.execute('UPDATE bank_subjects SET observation_id=? WHERE id=?', (oid,subject))
+        raw = dict(conn.execute('SELECT * FROM bank_observation_private_evidence WHERE observation_id=1').fetchone())
+        assert all(value in json.dumps(raw) for value in canaries[:4])
+        assert conn.execute('SELECT description FROM transactions WHERE id=?', (txn,)).fetchone()[0] == 'GENERATED CAFE ORIGINAL'
+
+    config = Settings.model_construct(db_path=service.db_path, api_token='generated-canary-api',
+                                      strict_local_mode=True, plaid_enabled=False)
+    monkeypatch.setattr(web, 'get_settings', lambda: config)
+    monkeypatch.setitem(Settings.model_config, 'env_file', None)
+    for key, value in {'DB_PATH': service.db_path, 'API_TOKEN': config.api_token,
+                       'PLAID_ENABLED': 'false', 'STRICT_LOCAL_MODE': 'true'}.items():
+        monkeypatch.setenv(key, str(value))
+    get_settings.cache_clear()
+    try:
+        client = TestClient(web.create_app())  # no lifespan/network; these surfaces are read-only
+        auth = {'Authorization': 'Bearer generated-canary-api'}
+        for url in ('/connections', '/connections/data/overview', '/bank-feed', f'/bank-feed/{subject}',
+                    '/connections/data/feed', f'/connections/data/plan/{subject}', '/activity?month=2026-06',
+                    f'/txn/{txn}/edit', '/api/finance/transactions', f'/api/finance/transactions/{txn}',
+                    '/api/finance/schema', '/api/period-statements/2026-06/export?format=csv'):
+            result = client.get(url, headers=auth)
+            assert result.status_code == 200, url
+            assert all(value not in result.text for value in canaries), url
+            assert 'suggestion_json' not in result.text, url
+        detail = client.get(f'/api/finance/transactions/{txn}', headers=auth).json()
+        assert detail['evidence']['bank_source_state'][0]['provider_category']['primary'] == 'UNKNOWN'
+        exported = client.post('/api/finance/query', headers=auth, json={'sql': 'SELECT description FROM analysis_transactions'})
+        assert exported.status_code == 200 and 'GENERATED CAFE ORIGINAL' in exported.text
+        refused = client.post('/api/finance/query', headers=auth,
+                              json={'sql': 'SELECT original_description FROM bank_observation_private_evidence'})
+        assert refused.status_code == 422
+        assert all(value not in exported.text + refused.text for value in canaries)
+        assert all(value not in caplog.text for value in canaries)
+    finally:
+        get_settings.cache_clear()
 
 
 def book(service):

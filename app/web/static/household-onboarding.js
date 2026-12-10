@@ -97,6 +97,8 @@
       current_member_consent_required:'Give current consent for this member before connecting.',
       member_link_unresolved_check_existing_session:'A connection for this member is unresolved. Check it in the browser that started it. Do not connect again until its outcome is resolved.',
       egress_blocked:'Bank access is unavailable. Ask the operator to check connection settings.',
+      sync_in_progress:'This connection is already syncing. Wait for it to finish.',
+      sync_consent_changed:'Consent changed during sync. No data was staged from that attempt.',
       read_only:'This workspace is read-only. Ask the operator to enable changes.',
       stale_binding:'This account changed. Check the current mapping before saving again.',
       stale_binding_revision:'This account changed. Check the current mapping before saving again.',
@@ -495,8 +497,10 @@
           } else outcome = {scope:activeLink?.sessionId === sessionId ? 'active-link' : context.scope,
             message:'Plaid has not finished yet. This page connects the bank as soon as it does.', focus:{key:button.dataset.focusKey}};
         } else if (['accounts','sync','disconnect'].includes(action)) {
-          await post(action, {connection_id:connectionId});
-          outcome = {message:action === 'accounts' ? 'Accounts loaded.' : action === 'sync' ? 'Bank feed synced. Review new activity in Bank feed.' : 'Bank disconnected.',
+          const result = await post(action, {connection_id:connectionId});
+          const syncMessage = result.status === 'not_ready'
+            ? 'Plaid isn’t ready yet. Nothing was staged. Try again later.' : 'Bank feed sync finished.';
+          outcome = {message:action === 'accounts' ? 'Accounts loaded.' : action === 'sync' ? syncMessage : 'Bank disconnected.',
             focus:{key:action === 'disconnect' ? 'connection-' + connectionId + '-title' : button.dataset.focusKey}};
         }
       });
