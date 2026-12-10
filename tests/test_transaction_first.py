@@ -1,6 +1,8 @@
 """Generated Activity journey; accounting remains an independently read authority."""
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from fastapi.testclient import TestClient
@@ -375,6 +377,13 @@ def test_durable_browser_signals_close_and_source_revision(empty_db, tmp_path, m
     with engine.write_tx(empty_db) as conn:
         repo_period_policy.close_period(conn, month=MONTH, snapshot={}, exceptions=[], actor="test", reason="generated",
                                         operation_key="generated:close")
+        incarnation = conn.execute("SELECT incarnation FROM activity_subject_incarnations WHERE statement_line_id=?",
+                                   (int(subject.split(":")[1]),)).fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError, match="period policy rejects write to closed period"):
+            conn.execute("""INSERT INTO activity_review_events(activity_id,incarnation,revision,month,expected_event_id,
+                action,recognized,flagged,wrong,actor,operation_key)
+                VALUES (?,?,?,?,0,'recognize',1,0,0,'test','generated:closed-sql')""",
+                (subject, incarnation, changed["revision"], MONTH))
     refused = _command(client, changed, "recognize", "generated:closed")
     assert refused.status_code == 409 and "closed" in refused.text
     # An exact prior receipt remains replayable, even if accounting later closes.

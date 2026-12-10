@@ -218,7 +218,11 @@ def test_goals_and_activity_render_peer_actions_and_link_existing_evidence(clien
     goal_actions = {button.text.strip(): button.attrs.get("class", "").split() for button in goals.all("button")}
     assert "btn-nancy" in goal_actions["Create goal"]
     activity = Document(client.get("/activity").text).root
-    assert "btn-finn" in activity.all("a", href="/txn/new")[0].attrs["class"].split()
+    manual_actions = activity.all("a", href="/txn/new")
+    assert len(manual_actions) == 1 and manual_actions[0].text.strip() == "Add transaction"
+    assert "btn-link" in manual_actions[0].attrs["class"].split()
+    assert "btn-finn" not in manual_actions[0].attrs["class"].split()
+    assert client.get(manual_actions[0].attrs["href"]).status_code == 200
 
 
 def test_suggestion_acceptance_is_explicit_and_does_not_change_splits(client, app_env):

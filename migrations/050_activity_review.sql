@@ -76,5 +76,5 @@ END;
 CREATE TRIGGER period_policy_guard_activity_review_events_insert BEFORE INSERT ON activity_review_events
   WHEN EXISTS(SELECT 1 FROM v_period_policy_locked_months WHERE month=NEW.month)
 BEGIN
-  SELECT RAISE(ABORT,'Activity period is closed');
+  SELECT RAISE(ABORT,'period policy rejects write to closed period');
 END;
