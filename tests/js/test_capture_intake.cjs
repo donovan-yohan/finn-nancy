@@ -33,6 +33,7 @@ function loadWorker(options) {
   const telemetry = [];
   const syncRegistrations = [];
   const captureStore = {
+    isDurableCapture: require("../../app/web/static/capture-store.js").isDurableCapture,
     MAX_AUTO_ATTEMPTS: 5,
     createCaptureRecord(file, metadata) {
       return {

@@ -263,7 +263,8 @@ def test_identical_spending_real_goal_close_and_statements(empty_db):
                 'period_close_snapshots', 'v_category_underspend_monthly', 'v_report_budget_vs_actual')}
 
         def close():
-            repo_goals.close_month(c, month)
+            preview = repo_goals.funding_preview(c, month)
+            repo_goals.close_month(c, month, expected_preview=preview['fingerprint'])
             return tuple(c.execute('SELECT actual_cents,planned_cents,note FROM goal_ledger WHERE goal_id=? AND month=?', (goal, month)).fetchone())
 
         before, reports = accounting(), statements()

@@ -23,6 +23,8 @@ A change is ready only when its focused tests and risk-appropriate acceptance ev
 
 Migration `050_activity_review.sql` follows `049_bank_observation_private_evidence.sql`. It populates a new table with stable Activity identities for existing transaction, statement, and feed rows and does not change their amounts, evidence, or dispositions. Preserve the application order: `/version` verifies the complete migration sequence in application order. Rehearse upgrades on a consistent copy, including the new derived identities. Roll back a release using its pre-migration backup, not by deleting migration ledger rows.
 
+Migration `051_goal_revisions.sql` assigns a revision to each existing goal without changing the goal or its funding rows. Goal and funding writes replace that revision. Verify existing goals and funding on the backup copy, then reload any open goal forms and funding previews after upgrade.
+
 ## Deployment boundary
 
 The application UI has no app-level authentication. Supported deployments bind to loopback. Remote access requires an authenticated, access-controlled private overlay that does not provide public sharing. Do not expose the app directly to a LAN, public reverse proxy, tunnel, or the Internet.

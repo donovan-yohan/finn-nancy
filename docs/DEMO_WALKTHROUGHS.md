@@ -2,7 +2,7 @@
 
 Choose the task you want to try. Use a separate synthetic workspace for demonstrations; keep real financial data and credentials out of recordings.
 
-The screenshots show real application states with fictional people, accounts, merchants, and documents from the June 2026 household sandbox. See the [media catalog](MEDIA.md) for the scenario and reproduction commands.
+The screenshots are existing captures from the fictional June 2026 `household-v1` sandbox. Captions describe what was captured; steps use current app labels. See the [media catalog](MEDIA.md) to start the seeded sandbox or replay the receipt match. Importing new files, changing plans, and connecting a bank are not part of that replay.
 
 | Flow | Outcome |
 | --- | --- |
@@ -10,7 +10,7 @@ The screenshots show real application states with fictional people, accounts, me
 | Statement → reconciliation | Link evidence to one expense instead of booking it twice |
 | Household → optional bank | Separate member identity, bank access, ownership, and inclusion |
 | Activity → period statement | Trace reported money back to contributing rows |
-| Categories → planning | Review classifications before using them for budgets and goals |
+| Categories → Budget and Goals | Review classifications before using them for planning |
 
 For a new real workspace, follow [getting started](GETTING_STARTED.md); do not load sample data into a household ledger.
 
@@ -21,11 +21,11 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 
 *Pending remains in this browser's outbox; Saved acknowledges the server copy, not completed extraction. Background retry is unavailable in this capture browser. Workers are off: staged jobs have made no extraction attempts.*
 
-1. Open Upload on the device holding the original. Select the receipt.
-2. Follow the notification to Processing. **Pending** means the device still owns the unacknowledged file; keep the original and browser storage.
-3. If connectivity is interrupted, return to Processing after reconnecting and use the available recovery/retry action. Do not keep selecting the same file as a substitute for checking its status.
-4. Wait for **Saved**: the server has acknowledged its durable copy. Extraction and accounting review are later, separate phases.
-5. Open Review if processing needs a decision. Inspect the original before approving extracted information.
+1. On the device holding the receipt, open **Upload**, choose the file under **Receipt, invoice, or statement**, and select **Upload**.
+2. Open **Processing**. Under **On this device**, **Pending** means the browser still owns the unacknowledged file. Keep the original and do not clear browser storage.
+3. After reconnecting, check **Processing** in the same browser. Use **Retry** for that file if shown; do not select the file again to check its status.
+4. Wait for **Saved** and check the file under **Saved on server**. That confirms storage, not extraction or booking.
+5. When **Review receipt** appears, inspect the original and extracted fields before choosing **Approve receipt**. If it belongs to a recorded purchase, use **Attach receipt evidence** when available instead of approving a duplicate.
 
 **Check:** one preserved original with a clear processing state, not a success toast standing in for storage. Automatic image/PDF extraction requires a working configured model.
 
@@ -38,12 +38,13 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 
 *The statement line is pre-staged, not newly parsed or booked. Confirm match attaches it to the existing CAD 68.42 expense; the resulting Activity view retains both originals without adding a transaction.*
 
-1. Add the account and its statement expectation in Manage. Choose the correct account and period for the source.
-2. Upload a statement PDF for extraction, or use structured CSV/OFX import and inspect the preview before confirming. Review the source, rows, currency, dates, and balances.
-3. Resolve statement-review issues, then open reconciliation. Statement rows are staged evidence, not a second set of booked expenses.
-4. Inspect the proposed receipt match and confirm only when the evidence agrees. For genuinely new activity, explicitly review and record it through the available reconciliation action.
-5. Leave ambiguous matches or flow meaning in review. A positive amount is not automatically income; a transfer, refund, or reimbursement needs its actual meaning.
-6. Return to Activity and inspect the linked evidence.
+In `household-v1`, go straight to **More → Reconcile** for June 2026 and review the staged Cedar Market candidate. Do not import it again.
+
+1. For a new statement, set up the account and its policy in **Manage → Account statement policies**. Use **Upload** for a PDF, then select **Review statement** in **Processing** when available. For structured files, use **Review inbox → Import CSV or OFX/QFX**.
+2. For CSV or OFX/QFX, choose the ledger account and source details and select **Create deterministic preview**. Check the mapping, dates, signed amounts, currency, and balances before **Confirm and stage all rows** or **Record evidence for review**, whichever is offered.
+3. In statement review, check the original, metadata and rows before **Approve statement** where required. Continue to **Reconcile** for that month. Staged rows are not booked expenses.
+4. Select **Confirm match** only if the statement line and existing transaction agree. Use **Create transaction** only for genuinely new activity. Leave ambiguity in review rather than inferring a purchase, transfer, refund, or income from the sign.
+5. In **Activity**, expand the matched transaction and check both originals.
 
 **Check:** the receipt and matching statement line support one expense. See [initial reconciliation](INITIAL_RECONCILIATION.md) and [statement expectations](STATEMENT_EXPECTATIONS.md).
 
@@ -54,16 +55,14 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 
 ![Manage lists Alex chequing, Jo chequing, Household expenses, and Household savings; Telegram is blocked by strict-local mode.](media/household-accounts.png)
 
-*Four local accounts keep personal and shared activity legible. Their names describe the household story, not member access permissions or verified bank ownership. Telegram remains blocked by strict-local mode.*
+*The sandbox's Manage screen shows four local accounts and Telegram blocked by strict-local mode. It does not show Connections, member consent, or bank authorization.*
 
-1. Open Connections. Add yourself using a name the household recognizes; add other members as needed.
-2. For local-only use, stop here and maintain accounts in Manage. A household member does not require Plaid.
-3. For bank access, first complete [Plaid setup](PLAID_SETUP.md), then select the member, grant current consent, and choose Add bank.
-4. Complete external Hosted Link and return to the same browser session for server verification.
-5. Map accounts deliberately: ownership, household inclusion, and ledger account. For a joint account returned by two connections, map to the same ledger account with primary/secondary roles.
-6. Sync and review Bank feed before booking or matching observations.
+1. In a new workspace, open **More → Connections** and choose **Add yourself**, then **Add household member** as needed. The sandbox already has Alex and Jo. Members are not separate logins and do not grant bank access. For local-only use, maintain accounts in **Manage** and stop here.
+2. Outside the sandbox, complete [optional Plaid setup](PLAID_SETUP.md). In the relevant member's section, open **Add bank for [name]**, read the disclosure, and choose **Give consent for [name]** if the member agrees. Then choose **Connect bank for [name]** and **Open Plaid for [name]**. Return to Connections after Hosted Link; confirm the result there, not from the redirect.
+3. Use **Load accounts** if the connection is active but no accounts are shown. In **Set up account**, choose the **Ledger account**, **Account owner**, **Use in household review**, and **Bank feed source**, then **Save changes**. Map two feeds for the same joint account to one ledger account: one **Main source**, the other **Matching source** for existing transactions only.
+4. Choose **Sync**, then **Review bank feed → Review transaction** to decide what to match or record. Sync itself does neither.
 
-**Check:** Connected by identifies access, not automatic ownership. A feed sync does not establish complete statement coverage.
+**Check:** the member attached to the connection identifies whose access was authorized, not who owns each account. Sync does not establish statement coverage.
 
 </details>
 
@@ -78,11 +77,11 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 
 *The open report shows CAD 7,900.00 income, CAD 2,441.47 net money out, and CAD 5,458.53 external cash movement. All four accounts lack stated as-of balances and are excluded from verified liquid position: the zero included subtotal is not a zero household balance. Close remains blocked.*
 
-1. In Activity, choose the relevant period and filters. Open evidence for a transaction you want to understand.
-2. Open the period statement. Follow income, money-out, cash-movement, and account rows back to their contributing transactions rather than treating every negative amount as spending.
-3. Open Close and inspect expected statements, reconciliation, balances, and unresolved reviews.
-4. Resolve the underlying issue when a check blocks close. Do not waive evidence just to turn a status green; use an available exception only with a deliberate reason.
-5. Complete the applicable close workflow when the checks and evidence justify it. Reopening is an explicit action before later accounting changes.
+1. In **Activity**, use **Filters** and expand a transaction to inspect its evidence.
+2. Open **More → Statements**, choose the **Reporting month** and **Statement scope**, and follow totals to **Exact evidence** and **Contribution rows**.
+3. Select **Review close**. Check **Statements by account**, the **Checklist**, balances, reconciliation, and unresolved reviews. Use **Set statement requirements** if the month is not prepared.
+4. Resolve blockers at their source. Do not waive expected evidence to get a clean close. If the app allows an exception, record the reason and check what the report will retain.
+5. When eligible, use **Close cleanly** or **Close with exceptions** and verify the saved report. A locked month must be reopened before protected edits. In the sandbox, stop at the blockers; it does not demonstrate a completed close.
 
 **Check:** a supported period statement and explainable close, with incomplete or unknown state still visible. See the [accounting contract](ACCOUNTING_CONTRACT.md).
 
@@ -95,11 +94,10 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 
 *Shared groceries, home and utilities, and internet sit beside Alex's transport and Jo's books and dining budgets. Budget owners organize plans; they do not grant account access or establish transaction ownership.*
 
-1. Inspect uncategorized or suggested classifications alongside their transaction evidence. A provider or assistant suggestion is not an approved category.
-2. Review pending actions in Approvals and accept or reject deliberately. Recheck the recorded result.
-3. Open Categories to review category budgets, and Insights for the available spending and planning views.
-4. Use Goals for an explicit target and review its progress in context. A plan is not a transaction or a booked transfer.
-5. If configured, ask a financial question through Chat. Check the supporting records before acting on an answer.
+1. Open **More → Uncategorized** and check the transaction evidence and splits before classifying. A suggestion is not an approved category.
+2. If **Approvals** has a pending proposal, inspect it before using **Approve as-is** or **Reject action**. Recheck the recorded result.
+3. Open **More → Budget**. Under **Usual monthly budget**, review actuals, the owner, and the usual amount; **Save** only if changing the plan. Open **Insights** for spending comparisons and one-month targets when available.
+4. Open **More → Goals** to review progress or **Create goal**. Creating a plan does not book a transfer. **Ask Nancy** is optional if configured; check its answer against the supporting records.
 
 **Check:** planning uses reviewed records. Optional assistant availability depends on your configured model/chat integration; the walkthrough does not require an external assistant.
 

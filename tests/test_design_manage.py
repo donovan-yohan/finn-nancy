@@ -86,6 +86,8 @@ def test_backlog_foundation_and_htmx_job_feedback(app_env):
                node.get("hx-target") == "#backlog-job" and
                node.get("hx-swap") == "innerHTML" for node in forms)
     assert '<label class="form-label" for="suggestion-limit">' in response.text
+    assert not any(node.get("name") == "include_closed" for node in page.tags("input"))
+    assert "open months only" in response.text
     queued = web.post("/backlog/suggest", data={"limit": "25", "include_closed": "1"},
                       headers={"HX-Request": "true"})
     assert queued.status_code == 200
@@ -155,7 +157,9 @@ def test_closed_period_override_is_explicit_for_apply_and_revert(app_env):
     queue = web.get("/actions")
     overrides = [node for node in Page(queue.text).tags("input")
                  if node.get("name") == "override"]
-    assert len(overrides) == 2
+    assert len(overrides) == 1 and overrides[0]['id'] == f'approve-override-{proposal_id}'
+    assert 'Approve as-is' in queue.text and 'Edit then approve' not in queue.text
+    assert 'Other review options' not in queue.text
     assert all(node.get("type") == "checkbox" and node.get("value") == "1" and
                "checked" not in node for node in overrides)
     assert "2026-01 is closed" in queue.text
@@ -188,7 +192,9 @@ def test_read_only_backlog_refusal_and_invalid_limit_keep_real_errors(app_env, m
     assert invalid.json()["detail"] == "limit must be a positive integer or all"
     monkeypatch.setenv("READ_ONLY", "true")
     get_settings.cache_clear()
-    assert web.get("/backlog").status_code == 200
+    response = web.get("/backlog")
+    assert response.status_code == 200 and 'id="backlog-job"' in response.text
+    assert 'hx-post="/backlog/suggest"' not in response.text
     refused = web.post("/backlog/suggest", data={"limit": "25"})
     assert refused.status_code == 400
     assert refused.json()["detail"] == "backlog suggestions are disabled in read-only mode"
@@ -238,7 +244,7 @@ def test_empty_reads_remain_truthful(empty_db, monkeypatch, tmp_path):
     get_settings.cache_clear()
     web = client()
     assert "No proposals awaiting review." in web.get("/actions").text
-    assert "No purchase or fee transactions need category evidence." in web.get("/backlog").text
+    assert "No purchases or fees need category confirmation in open months." in web.get("/backlog").text
     assert "No cards seen yet." in web.get("/manage").text
 
 
@@ -282,7 +288,7 @@ def test_current_and_future_policy_versions_remain_separate(app_env):
             )
     text = client().get("/manage").text
     assert f"Current for {current_month}: configured · required · monthly" in text
-    assert f"Future from {future_month}: configured · no_statement · none" in text
+    assert f"Future from {future_month}: configured · no statement · none" in text
     assert '<label class="form-label" for="policy-reason-3">Change reason</label>' in text
     assert 'name="reason" required' in text
 

@@ -365,6 +365,13 @@ def test_every_recon_post_refuses_before_admission_with_real_writable_control(
 ):
     state = real_recon
     url, form = _prepare_action(state, action)
+    if action == "confirm":
+        from tools.sandbox.runner import reviewed_match_fields
+        monkeypatch.setenv("READ_ONLY", "false")
+        get_settings.cache_clear()
+        form = reviewed_match_fields(state.client, url, MONTH, int(form["transaction_id"]))
+        monkeypatch.setenv("READ_ONLY", "true")
+        get_settings.cache_clear()
     headers = {"Authorization": "Bearer generated-recon-key"} if keyed else {}
     state.admissions.clear()
     before = _snapshot(state.path)

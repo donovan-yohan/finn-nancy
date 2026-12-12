@@ -467,6 +467,27 @@ def test_backlog_suggest_job_does_not_block_unrelated_writes_during_llm_fallback
     ] == [{"transaction_id": txn_id, "to_category_id": 5}]
 
 
+def test_assigned_category_still_needs_confirmation(empty_db, monkeypatch, tmp_path):
+    from app.config import Settings, get_settings
+    from tests.test_close_page import _add_categorized_expense
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("DB_PATH", empty_db)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    with engine.write_tx(empty_db) as conn:
+        conn.execute("INSERT INTO categories(name,kind) VALUES ('Groceries','expense')")
+    txn = _add_categorized_expense(empty_db, confirm=False)
+    response = _client().get("/backlog")
+    get_settings.cache_clear()
+    assert response.status_code == 200
+    assert f'id="txn-{txn}"' in response.text
+    text = " ".join(response.text.split())
+    assert "1 expense split shown for confirmation in open months" in text
+    assert "A category can be assigned but not yet confirmed." in text
+    assert "All months, including closed months: 0 of 1 expense split in reports labeled Uncategorized" in text
+
+
 def test_backlog_page_renders_seeded_backlog_and_suggestion(app_env):
     txn_id = _insert_backlog_txn(app_env, merchant="Render Market", external_id="backlog:render")
     with engine.write_tx(app_env) as conn:

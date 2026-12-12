@@ -20,7 +20,8 @@ async function main(){
  const chrome=spawn(process.env.CHROMIUM_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking',`--remote-debugging-port=${debug}`,`--user-data-dir=${path.join(root,'chrome')}`,'about:blank'],{stdio:'ignore'});
  let c,hostedCdp;const cases=[],external=[],errors=[],httpErrors=[],interceptionErrors=[],interceptions=new Set();
  function intercept(client,method,params){const work=client.call(method,params).catch(e=>interceptionErrors.push({method,error:e.message})).finally(()=>interceptions.delete(work));interceptions.add(work);}
- async function drain(client){await client.call('Fetch.disable');await Promise.all([...interceptions]);}
+ async function settleInterceptions(){while(interceptions.size)await Promise.all([...interceptions]);}
+ async function drain(client){await settleInterceptions();await client.call('Fetch.disable');await Promise.all([...interceptions]);}
  try{
   let targets;
   for(let i=0;i<150;i++){try{targets=await(await fetch(`http://127.0.0.1:${debug}/json/list`)).json();await fetch(base+'/__banking_fixture').then(r=>r.json());break;}catch{}if(server.exitCode!==null)throw Error(stderr);await pause(100);}
@@ -28,7 +29,7 @@ async function main(){
   await c.call('Page.enable');await c.call('Runtime.enable');await c.call('Network.enable');await c.call('Network.setBypassServiceWorker',{bypass:true});
   c.listeners.push(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);if(m.method==='Network.responseReceived'&&m.params.response.status>=400)httpErrors.push({requestId:m.params.requestId,status:m.params.response.status,url:m.params.response.url});if(m.method==='Fetch.requestPaused'){const q=m.params,url=q.request.url;if(/^https?:/.test(url)&&!url.startsWith(base+'/')){external.push(url);intercept(c,'Fetch.failRequest',{requestId:q.requestId,errorReason:'BlockedByClient'});}else intercept(c,'Fetch.continueRequest',{requestId:q.requestId});}});
   await c.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
-  async function visit(route){await c.call('Page.navigate',{url:base+route});await c.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&document.readyState==='complete'&&!!document.querySelector('h1')`);}
+  async function visit(route){await settleInterceptions();await c.call('Page.navigate',{url:base+route});await c.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&document.readyState==='complete'&&!!document.querySelector('h1')`);}
   async function click(selector){
    await c.eval(`new Promise(resolve=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing control');e.scrollIntoView({block:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(resolve));})`);
    const box=await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const r=e.getBoundingClientRect();if(r.width===0||r.height===0)throw Error('Hidden control');const x=r.x+r.width/2,y=r.y+r.height/2;const hit=document.elementFromPoint(x,y);if(!e.contains(hit))throw Error('Control covered');return{x,y};})()`);
@@ -66,9 +67,12 @@ async function main(){
    await hostedCdp.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
    await hostedCdp.call('Page.navigate',{url:hosted});await hostedCdp.until("document.querySelector('#authorize')!==null");
    await hostedCdp.eval("document.querySelector('#authorize').click()");await hostedCdp.until("document.body.dataset.completed==='1'");
-   await drain(hostedCdp);hostedCdp.close();hostedCdp=null;await c.call('Target.closeTarget',{targetId:hostedTarget.targetId});
+   // Finish the generated authorization before focus returns. Let the real
+   // Connections tab finish its automatic read before testing a reload.
    await fetch(base+`/__banking_fixture/hosted/${ordinal}`,{method:'POST'});
-   // Returning to Connections must finish the link with no click.
+   await drain(hostedCdp);hostedCdp.close();hostedCdp=null;await c.call('Target.closeTarget',{targetId:hostedTarget.targetId});
+   await c.until(`!!document.querySelector('[data-onboarding-ready="true"] [data-connection="${ordinal}"]')`);
+   await settled();
    await visit('/connections');
    await c.until(`!!document.querySelector('[data-onboarding-ready="true"] [data-connection="${ordinal}"]')`);
    const form=`form[data-form="binding"][data-connection-id="${ordinal}"]`;
@@ -95,6 +99,51 @@ async function main(){
   await visit('/connections');
   const first='form[data-form="binding"][data-connection-id="1"]',second='form[data-form="binding"][data-connection-id="2"]';
   for(const connection of [1,2])await click(`[data-connection="${connection}"] [data-editor] > summary`);
+  // A native select can clip the selected label without overflowing the page.
+  async function bindingFit() {
+   return c.eval(`['account_id','owner','included','role'].map(name=>{
+    const select=document.querySelector('${second}').elements[name];
+    const text=select.selectedOptions[0].label, box=select.getBoundingClientRect();
+    const face=select.parentElement.querySelector('[aria-hidden="true"]');
+    const style=getComputedStyle(face||select);
+    const left=box.left+select.clientLeft+parseFloat(style.paddingLeft);
+    const right=box.left+select.clientLeft+select.clientWidth-parseFloat(style.paddingRight);
+    let fits;
+    if(face){
+     const range=document.createRange();range.selectNodeContents(face);
+     const lines=[...range.getClientRects()];
+     fits=face.innerText===text && face.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      lines.length>0 && lines.every(r=>r.left>=left-1 && r.right<=right+1 && r.top>=box.top && r.bottom<=box.bottom);
+    }else{
+     const canvas=document.createElement('canvas').getContext('2d');canvas.font=style.font;
+     fits=canvas.measureText(text).width<=right-left;
+    }
+    const inset=Number(style.backgroundPositionX.match(/([\\d.]+)px/)?.[1]);
+    const arrow=style.backgroundImage!=='none' && inset+parseFloat(style.backgroundSize)<=parseFloat(style.paddingRight);
+    return {name,text,fits:fits && box.left>=0 && box.right<=innerWidth && box.height>=48,arrow,font:style.fontSize};
+   })`);
+  }
+  const fitFailures=[];
+  for(const theme of ['light','dark'])for(const [width,scale] of [[320,100],[390,200]]){
+   await c.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+   await set('[data-theme-select]',theme);
+   await c.eval(`document.documentElement.style.fontSize='${scale}%'`);
+   for(const field of ['account_id','role']){
+    assert.ok(await c.eval(`(()=>{
+     const select=document.querySelector('${second}').elements.${field};
+     select.scrollIntoView({block:'center',behavior:'instant'});
+     const r=select.getBoundingClientRect();
+     return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===select;
+    })()`),field+' must still receive pointer input');
+    await capture(`binding-${theme}-${width}-${field}`);
+   }
+   const results=await bindingFit();
+   assert.deepEqual(results.map(r=>r.text),['Generated household chequing · CAD','Shared household account',
+    'Include in review','Matching source · Existing transactions only']);
+   fitFailures.push(...results.filter(r=>!r.fits || !r.arrow || r.font!==(scale===200?'30px':'15px')).map(r=>({width,theme,...r})));
+  }
+  assert.deepEqual(fitFailures,[]);
+  await c.eval('document.documentElement.style.fontSize=""');
   await set(first+' [name=owner]',String(household.people[0].id));
   await set(second+' [name=included]','exclude');
   await fetch(base+'/__banking_fixture/failure/bind',{method:'POST'});
@@ -113,9 +162,12 @@ async function main(){
   assert.ok(await c.eval(`[...document.querySelectorAll('[data-household-onboarding] input,[data-household-onboarding] select,[data-household-onboarding] button:not([data-action="refresh"])')].every(e=>e.disabled)`));
   await click('[data-action="refresh"]');await settled();
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'exclude');
+  assert.ok((await bindingFit()).every(r=>r.fits),'restored draft shows the selected exclusion');
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(first)}).dataset.revision`),'2');
   await click(second+' [type=reset]');assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'include');
   assert.equal(await c.eval(`document.activeElement.dataset.focusKey`),'edit-account-2-2');
+  await click('[data-connection="2"] [data-editor] > summary');
+  assert.ok((await bindingFit()).every(r=>r.fits),'Cancel restores the visible selection');
   await set(first+' [name=owner]','shared');await click(first+' [type=submit]');await settled();
   for(const state of ['disabled','strict_local','unconfigured','read_only']){
    await fetch(base+'/__banking_fixture/setup/'+state,{method:'POST'});await visit('/connections');

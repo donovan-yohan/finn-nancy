@@ -483,7 +483,8 @@ def test_statement_only_future_month_does_not_shift_planning_defaults(app_env):
     for query in ("", "?month=invalid", "?month=2030-08", "?month=2026-03"):
         insights = client.get(f"/insights{query}")
         assert insights.status_code == 200
-        assert '<option value="2026-03" selected' in insights.text
+        expected = "2030-08" if query == "?month=2030-08" else "2026-03"
+        assert f'<option value="{expected}" selected' in insights.text
         assert '<option value="2027-01"' in insights.text
         assert "future-import.pdf" not in insights.text
 
@@ -559,7 +560,7 @@ def test_insights_page_renders_planning_cards_with_evidence_links(app_env):
         for txn_id in card["transaction_ids"]:
             assert f'href="/txn/{txn_id}/edit"' in body
         for category_id in card["category_ids"]:
-            assert f'href="/categories#category-{category_id}"' in body
+            assert f'href="/categories?month=2026-06#category-{category_id}"' in body
         for note in card["evidence_notes"]:
             assert note in body_text
 

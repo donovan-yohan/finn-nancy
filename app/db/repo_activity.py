@@ -59,7 +59,7 @@ _STATEMENT = """
     SELECT s.id, s.posted_on, s.account_id, a.name account_name, a.currency account_currency,
         s.currency, s.raw_description description, s.amount_cents, s.flow_kind, s.is_pending,
         lifetime.incarnation, lifetime.revision fact_revision, s.review_revision, s.review_disposition, s.match_status,
-        s.matched_transaction_id, s.source_document_id, d.original_name, d.kind document_kind
+        s.matched_transaction_id, s.source_document_id, d.original_name, d.kind document_kind, d.sha256
     FROM statement_lines s LEFT JOIN accounts a ON a.id=s.account_id
     JOIN source_documents d ON d.id=s.source_document_id
     JOIN activity_subject_incarnations lifetime ON lifetime.statement_line_id=s.id
@@ -295,7 +295,7 @@ def _read_sources(conn, start, end, home_currency, states):
         identity = row["matched_transaction_id"]
         linked = identity is not None and row["review_disposition"] == "active" and row["match_status"] in {"matched", "promoted"}
         ref = {"kind": "statement", "id": row["id"], "href": f"/review/statement/{row['source_document_id']}",
-               "original_href": f"/review/doc/{row['source_document_id']}/file"}
+               "original_href": views.original_href(row["source_document_id"], row["sha256"])}
         record = _base(dict(row), "statement", _fingerprint("statement:v1", *(row[key] for key in (
             "incarnation", "fact_revision", "account_id", "account_currency", "currency", "posted_on", "description", "amount_cents",
             "flow_kind", "is_pending", "review_revision", "review_disposition", "match_status", "matched_transaction_id",
@@ -566,7 +566,7 @@ def query(conn, *, home_currency, month=None, mode="all", contributors="", triag
                 # Prefer the exact current subject over a related ledger row.
                 if key not in related or key[0] == row["activity_id"]:
                     related[key] = row
-    locked = {row[0] for row in conn.execute("SELECT month FROM v_period_policy_locked_months")}
+    locked = repo_period_policy.locked_months(conn)
     account, category = views._int_or_none(account_id), views._int_or_none(category_id)
     term = q.strip().casefold()
     filters = []

@@ -5,7 +5,7 @@ import sqlite3
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Form, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Path, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...accounting.contract import FlowKind
@@ -20,7 +20,13 @@ from ...db import (
 from ..forms import dollars_to_cents
 from ..templating import templates
 
-router = APIRouter()
+
+def _require_writable(request: Request) -> None:
+    if request.method == "POST" and get_settings().read_only:
+        raise HTTPException(403, "read_only")
+
+
+router = APIRouter(dependencies=[Depends(_require_writable)])
 
 ACCOUNT_KINDS = {"chequing", "savings", "credit", "cash", "investment"}
 CATEGORY_KINDS = {"income", "expense", "transfer"}
@@ -62,6 +68,36 @@ def _policy_options() -> dict:
     }
 
 
+def editor_context(conn: sqlite3.Connection, month: str) -> dict:
+    """Shared Manage inputs, separate from capture settings and runtime state."""
+    accounts = conn.execute(
+        "SELECT id, name, institution, kind, currency, is_active, external_ref FROM accounts ORDER BY name"
+    ).fetchall()
+    return {
+        "accounts": accounts,
+        "statement_policies": {
+            account["id"]: policy
+            for account in accounts
+            if (policy := repo_statement_expectations.policy_for_month(conn, account["id"], month)) is not None
+        },
+        "latest_statement_policies": repo_statement_expectations.latest_policies(conn),
+        "statement_effective_month": month,
+        **_policy_options(),
+        "categories": conn.execute(
+            "SELECT id, name, kind, brand_owner, color FROM categories ORDER BY kind, name"
+        ).fetchall(),
+        "openings": {
+            row["account_id"]: row for row in conn.execute(
+                "SELECT id, account_id, amount_cents, posted_on FROM transactions WHERE source='opening'"
+            )
+        },
+        "account_kinds": sorted(ACCOUNT_KINDS),
+        "category_kinds": sorted(CATEGORY_KINDS),
+        "brand_owners": sorted(BRAND_OWNERS),
+        "card_holders": repo_card_holders.listing(conn),
+    }
+
+
 def _context(request: Request) -> dict:
     settings = get_settings()
     runtime = getattr(request.app.state, "telegram_runtime", None)
@@ -76,27 +112,10 @@ def _context(request: Request) -> dict:
             "running": False,
         }
     )
-    statement_effective_month = date.today().strftime("%Y-%m")
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        accounts = conn.execute("SELECT * FROM accounts ORDER BY name").fetchall()
-        card_holders = repo_card_holders.listing(conn)
+    with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
+        editor = editor_context(conn, date.today().strftime("%Y-%m"))
         unnamed_cards = repo_card_holders.unnamed_count(conn)
-        statement_policies = {
-            int(account["id"]): policy
-            for account in accounts
-            if (
-                policy := repo_statement_expectations.policy_for_month(
-                    conn, int(account["id"]), statement_effective_month
-                )
-            )
-            is not None
-        }
-        latest_statement_policies = repo_statement_expectations.latest_policies(conn)
-        categories = conn.execute("SELECT * FROM categories ORDER BY kind, name").fetchall()
-        openings = {
-            r["account_id"]: r
-            for r in conn.execute("SELECT * FROM transactions WHERE source='opening'").fetchall()
-        }
         capture_transports = repo_captures.transport_settings(
             conn,
             strict_local_mode=settings.strict_local_mode,
@@ -109,21 +128,12 @@ def _context(request: Request) -> dict:
         )
         capture_metrics = repo_captures.capture_metrics(conn)
     return {
-        "accounts": accounts,
-        "statement_policies": statement_policies,
-        "latest_statement_policies": latest_statement_policies,
-        "statement_effective_month": statement_effective_month,
-        **_policy_options(),
-        "categories": categories,
-        "openings": openings,
+        **editor,
         "brand": "finn",
-        "account_kinds": sorted(ACCOUNT_KINDS),
-        "category_kinds": sorted(CATEGORY_KINDS),
-        "brand_owners": sorted(BRAND_OWNERS),
+        "read_only": settings.read_only,
         "strict_local_mode": settings.strict_local_mode,
         "capture_transports": capture_transports,
         "capture_metrics": capture_metrics,
-        "card_holders": card_holders,
         "unnamed_card_count": unnamed_cards,
     }
 
@@ -215,6 +225,20 @@ def _validate_review_month(month: str) -> None:
         raise HTTPException(400, "Invalid review month")
 
 
+def statement_requirement(
+    conn: sqlite3.Connection, account_id: int, month: str, policy: sqlite3.Row | None,
+) -> tuple[str, bool]:
+    prepared = conn.execute(
+        "SELECT requirement_state FROM account_statement_expectations WHERE account_id=? AND period_month=?",
+        (account_id, month),
+    ).fetchone()
+    if prepared is not None:
+        return prepared["requirement_state"], True
+    if policy is None:
+        return "unconfigured", False
+    return repo_statement_expectations.requirement_for_month(dict(policy), month), False
+
+
 @router.get("/manage/accounts/{account_id}/statement-policy", response_class=HTMLResponse)
 def close_statement_policy(
     request: Request, account_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")], month: str,
@@ -226,19 +250,10 @@ def close_statement_policy(
         if account is None:
             raise HTTPException(404, "Account not found")
         policy = repo_statement_expectations.policy_for_month(conn, account["id"], month)
-        prepared = conn.execute(
-            "SELECT requirement_state FROM account_statement_expectations WHERE account_id=? AND period_month=?",
-            (account_id, month),
-        ).fetchone()
-        if prepared is not None:
-            requirement = prepared["requirement_state"]
-        elif policy is not None:
-            requirement = repo_statement_expectations.requirement_for_month(dict(policy), month)
-        else:
-            requirement = "unconfigured"
+        requirement, prepared = statement_requirement(conn, account["id"], month, policy)
     return templates.TemplateResponse(request, "statement_policy.html", {
         "brand": "finn", "active": "more", "a": account, "month": month,
-        "review_policy": policy, "requirement": requirement, "prepared": prepared is not None,
+        "review_policy": policy, "requirement": requirement, "prepared": prepared,
         **_policy_options(),
     })
 
@@ -257,8 +272,6 @@ def record_statement_policy(
     month: str | None = None,  # Close navigation context, never a policy input.
 ):
     settings = get_settings()
-    if settings.read_only:
-        raise HTTPException(403, "read_only")
     if month is not None:
         _validate_review_month(month)
     requirement_mode, cadence, anchor_month = _canonical_statement_policy_fields(
@@ -384,8 +397,19 @@ def set_opening_balance(account_id: int, amount: str = Form(...), posted_on: str
     return RedirectResponse("/manage", status_code=303)
 
 
-@router.post("/manage/cardholders/{card_last4}")
-def name_cardholder(card_last4: str, display_name: str = Form("")):
+async def _check_cardholder_form(request: Request) -> None:
+    form = await request.form()
+    if (request.query_params or len(form.multi_items()) != len(form)
+            or set(form) not in ({"display_name"}, {"display_name", "cardholder_id", "account_id"})
+            or ("cardholder_id" in form and not form["cardholder_id"])):
+        raise HTTPException(400, "Submit one cardholder and account with the name.")
+
+
+@router.post("/manage/cardholders/{card_last4}", dependencies=[Depends(_check_cardholder_form)])
+def name_cardholder(
+    card_last4: str, display_name: str = Form(""),
+    cardholder_id: str = Form(""), account_id: str = Form(""),
+):
     """Name the person who spends on a card.
 
     Naming is never required: an unnamed card keeps reporting under its
@@ -393,5 +417,16 @@ def name_cardholder(card_last4: str, display_name: str = Form("")):
     """
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
-        repo_card_holders.set_name(conn, card_last4, display_name)
+        # set_name is an upsert. Resolve the observed scope under the writer lock
+        # so a stale form cannot create a new mapping or rename another card.
+        rows = conn.execute(
+            "SELECT id, account_id FROM card_holders WHERE card_last4=?", (card_last4,)
+        ).fetchall()
+        if cardholder_id:
+            rows = [row for row in rows if str(row["id"]) == cardholder_id]
+        # Legacy name-only forms are safe only for a lone household default.
+        scope = rows[0]["account_id"] if len(rows) == 1 else None
+        if len(rows) != 1 or account_id != ("" if scope is None else str(scope)):
+            raise HTTPException(409, "Cardholder selection changed. Reload Manage.")
+        repo_card_holders.set_name(conn, card_last4, display_name, account_id=scope)
     return RedirectResponse("/manage", status_code=303)

@@ -678,6 +678,21 @@ def _duration_summary(values: list[int]) -> dict[str, int | None]:
     }
 
 
+# Only a decision on the current receipt extraction can stand in for a direct
+# document-origin transaction. An extraction's transaction_id alone is not proof.
+_HAS_LEDGER_TRANSACTION = """(
+    EXISTS (SELECT 1 FROM transactions t WHERE t.source_document_id=sd.id)
+    OR (sd.kind='receipt' AND sd.status='processed' AND EXISTS (
+        SELECT 1 FROM ingest_extractions e
+        JOIN bank_receipt_evidence b ON b.extraction_id=e.id
+            AND b.source_document_id=e.source_document_id AND b.transaction_id=e.transaction_id
+        JOIN transactions t ON t.id=b.transaction_id
+        WHERE e.source_document_id=sd.id AND e.doc_kind='receipt' AND e.review_status='approved'
+          AND e.id=(SELECT MAX(id) FROM ingest_extractions WHERE source_document_id=sd.id)
+    ))
+)"""
+
+
 def capture_metrics(
     conn: sqlite3.Connection,
     *,
@@ -851,11 +866,7 @@ def capture_metrics(
             WHERE {scope}
               AND (
                 sd.status='needs_review'
-                OR EXISTS(
-                  SELECT 1
-                  FROM transactions t
-                  WHERE t.source_document_id=cp.source_document_id
-                )
+                OR {_HAS_LEDGER_TRANSACTION}
               )
             """,
             params,
@@ -914,7 +925,7 @@ def submission_status(
     conn: sqlite3.Connection, client_capture_id: str
 ) -> dict | None:
     row = conn.execute(
-        """
+        f"""
         SELECT
           cs.client_capture_id,
           cs.source_document_id,
@@ -925,11 +936,7 @@ def submission_status(
           cp.transport_class,
           sd.kind AS document_kind,
           sd.status AS document_status,
-          EXISTS(
-            SELECT 1
-            FROM transactions t
-            WHERE t.source_document_id=cs.source_document_id
-          ) AS has_ledger_transaction,
+          {_HAS_LEDGER_TRANSACTION} AS has_ledger_transaction,
           (
             SELECT COUNT(*)
             FROM statement_lines sl

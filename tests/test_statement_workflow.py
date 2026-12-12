@@ -817,9 +817,17 @@ def test_missing_review_reconcile_close_workflow(app_env):
             "lifecycle_state"
         ] == "reviewed"
 
+    from app.reconcile.engine import reconcile_document
+
+    # Approval enqueues reconciliation. The line is not in match review yet.
+    path = f"/recon/line/{line_id}/ignore"
+    assert client.post(path, data={"month": MONTH}, follow_redirects=False).status_code == 409
+    assert reconcile_document(app_env, document_id, llm=None)["needs_review"] == 1
+    with engine.read_conn(app_env) as conn:
+        line = next(row for row in repo_statements.review_queue(conn, month=MONTH) if row["id"] == line_id)
     reconciled = client.post(
-        f"/recon/line/{line_id}/ignore",
-        data={"month": MONTH},
+        path,
+        data={"month": MONTH, "expected_revision": line["review_revision"]},
         follow_redirects=False,
     )
     assert reconciled.status_code == 303

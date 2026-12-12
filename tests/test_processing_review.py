@@ -259,6 +259,96 @@ def test_superseded_preview_does_not_switch_to_another_attempt(app_env):
     assert current.status_code == 200 and second.headers["location"] + "/confirm" in current.text
 
 
+def _inspection(response):
+    assert response.status_code == 200
+    main = response.text.split('<main ', 1)[1].split('</main>', 1)[0]
+    assert not re.search(r'<(?:form|input|select|textarea|button)\b|hx-post=', main)
+    assert 'read-only' in main.lower()
+    return main
+
+
+def test_read_only_receipt_from_processing_and_inbox(app_env, monkeypatch, make_jpeg, fake_llm):
+    from uuid import uuid4
+
+    from app.config import get_settings
+    from tests.test_design_evidence import Forms
+    from tests.test_receipt_decisions import _purchase, _stage
+
+    key = str(uuid4())
+    monkeypatch.setenv('API_TOKEN', key)
+    monkeypatch.setenv('TRIAGE_ENABLED', 'false')
+    monkeypatch.setenv('READ_ONLY', 'false')
+    get_settings.cache_clear()
+    client = TestClient(create_app(), headers={'Authorization': f'Bearer {key}'}, follow_redirects=False)
+    candidate = _purchase(app_env)
+    raw = make_jpeg()
+    detail = _stage(client, app_env, raw, fake_llm)
+    doc = detail['doc_id']
+    saved = handoff(client.get('/processing').text, doc)
+    forms = Forms(client.get(saved).text)
+    base = f"/review/{detail['extraction']['id']}"
+    for action in ('approve', 'attach', 'reject'):
+        assert forms.receipt_token(f'{base}/{action}') == detail['receipt_token']
+    assert forms.at(f'/review/doc/{doc}/delete')['method'] == 'post'
+
+    monkeypatch.setenv('READ_ONLY', 'true')
+    get_settings.cache_clear()
+    with engine.read_conn(app_env) as observer:
+        version = observer.execute('PRAGMA data_version').fetchone()[0]
+        start = client.get('/api/help').json()['workflows']['capture']['start']
+        assert start == 'GET /api/queues/processing'
+        queue = client.get(start.removeprefix('GET ')).json()
+        assert queue['read_only']
+        item = next(r for r in queue['rows'] if r['doc_id'] == doc)
+        href = item['review']['href']
+        assert href == urlsplit(saved).path
+        for url in (href, saved, '/review'):
+            main = _inspection(client.get(url))
+            assert 'Generated Books' in main and '2031-05-05' in main and '$17.28 CAD' in main
+            assert f'#{candidate} · 2031-05-05' in main and 'Web and camera' in main
+            assert f'src="{detail["original_href"]}"' in main
+            assert 'receipt_token' not in main and 'Approve receipt' not in main
+            assert 'Delete document' not in main and 'Reject' not in main
+            if url != '/review':
+                assert f'file_id={doc}&' in back_link(main)
+        assert client.get(detail['original_href']).content == raw
+        refused = client.post(f'{base}/attach', data={
+            'receipt_token': forms.receipt_token(f'{base}/attach'),
+            'transaction_id': candidate, 'reason': 'Generated review',
+        })
+        assert refused.status_code == 403 and refused.json()['detail'] == 'read_only'
+        assert observer.execute('PRAGMA data_version').fetchone()[0] == version
+
+
+def test_read_only_inbox_and_statement_preserve_source_and_rows(app_env, monkeypatch):
+    from app.config import get_settings
+
+    ids = seed_evidence(app_env)
+    doc = ids['statement']
+    with engine.write_tx(app_env) as conn:
+        repo_documents.insert_source_document(conn, kind='receipt', original_name='unreadable.jpg',
+            storage_ref='unreadable', sha256='f' * 64, mime_type='image/jpeg', status='needs_review')
+    client = TestClient(create_app())
+    saved = handoff(client.get('/processing').text, doc)
+    direct = f'/review/statement/{doc}'
+    assert f'action="{direct}/metadata"' in client.get(saved).text
+    monkeypatch.setenv('READ_ONLY', 'true')
+    get_settings.cache_clear()
+    for url in (saved, direct):
+        main = _inspection(client.get(url))
+        assert 'Synthetic Card' in main and '2026-06-30' in main and '$110.00' in main
+        assert 'Synthetic shop' in main and '-$10.00' in main and 'Audit history' in main
+        assert f'/review/doc/{doc}/file#page=1' in main
+        assert 'href="/recon?month=2026-06"' in main
+        assert 'href="/statements?month=2026-06"' in main
+        assert 'Edit row' not in main and 'Approve for reconciliation' not in main
+        assert 'Archive this source' not in main and 'Reconcile this month' not in main
+    inbox = _inspection(client.get('/review'))
+    assert f'href="{direct}"' in inbox and 'Generated market' in inbox
+    assert 'Uncategorized' in inbox and 'unreadable.jpg' in inbox
+    assert 'deleting' not in inbox and '/review/import' not in inbox
+
+
 def test_read_only_processing_keeps_failed_file_status_without_retry(app_env, monkeypatch):
     from app.config import get_settings
 

@@ -1,7 +1,6 @@
 """Point-in-time balances from current reviewed evidence, not activity or close totals."""
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -14,7 +13,6 @@ from ..db import repo_account_groups as groups, repo_assertions, repo_statement_
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _CASH_KINDS = {"cash", "chequing", "savings"}
 _APPROVED_STATES = {"approved", "approved_with_override"}
-_APPROVAL_EVENTS = {"review_approved", "review_approved_with_override"}
 
 
 class BalanceReason(StrEnum):
@@ -103,61 +101,13 @@ def _matches_current_statement(
 
 
 def _is_superseded(conn: sqlite3.Connection, candidate: sqlite3.Row) -> bool:
-    """Retire a retained assertion key only with a proven same-document correction."""
-    prior_date, current_date = candidate["asof_date"], candidate["period_end_on"]
-    prior_cents = candidate["asserted_cents"]
-    # Rows arrive in descending date order. If the correction moved forward,
-    # it either ranked first or is outside the cutoff and cannot retire this key.
-    if (
-        current_date is None or current_date >= prior_date
-        or candidate["statement_period"] != prior_date[:7] or type(prior_cents) is not int
-        or candidate["review_state"] not in _APPROVED_STATES
-    ):
+    # Rows arrive in descending date order. A forward correction either ranked
+    # first or lies outside this report's cutoff and cannot retire the old key.
+    current_date = candidate["period_end_on"]
+    if current_date is None or current_date >= candidate["asof_date"]:
         return False
-    account_id = candidate["account_id"]
-    replacement = repo_assertions.get_assertion_by_account_date(conn, account_id, current_date)
-    if replacement is None or not _matches_current_statement(conn, replacement, candidate):
-        return False
-
-    # Approvals log the state, not the date/amount. Rewind audited metadata
-    # edits from this approval to distinguish prior approved evidence from a
-    # draft-only date or a mismatched assertion pointing at a genuine source.
-    events = conn.execute(
-        """SELECT event_kind, operation_key, old_values_json, new_values_json
-           FROM statement_review_audit
-           WHERE statement_review_id=? AND event_kind IN (
-               'metadata_corrected', 'account_resolved', 'review_approved', 'review_approved_with_override'
-           ) ORDER BY id DESC""",
-        (candidate["review_id"],),
-    )
-    current = next(events, None)
-    if (
-        current is None or current["event_kind"] not in _APPROVAL_EVENTS
-        or current["operation_key"] != candidate["last_operation_key"]
-    ):
-        return False
-    fields = {
-        "account_id": candidate["reviewed_account_id"],
-        "period_end_on": current_date,
-        "closing_balance_cents": candidate["closing_balance_cents"],
-    }
-    for event in events:
-        if event["event_kind"] in _APPROVAL_EVENTS:
-            printed = fields["closing_balance_cents"]
-            if (
-                fields["account_id"] == account_id and fields["period_end_on"] == prior_date
-                and type(printed) is int and abs(printed) == abs(prior_cents)
-            ):
-                return True
-        else:
-            old, new = json.loads(event["old_values_json"]), json.loads(event["new_values_json"])
-            if not isinstance(old, dict) or not isinstance(new, dict):
-                return False
-            for field in fields.keys() & (old.keys() | new.keys()):
-                if field not in old or field not in new or fields[field] != new[field]:
-                    return False
-                fields[field] = old[field]
-    return False
+    replacement = repo_assertions.audited_replacement(conn, candidate)
+    return replacement is not None and _matches_current_statement(conn, replacement, candidate)
 
 
 def _balance(
@@ -173,7 +123,7 @@ def _balance(
     # evidence for a reopened, detached, archived or ambiguous newest source.
     candidates = conn.execute(
         """SELECT b.*, d.kind AS source_kind, d.status AS source_status,
-                  r.id AS review_id, r.last_operation_key, r.review_state,
+                  r.review_state,
                   r.account_id AS reviewed_account_id, r.period_end_on, r.period_month,
                   r.currency AS reviewed_currency, r.closing_balance_cents
            FROM account_balance_assertions b

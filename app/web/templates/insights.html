@@ -1,5 +1,6 @@
 {% extends "foundation_base.html" %}
 {% from "foundation_macros.html" import role_link %}
+{% set budget_href = '/categories?month=' ~ selected_month %}
 {% macro plan_link(key, name, from_row=false) -%}
 {{ role_link('Plan next month', '/insights/overrun/' ~ key ~ '/' ~ selected_month ~ '/' ~ target_month ~ ('?entry=budget' if from_row else ''), 'nancy', name) }}
 {%- endmacro %}
@@ -23,6 +24,7 @@
     </select>
   </form>
 </header>
+{% if read_only %}<p>This workspace is read-only.</p>{% endif %}
 
 {% if category_targets %}
 <section class="nancy-section" id="one-month-targets" aria-labelledby="target-list-title" tabindex="-1">
@@ -30,8 +32,9 @@
   <ul>{% for t in category_targets %}<li>{{ role_link(t.name ~ ' · ' ~ t.target_month, '/insights/targets/' ~ t.category_key ~ '/' ~ t.target_month ~ '?list_month=' ~ selected_month, 'nancy') }} · {{ t.amount_cents | money }} {{ t.currency }}</li>{% endfor %}</ul>
 </section>
 {% endif %}
-{% if not budget_rows and not runway and not planning_insight_cards and not subscription_watchlist and not recurring and not recurring_deltas and not trends and not top_merchants %}
-<p class="subtle">No activity yet. <a href="/upload">Upload a receipt or statement</a> to get started.</p>
+{% if not generation.populated %}
+<p class="subtle">No activity yet for {{ selected_month }}. <a href="/upload">Upload a receipt or statement</a> to get started.</p>
+{{ role_link('Edit usual budget', budget_href, 'nancy') }}
 {% else %}
 <div class="nancy-sections">
 
@@ -41,6 +44,9 @@
       <p class="nancy-label">Budget</p>
       <p class="stat-number">{{ budget_summary.budget_cents | money | replace(',', ',<wbr>') | safe }}</p>
     </article>
+    {% if budget_summary.actual_cents is none %}
+    <p>Check currency. Not all spending is in {{ currency }}. Amounts are not converted, so spending totals, the spending mix{% if foreign_merchants %}, merchant rankings{% endif %} and the monthly summary are unavailable.</p>
+    {% else %}
     <article class="nancy-total">
       <p class="nancy-label">Actual</p>
       <p class="stat-number">{{ budget_summary.actual_cents | money | replace(',', ',<wbr>') | safe }}</p>
@@ -53,12 +59,13 @@
       <p class="nancy-label">Underspend</p>
       <p class="stat-number">{{ budget_summary.underspend_cents | money | replace(',', ',<wbr>') | safe }}</p>
     </article>
+    {% endif %}
   </section>
 
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div><h2>Budget vs actual</h2></div>
-      {{ role_link('Edit usual budget', '/categories', 'nancy') }}
+      {{ role_link('Edit usual budget', budget_href, 'nancy') }}
     </div>
     {% if budget_rows %}
     <div class="budget-list">
@@ -66,20 +73,37 @@
       <article class="budget-row"{% if row.category_id in target_keys %} id="budget-{{ target_keys[row.category_id] }}" tabindex="-1"{% endif %}>
         <div>
           <p><b class="nancy-category">{{ row.category_name }}</b></p>
+          {% if row.actual_cents is none %}
+          <p class="subtle">Check currency · Budget {{ row.budget_cents | money | replace(',', ',<wbr>') | safe }} {{ currency }}</p>
+          {% else %}
           <p class="subtle">{{ row.actual_cents | money | replace(',', ',<wbr>') | safe }} of {{ row.budget_cents | money | replace(',', ',<wbr>') | safe }}</p>
           {% if row.category_id in plan_keys %}{{ plan_link(plan_keys[row.category_id], row.category_name, true) }}{% endif %}
+          {% endif %}
         </div>
+        {% if row.remaining_cents is not none %}
         <div class="budget-meter {{ 'over' if row.remaining_cents < 0 else '' }}" aria-hidden="true">
           <i style="width: {{ row.progress_width }}"></i>
         </div>
         <div class="money {{ row.status_class }}">{{ row.remaining_cents | money | replace(',', ',<wbr>') | safe }}<span class="subtle block">Remaining</span></div>
+        {% endif %}
       </article>
       {% endfor %}
     </div>
     {% else %}
-    <p class="subtle">No expense activity for {{ selected_month }}.</p>
+    <p class="subtle">No budget categories to compare for {{ selected_month }}.</p>
     {% endif %}
   </section>
+
+  {% for row in currency_reviews %}
+  {% set key = target_keys[row.category_id] %}
+  <article class="insight-card" data-card-key="budget_overrun:{{ row.category_id }}:{{ selected_month }}" id="overrun-{{ key }}" tabindex="-1">
+    <div class="insight-card-copy">
+      <h3>{{ row.category_name }} spending</h3>
+      <p>Not all spending is in {{ currency }}.</p>
+    </div>
+    {{ role_link('Inspect spending', '/insights/overrun/' ~ key ~ '/' ~ selected_month ~ '/spending', 'finn', row.category_name) }}
+  </article>
+  {% endfor %}
 
   {% set review_cards = planning_insight_cards | selectattr('reason_code', 'equalto', 'unmatched_statement') | list %}
   {% if review_cards %}
@@ -166,7 +190,7 @@
           <span class="db-pill evidence-pill">
             <span>Categories</span>
             {% for cat_id in card.category_ids %}
-            {{ role_link(('Edit budget #' if card.reason_code == 'budget_overrun' else '#') ~ cat_id, '/categories#category-' ~ cat_id, 'nancy') }}
+            {{ role_link(('Edit budget #' if card.reason_code == 'budget_overrun' else '#') ~ cat_id, budget_href ~ '#category-' ~ cat_id, 'nancy') }}
             {% endfor %}
           </span>
           {% endif %}
@@ -176,8 +200,9 @@
           {% if card.reason_code == 'budget_overrun' %}
           {% if card.category_ids[0]|int in plan_keys %}{{ plan_link(plan_keys[card.category_ids[0]|int], card.category_name) }}{% endif %}
           {{ role_link('Inspect spending', '/insights/overrun/' ~ target_keys[card.category_ids[0]|int] ~ '/' ~ selected_month ~ '/spending', 'finn', card.category_name) }}
-          <details class="fn-disclosure"><summary>Suggestion status</summary>
           {% endif %}
+          {% if not read_only %}
+          {% if card.reason_code == 'budget_overrun' %}<details class="fn-disclosure"><summary>Suggestion status</summary>{% endif %}
           <form class="fn-actions" method="post" action="/insights/cards/action">
             <input type="hidden" name="card_key" value="{{ card.card_key }}">
             <input type="hidden" name="month" value="{{ selected_month }}">
@@ -186,6 +211,7 @@
             <button class="btn btn-outline-secondary" type="submit" name="action" value="snoozed">Snooze</button>
           </form>
           {% if card.reason_code == 'budget_overrun' %}</details>{% endif %}
+          {% endif %}
         </div>
       </article>
       {% endfor %}
@@ -199,7 +225,9 @@
     <div class="nancy-section-head">
       <div><h2>Cash flow</h2></div>
     </div>
-    {% if runway %}
+    {% if foreign_history %}
+    <p class="subtle">Cash flow and runway are unavailable across currencies.</p>
+    {% elif runway %}
     <p class="big-number {{ 'negative' if runway.net_cents < 0 else 'positive' }}">{{ runway.net_cents | money | replace(',', ',<wbr>') | safe }}</p>
     <p class="subtle">Cumulative net {{ runway.cumulative_net_cents | money | replace(',', ',<wbr>') | safe }} &middot; Runway {% if runway.runway_months is not none %}{{ runway.runway_months }} months{% else %}unavailable{% endif %}</p>
     {% else %}
@@ -207,6 +235,7 @@
     {% endif %}
   </section>
 
+  {% if leisure %}
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div><h2>Spending mix</h2></div>
@@ -224,6 +253,10 @@
     </div>
   </section>
 
+  {% endif %}
+  {% if excluded_trends %}
+  <p class="subtle">Category trends only compare amounts in {{ currency }} for both months.</p>
+  {% endif %}
   {% if trends %}
   <section class="nancy-section">
     <div class="nancy-section-head"><div><h2>Category trends</h2></div></div>
@@ -278,7 +311,7 @@
             <th scope="col" class="money">Estimate</th>
             <th scope="col">Next</th>
             <th scope="col">Decision</th>
-            <th scope="col">Actions</th>
+            {% if not read_only %}<th scope="col">Actions</th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -301,6 +334,7 @@
             </td>
             <td>{{ item.expected_next_charge_on }}</td>
             <td><span class="db-pill">{{ item.decision_label }}</span></td>
+            {% if not read_only %}
             <td>
               <div class="fn-actions">
                 {% for action, label in subscription_decisions.items() %}
@@ -314,6 +348,7 @@
                 {% endfor %}
               </div>
             </td>
+            {% endif %}
           </tr>
           {% endfor %}
         </tbody>
@@ -397,25 +432,29 @@
 
 </div>
 {% endif %}
+  {% if generation.comparable and (show_summary_form or insight_prose) %}
   <details class="nancy-section fn-disclosure nancy-summary">
     <summary>Monthly summary</summary>
     <div class="nancy-section-head">
       <p class="subtle">{{ selected_month }}</p>
+      {% if show_summary_form %}
       <form method="post" action="/insights/prose/generate">
         <input type="hidden" name="month" value="{{ selected_month }}">
-        {% if insight_prose %}
-        <button class="btn btn-outline-secondary" type="submit">Regenerate</button>
-        {% else %}
-        <button class="btn btn-nancy" type="submit" {% if not selected_month %}disabled{% endif %}>Generate summary</button>
-        {% endif %}
+        <button class="btn {{ 'btn-outline-secondary' if insight_prose else 'btn-nancy' }}" type="submit"
+                {% if not generation.can_generate %}disabled{% endif %}>{{ 'Regenerate' if insight_prose else 'Generate summary' }}</button>
       </form>
+      {% endif %}
     </div>
     {% if insight_prose %}
     <div class="prose-body">{{ insight_prose.body }}</div>
     <p class="subtle compact-head">Generated {{ insight_prose.created_at }} · {{ insight_prose.model }}</p>
-    {% else %}
+    {% endif %}
+    {% if generation.active_jobs %}
+    <p class="subtle">Monthly summary in progress.</p>
+    {% elif generation.can_generate and not insight_prose %}
     <p class="subtle">Generate a summary, then refresh when processing finishes.</p>
     {% endif %}
   </details>
+  {% endif %}
 </div>
 {% endblock %}

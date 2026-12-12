@@ -232,6 +232,7 @@ def test_valid_receipt_attachment_remains_append_only_and_preserves_extraction(b
 
 def test_review_can_record_an_explicit_separate_equal_purchase_with_audit(banking, monkeypatch):
     from app.web.routes.review import router
+    from tests.test_design_evidence import Forms
     service, connection, account, pages, calls = banking
     subject, existing = book(service)
     monkeypatch.setenv('DB_PATH', service.db_path)
@@ -240,20 +241,21 @@ def test_review_can_record_an_explicit_separate_equal_purchase_with_audit(bankin
         receipt, doc, extraction = receipt_fixture(conn)
     app = FastAPI()
     app.include_router(router)
-    form = {'merchant': 'Generated Cafe reviewed', 'purchased_on': '2026-06-12',
-        'total': '12.34', 'category_name': 'Uncategorized', 'account_id': str(account)}
+    action = f'/review/{extraction}/approve'
     with TestClient(app, raise_server_exceptions=False) as client:
-        ordinary = client.post(f'/review/{extraction}/approve', data=form, follow_redirects=False)
+        forms = Forms(client.get('/review').raise_for_status().text)
+        form = {'receipt_token': forms.receipt_token(action),
+                'merchant': 'Generated Cafe reviewed', 'purchased_on': '2026-06-12',
+                'total': '12.34', 'category_name': 'Uncategorized', 'account_id': str(account)}
+        ordinary = client.post(action, data=form, follow_redirects=False)
         assert ordinary.status_code == 409
-        response = client.post(f'/review/{extraction}/approve', data={**form,
-            'acknowledge_separate_purchase': 'true',
-            'separate_purchase_reason': 'Generated review: two independently verified purchases'},
-            follow_redirects=False)
+        assert 'Possible existing purchase' in ordinary.json()['detail']
+        decision = {**form, 'acknowledge_separate_purchase': 'true',
+                    'candidate_revision': forms.at(action)['fields']['candidate_revision']['value'],
+                    'separate_purchase_reason': 'Generated review: two independently verified purchases'}
+        response = client.post(action, data=decision, follow_redirects=False)
         assert response.status_code == 303, response.text
-        assert client.post(f'/review/{extraction}/approve', data={**form,
-            'acknowledge_separate_purchase': 'true',
-            'separate_purchase_reason': 'Generated review: two independently verified purchases'},
-            follow_redirects=False).status_code == 303
+        assert client.post(action, data=decision, follow_redirects=False).status_code == 303
     with engine.read_conn(service.db_path) as conn:
         assert conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0] == 2
         assert conn.execute('SELECT SUM(amount_cents) FROM transaction_splits').fetchone()[0] == -2468
@@ -345,7 +347,9 @@ def test_receipt_review_renders_all_candidates_and_separate_choice_unchecked(ban
         checkbox = next((a for tag, a in approve_form if a.get('name') == 'acknowledge_separate_purchase'), None)
         assert checkbox is not None and 'checked' not in checkbox
         assert any(a.get('name') == 'separate_purchase_reason' for tag, a in approve_form)
+        token, = [a['value'] for tag, a in form if tag == 'input' and a.get('name') == 'receipt_token']
         attached = client.post(f'/review/{extraction}/attach', data={
+            'receipt_token': token,
             'transaction_id': str(second), 'reason': 'Generated review confirmed the statement purchase'},
             follow_redirects=False)
         assert attached.status_code == 303, attached.text
@@ -436,6 +440,8 @@ def test_invalid_receipt_extraction_is_structured_review_not_http_500(banking, i
     subject, txn = book(service)
     with engine.write_tx(service.db_path) as conn:
         receipt, doc, extraction = receipt_fixture(conn)
+    token = service.pending_receipts()[0]['receipt_token']
+    with engine.write_tx(service.db_path) as conn:
         raw = '{' if invalid == 'malformed_json' else receipt.model_copy(update={
             'purchased_on': 'not-a-date' if invalid == 'bad_date' else '2026-02-30'}).model_dump_json()
         conn.execute('UPDATE ingest_extractions SET extracted_json=? WHERE id=?', (raw, extraction))
@@ -446,7 +452,7 @@ def test_invalid_receipt_extraction_is_structured_review_not_http_500(banking, i
         response = client.post('/connections/data/receipt',
             headers={'Origin': service.origin, 'X-Banking-CSRF': csrf},
             json={'extraction_id': extraction, 'transaction_id': txn,
-                  'operation_key': 'invalid-attach', 'reason': 'Generated review'})
+                  'receipt_token': token, 'operation_key': 'invalid-attach', 'reason': 'Generated review'})
         assert response.status_code == 409, response.text
         assert response.json() == {'detail': 'invalid_receipt_extraction'}
     with engine.read_conn(service.db_path) as conn:

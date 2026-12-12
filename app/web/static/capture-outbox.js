@@ -18,6 +18,10 @@
   let storagePersistence = "unknown";
   let proofContext = null;
   let toastTimer = null;
+  let uploadToast = null;
+  let outboxChanges = null;
+  // Page-local feedback only. Never retain a File or show other tabs' history.
+  const uploads = new Map();
 
   function element(id) {
     return document.getElementById(id);
@@ -32,7 +36,7 @@
     }, 20);
   }
 
-  function notifyUpload(message, persistent) {
+  function notifyUpload(message, persistent, ids) {
     const region = element("toast");
     if (!region) return;
     window.clearTimeout(toastTimer);
@@ -58,8 +62,66 @@
     notice.addEventListener("focusin", function () { window.clearTimeout(toastTimer); });
     notice.addEventListener("pointerleave", function () { hovering = false; expire(); });
     notice.addEventListener("focusout", expire);
+    uploadToast = ids ? { ids, link, queued: message } : null;
     region.replaceChildren(notice);
     expire();
+  }
+
+  function trackUpload(record) {
+    const results = element("results");
+    let link;
+    if (results && results.hasAttribute("data-upload-results")) {
+      link = document.createElement("a");
+      link.className = "capture-status-copy py-3";
+      link.dataset.captureId = record.id;
+      results.appendChild(link);
+    }
+    uploads.set(record.id, { link });
+  }
+
+  function renderUploads(records) {
+    if (!uploads.size) return;
+    const changes = [];
+    for (const record of records) {
+      const upload = uploads.get(record.id);
+      if (!upload || upload.saved) continue;
+      // Both senders set durableAt and release the Blob together, only after
+      // the matching POST acknowledgement. A message merely requests a reread.
+      const saved = Boolean(record.durableAt) && record.file === null;
+      const retry = !saved && (record.state === "failed" ||
+        (record.state === "retry" && record.autoRetry === false));
+      let label = "Pending. Queued on this device";
+      if (saved) label = "Saved on server";
+      else if (retry) label = "On this device. Retry in Processing";
+      if (upload.label === label) continue;
+      upload.label = label;
+      upload.saved = saved;
+      upload.retry = retry;
+      upload.href = saved && Number.isSafeInteger(record.serverDocumentId) && record.serverDocumentId > 0
+        ? "/processing?file_id=" + record.serverDocumentId + "&capture_id=" + encodeURIComponent(record.id) + "#returned-file"
+        : "/processing";
+      const message = record.name + ": " + label;
+      if (upload.link) {
+        upload.link.href = upload.href;
+        upload.link.textContent = message + " · View processing";
+      }
+      changes.push(message);
+    }
+    if (changes.length) announce(changes.join(". "));
+    if (!uploadToast || !uploadToast.link.isConnected) return;
+    const { ids, link, queued } = uploadToast;
+    const batch = ids.map(id => uploads.get(id));
+    const saved = batch.filter(item => item.saved).length;
+    let message = queued;
+    if (batch.length === 1) {
+      if (saved || batch[0].retry) message = batch[0].label;
+      link.href = batch[0].href || "/processing";
+    } else {
+      if (saved) message = saved + " of " + batch.length + " saved on server";
+      if (batch.some(item => item.retry)) message += ". Retry needed";
+    }
+    const text = message + " · View processing";
+    if (link.textContent !== text) link.textContent = text;
   }
 
   function displayStatus(record) {
@@ -263,6 +325,7 @@
       announce("The capture outbox is unavailable.");
       return;
     }
+    renderUploads(records);
     const navCount = element("processing-nav-count");
     if (navCount) {
       const unfinished = records.filter(function (record) { return record.state !== "filed"; }).length;
@@ -307,11 +370,15 @@
   }
 
   async function mutateState(id, expected, event, patch) {
-    return store.updateCapture(id, function (record) {
+    const updated = await store.updateCapture(id, function (record) {
       if (record.state !== expected) return record;
       record.state = store.nextState(record.state, event);
       return Object.assign(record, patch || {});
     });
+    // A different tab may own the upload UI. Signal only after IndexedDB
+    // commits the send outcome, before optional telemetry can stall.
+    if (expected === "sending") outboxChanges?.postMessage(null);
+    return updated;
   }
 
   async function registerBackgroundSync() {
@@ -416,12 +483,7 @@
     } catch (_error) {
       payload = null;
     }
-    if (
-      response.ok &&
-      payload &&
-      payload.durable === true &&
-      payload.client_capture_id === record.id
-    ) {
+    if (response.status === 200 && store.isDurableCapture(payload, record.id)) {
       const onlineDurableAckMs = Math.max(0, Date.now() - requestStartedAt);
       const offlineStartedAtMs = Date.parse(record.offlineStartedAt || "");
       const offlineRecoveryMs = Number.isFinite(offlineStartedAtMs)
@@ -431,7 +493,7 @@
         Number.isFinite(offlineStartedAtMs)
           ? Number(record.offlineRecoverySequence || 0) + 1
           : Number(record.offlineRecoverySequence || 0);
-      await mutateState(record.id, "sending", "ACK", {
+      const updated = await mutateState(record.id, "sending", "ACK", {
         file: null,
         leaseUntil: 0,
         autoRetry: false,
@@ -448,6 +510,10 @@
         offlineTelemetryRecorded:
           offlineRecoveryMs === null || offlineRecoveryMs === undefined,
       });
+      if (uploads.has(record.id)) renderUploads([updated]);
+      else if (updated.durableAt && !updated.file) {
+        announce("Saved " + record.name + ". The server stored the original.");
+      }
       await reportClientEvent(
         record.id,
         "online_durable_ack",
@@ -464,7 +530,6 @@
           "offlineTelemetryRecorded"
         );
       }
-      announce("Saved " + record.name + ". The server stored the original.");
       if (payload.server_state && payload.server_state !== "queued") {
         await applyServerStatus(record.id, payload);
       }
@@ -794,7 +859,7 @@
   async function enqueueFiles(files, metadata) {
     const selected = Array.from(files || []);
     if (!selected.length) return false;
-    let added = 0;
+    const added = [];
     try {
       const persistence = await refreshStoragePersistence(true);
       for (const file of selected) {
@@ -809,26 +874,20 @@
           })
         );
         await store.putCapture(record);
-        added += 1;
-        announce(
-          "Pending " +
-            record.name +
-            ". The original is written to this browser's device outbox."
-        );
+        added.push(record.id);
+        trackUpload(record);
       }
       captureError = "";
     } catch (error) {
       captureError =
         "The selected original could not be saved on this device. Free browser storage, then select it again.";
-      announce(
-        captureError
-      );
-      notifyUpload(added + " of " + selected.length + " files added. " + captureError, true);
+      notifyUpload(added.length + " of " + selected.length + " files added. " + captureError, true);
       await render();
-      if (added) drain();
+      announce(captureError);
+      if (added.length) drain();
       return false;
     }
-    notifyUpload(added + (added === 1 ? " file" : " files") + " queued", false);
+    notifyUpload(added.length + (added.length === 1 ? " file" : " files") + " queued on this device", false, added);
     await render();
     await registerBackgroundSync();
     await render();
@@ -881,6 +940,7 @@
         });
         if (!response.ok) continue;
         const status = await response.json();
+        if (!store.isDurableCapture(status, id)) continue;
         await store.importDurableCapture(status);
         notifyUpload("Shared files saved", false);
         announce("Saved shared capture. The server stored the original.");
@@ -917,6 +977,10 @@
       });
     } else {
       proofContext = await store.getProofContext(Date.now());
+    }
+    if (window.BroadcastChannel) {
+      outboxChanges = new BroadcastChannel("finn-capture-outbox");
+      outboxChanges.onmessage = render;
     }
     bindCaptureInputs();
     window.addEventListener("online", async function () {

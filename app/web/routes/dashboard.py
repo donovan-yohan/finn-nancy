@@ -10,13 +10,16 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
-from ...config import get_settings
+from ...config import Settings, get_settings
 from ...accounting.contract import FlowKind
+from ...api.authority import is_api_request
+from ...api.budget_routes import budget_month
 from ...db import repo_activity, repo_activity_views as presets
 from ...db import engine, repo_budgets, repo_category_targets, repo_insight_prose, repo_jobs, repo_period_policy, views
+from ...db.repo_statement_expectations import normalize_month
 from ...diagnostics import version_payload
 from .activity_review import can_browser_review
-from .activity_views import problem, unique_fields, view_read_fields
+from .activity_views import problem, unique_fields, view_form_fields, view_read_fields
 from ..forms import dollars_to_cents
 from ..filters import money
 from ..templating import templates
@@ -74,7 +77,7 @@ def _activity_context(
     semantic_review: bool,
     cursor: str,
     append: bool,
-    saved_view_id: str | None = None,
+    saved_pages: presets.SavedPages | None = None,
     resume_proof: str | None = None,
     report_bucket: str = "",
     category_resolution: str = "",
@@ -101,8 +104,15 @@ def _activity_context(
                   date_from=date_from.strip(), date_to=date_to.strip(), flow_kind=flow_kind.strip(),
                   semantic_review=semantic_review)
     scope = {"month": month or ""}
-    private_review_return = resume_proof is not None or saved_view_id is not None
-    if projected and not (report_bucket or category_resolution or semantic_review):
+    private_review_return = resume_proof is not None or saved_pages is not None
+    use_activity = projected and not (report_bucket or category_resolution or semantic_review)
+    projection = 'activity' if use_activity else 'accounting'
+    if saved_pages and cursor:
+        position = saved_pages.position(cursor, projection)
+        if not position or not _valid_cursor(position):
+            raise HTTPException(400, 'Invalid saved view page position.')
+        cursor = position
+    if use_activity:
         settings = get_settings()
         try:
             activity = repo_activity.query(conn, **fields, cursor=cursor, month=month, mode=mode,
@@ -168,8 +178,9 @@ def _activity_context(
             resume_fields.update(confirmation=resume_proof, cursor=cursor)
             if triage or mode != "all":
                 resume_fields["selection"] = triage or mode
-        elif saved_view_id is not None:
-            continuation = f'/activity/views/{saved_view_id}?' + urlencode({'cursor': cursor})
+        elif saved_pages is not None:
+            result['next_cursor'] = saved_pages.sign(cursor, projection)
+            continuation = f'/activity/views/{saved_pages.view_id}?' + urlencode({'cursor': result['next_cursor']})
         else:
             continuation = '/transactions?' + urlencode({'cursor': cursor, **active_filters})
     return {
@@ -344,7 +355,7 @@ def open_activity_view(request: Request, view_id: str):
         except ValueError as exc:
             return problem(request, str(exc), 400)
         cursor = query.get('cursor', '')
-        if query and (query.keys() != {'cursor'} or not _valid_cursor(cursor)):
+        if query and (query.keys() != {'cursor'} or not cursor):
             return problem(request, 'Invalid saved view page position.', 400)
         conn.execute('BEGIN')
         try:
@@ -353,7 +364,8 @@ def open_activity_view(request: Request, view_id: str):
             return problem(request, str(exc), 404)
         except ValueError as exc:
             return problem(request, str(exc), 409)
-        ctx = _view_context(conn, definition, cursor, saved_view_id=view_id)
+        pages = presets.SavedPages(view_id, request.app.state.activity_preview_key)
+        ctx = _view_context(conn, definition, cursor, saved_pages=pages)
         ctx['can_review_activity'] = can_browser_review(request)
         if not cursor:
             _private_controls(ctx, view_id=view_id)
@@ -364,73 +376,92 @@ def open_activity_view(request: Request, view_id: str):
 
 
 @router.get("/categories", response_class=HTMLResponse)
-def categories(request: Request):
+def categories(request: Request, month: str | None = Depends(budget_month)):
     settings = get_settings()
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        ctx = repo_budgets.budget_management_context(conn)
-    ctx["active"] = "more"
-    return templates.TemplateResponse(request, "categories.html", ctx)
+    with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
+        ctx = repo_budgets.budget_management_context(conn, month)
+    ctx.update(active="more", read_only=settings.read_only, insights_href=f"/insights?month={ctx['selected_month']}")
+    return templates.TemplateResponse(request, "categories.html", ctx, headers={"Cache-Control": "no-store"})
+
+
+def _budget_redirect(month: str | None):
+    return RedirectResponse(f"/categories?month={month}" if month else "/categories", status_code=303)
 
 
 def _nonnegative_cents(raw: str) -> int:
     cents = dollars_to_cents(raw.strip() or "0")
     if cents < 0:
         raise HTTPException(400, "amount must be non-negative")
+    if cents > 2**63 - 1:
+        raise HTTPException(400, "amount too large")
     return cents
 
 
 def _parse_owner_member_id(raw: str) -> int | None:
     if raw == "shared":
         return None
-    try:
-        return int(raw)
-    except ValueError:
-        raise HTTPException(400, "invalid budget owner") from None
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) > 2**63 - 1:
+        raise HTTPException(400, "invalid budget owner")
+    return int(raw)
 
 
 @router.post("/categories/{category_id}/budget")
 def update_budget(
+    request: Request,
     category_id: int,
-    amount: str = Form("0"),
-    owner_member_id: str = Form("shared"),
-    is_leisure: str | None = Form(None),
+    month: str | None = Depends(budget_month),
+    fields: dict = Depends(view_form_fields),
 ):
-    cents = _nonnegative_cents(amount)
-    member_id = _parse_owner_member_id(owner_member_id)
+    expected = {"amount", "owner_member_id", "is_leisure"}
+    if not 0 < category_id < 2**63 or fields.keys() - expected or fields.get("is_leisure", "0") not in {"0", "1"}:
+        raise HTTPException(400, "invalid budget fields")
+    if is_api_request(request):
+        if month is None or fields.keys() != expected:
+            raise HTTPException(400, "Supply month, amount, owner_member_id and is_leisure.")
+    if "amount" not in fields:
+        raise HTTPException(400, "missing amount")
+    try:
+        cents = repo_category_targets.parse_amount(fields["amount"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    member_id = _parse_owner_member_id(fields.get("owner_member_id", "shared"))
     settings = get_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
             repo_budgets.set_category_budget(
                 conn, category_id=category_id, amount_cents=cents, owner_member_id=member_id
             )
-            repo_budgets.set_category_leisure(conn, category_id=category_id, is_leisure=is_leisure == "1")
+            repo_budgets.set_category_leisure(conn, category_id=category_id, is_leisure=fields.get("is_leisure") == "1")
     except LookupError:
         raise HTTPException(404, "expense category not found") from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    return RedirectResponse("/categories", status_code=303)
+    return _budget_redirect(month)
 
 
 @router.post("/categories/members")
-def create_budget_member(name: str = Form(...)):
+def create_budget_member(month: str | None = Depends(budget_month), fields: dict = Depends(view_form_fields)):
     settings = get_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
-            repo_budgets.create_household_member(conn, name=name)
+            repo_budgets.create_household_member(conn, name=fields.get("name", ""))
     except sqlite3.IntegrityError:
         raise HTTPException(400, "member already exists") from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    return RedirectResponse("/categories", status_code=303)
+    return _budget_redirect(month)
 
 
 @router.post("/categories/settings/big-ticket")
-def update_big_ticket_threshold(amount: str = Form("0")):
-    cents = _nonnegative_cents(amount)
+def update_big_ticket_threshold(month: str | None = Depends(budget_month), fields: dict = Depends(view_form_fields)):
+    if fields.keys() != {"amount"}:
+        raise HTTPException(400, "Supply one amount.")
+    cents = _nonnegative_cents(fields["amount"])
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
         repo_budgets.set_big_ticket_threshold_cents(conn, cents)
-    return RedirectResponse("/categories", status_code=303)
+    return _budget_redirect(month)
 
 
 @router.get("/insights", response_class=HTMLResponse)
@@ -439,7 +470,8 @@ def insights(request: Request, month: str | None = None):
     with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
         conn.execute("BEGIN")  # Cards and their HTML destinations must describe one snapshot.
         ctx = repo_budgets.insights_context(conn, month)
-        ctx["target_keys"] = repo_category_targets.card_keys(conn, ctx["planning_insight_cards"])
+        ctx["read_only"] = settings.read_only
+        ctx["target_keys"] = repo_category_targets.card_keys(conn, ctx["planning_insight_cards"], ctx["currency_reviews"])
         ctx["target_month"] = repo_category_targets.next_month()
         ctx["category_targets"] = repo_category_targets.list_targets(conn)
         can_plan = (not settings.read_only and ctx['selected_month'] < ctx['target_month']
@@ -452,30 +484,54 @@ def insights(request: Request, month: str | None = None):
         ctx["statement_review_navigation"] = repo_budgets.statement_review_navigation(
             conn, ctx["planning_insight_cards"]
         )
+        # Browsing may fall back to a default, but never offer it as a replacement for a bad selection.
+        requested = request.query_params.getlist("month")
+        ctx["show_summary_form"] = not settings.read_only and requested in ([], [ctx["selected_month"]])
+        ctx["generation"] = repo_insight_prose.generation_state(conn, ctx, read_only=settings.read_only)
         ctx["insight_prose"] = (
-            repo_insight_prose.get(conn, ctx["selected_month"], "household", "monthly_summary")
-            if ctx["selected_month"]
+            repo_insight_prose.get(conn, ctx["selected_month"])
+            if ctx["selected_month"] and ctx["generation"]["comparable"]
             else None
         )
     return templates.TemplateResponse(request, "insights.html", ctx)
 
 
-@router.post("/insights/prose/generate")
-def generate_insight_prose(month: str = Form("")):
+def _writable_insights_settings() -> Settings:
     settings = get_settings()
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        ctx = repo_budgets.insights_context(conn, month or None)
-    selected_month = ctx["selected_month"]
-    if not selected_month:
-        raise HTTPException(400, "no month available")
-    payload = {
-        "period_month": selected_month,
-        "scope": "household",
-        "kind": "monthly_summary",
-    }
+    if settings.read_only:
+        raise HTTPException(403, "This workspace is read-only.")
+    return settings
+
+
+async def _summary_form_settings(request: Request) -> Settings:
+    settings = _writable_insights_settings()
+    # A scalar Form parameter alone silently takes the last repeated value.
+    form = await request.form()
+    month = form.get("month")
+    if request.query_params or len(form.multi_items()) != 1 or not isinstance(month, str) or month != month.strip():
+        raise HTTPException(400, "Supply one month in YYYY-MM format.")
+    try:
+        normalize_month(month)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return settings
+
+
+@router.post("/insights/prose/generate")
+def generate_insight_prose(month: str = Form(...), settings: Settings = Depends(_summary_form_settings)):
     with engine.write_tx(settings.db_path) as conn:
-        repo_jobs.enqueue(conn, "monthly_insight", payload)
-    return RedirectResponse(f"/insights?{urlencode({'month': selected_month})}", status_code=303)
+        ctx = repo_budgets.insights_context(conn, month)
+        state = repo_insight_prose.generation_state(conn, ctx, read_only=settings.read_only)
+        if not state["comparable"]:
+            raise HTTPException(409, "Check currency before generating a monthly summary.")
+        if not state["can_generate"]:
+            if state["active_jobs"]:
+                raise HTTPException(409, "A monthly summary is already in progress.")
+            raise HTTPException(409, "No activity to summarize for this month.")
+        repo_jobs.enqueue(conn, "monthly_insight", {
+            "period_month": month, "scope": "household", "kind": "monthly_summary",
+        })
+    return RedirectResponse(f"/insights?{urlencode({'month': month})}", status_code=303)
 
 
 @router.post("/insights/subscriptions/action")
@@ -485,7 +541,7 @@ def update_subscription_watchlist(
     decision: str = Form(...),
     month: str = Form(""),
 ):
-    settings = get_settings()
+    settings = _writable_insights_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
             repo_budgets.set_subscription_watchlist_decision(
@@ -508,7 +564,7 @@ def update_planning_insight_card_action(
     action: str = Form(...),
     month: str = Form(""),
 ):
-    settings = get_settings()
+    settings = _writable_insights_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
             repo_budgets.set_planning_insight_card_action(conn, card_key, action)

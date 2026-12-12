@@ -30,8 +30,9 @@ def parse_amount(text: str) -> int:
     return cents
 
 
-def card_keys(conn: sqlite3.Connection, cards: list[dict]) -> dict[int, str]:
+def card_keys(conn: sqlite3.Connection, cards: list[dict], reviews: list[dict]) -> dict[int, str]:
     ids = [int(c['category_ids'][0]) for c in cards if c['reason_code'] == 'budget_overrun']
+    ids.extend(r['category_id'] for r in reviews)
     if not ids:
         return {}
     return dict(conn.execute('SELECT category_id, identity FROM planning_categories '
@@ -71,7 +72,8 @@ def _plan(conn: sqlite3.Connection, key: str, month: str) -> sqlite3.Row | None:
 
 def source_evidence(conn: sqlite3.Connection, key: str, source: str, currency: str) -> dict[str, Any]:
     cat = _category(conn, key)
-    card = next((c for c in repo_budgets.budget_overrun_rows(conn, source) if c['category_id'] == cat['id']), None)
+    rows = repo_budgets.budget_overrun_rows(conn, source, include_reviews=True)
+    card = next((c for c in rows if c['category_id'] == cat['id']), None)
     if not card:
         raise TargetUnavailable('There is no longer a budget overrun for this category and month.')
     splits = _splits(conn, cat['id'], source)

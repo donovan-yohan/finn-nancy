@@ -1,13 +1,15 @@
 {% extends "foundation_base.html" %}
 {% from "foundation_macros.html" import role_link %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
-{% block title %}Goal close · Finn Nancy{% endblock %}
+{% block title %}Preview funding · Finn Nancy{% endblock %}
+{% macro amount(cents) -%}{{ cents | money | replace(',', ',<wbr>') | safe }}{%- endmacro %}
+{% macro sources(items) -%}{% for source in items %}{{ source.category_name }} ({{ amount(source.cents) }}){{ ', ' if not loop.last }}{% endfor %}{%- endmacro %}
 {% block content %}
 <div class="fn-nancy">
 <header class="fn-page-head">
   <div>
-    <h1>Goal close</h1>
-    <p class="subtle">Apply available underspend to auto-funded goals.</p>
+    <h1>Preview funding</h1>
+    <p class="subtle">Apply records goal funding. No money moves between accounts.</p>
   </div>
   <div class="fn-actions">
     <form class="fn-field nancy-period" method="get" action="/goals/close">
@@ -17,88 +19,90 @@
         <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
         {% endfor %}
       </select>
-    </form>
-    <form method="post" action="/goals/close">
-      <input type="hidden" name="month" value="{{ selected_month }}">
-      <button class="btn btn-nancy" type="submit">Apply underspend</button>
+      <noscript><button class="btn btn-outline-secondary" type="submit">Show month</button></noscript>
     </form>
     {{ role_link('Goals', '/goals?month=' ~ selected_month, 'nancy') }}
   </div>
 </header>
 
 <div class="nancy-sections">
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div>
-
-        <h2>Allocations · {{ selected_month }}</h2>
-      </div>
-    </div>
-    {% if review_rows %}
-    <div class="table-responsive" role="region" aria-label="Goal allocations" tabindex="0">
-      <table class="table nancy-table">
-        <thead>
-          <tr>
-            <th scope="col">Goal</th>
-            <th scope="col">Pace</th>
-            <th scope="col" class="money">Planned</th>
-            <th scope="col" class="money">Applied</th>
-            <th scope="col">Sources</th>
-            <th scope="col">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in review_rows %}
-          <tr>
-            <td>
-              <b>{{ row.name }}</b>
-              <span class="subtle block">{{ row.kind }} · priority {{ row.priority }} · {{ row.status }}</span>
-            </td>
-            <td>
-              <span class="db-pill">{{ row.payoff.state }}</span>
-              <span class="subtle block">behind/ahead {{ row.payoff.ahead_behind_cents | money | replace(',', ',<wbr>') | safe }}</span>
-              <span class="subtle block">required {{ row.payoff.required_monthly_cents | money | replace(',', ',<wbr>') | safe }}/mo</span>
-            </td>
-            <td class="money">{{ row.planned_cents | money | replace(',', ',<wbr>') | safe }}</td>
-            <td class="money">{{ row.actual_cents | money | replace(',', ',<wbr>') | safe }}</td>
-            <td>
-              {% if row.note_json.sources %}
-              <div class="source-list">
-                {% for source in row.note_json.sources %}
-                <span class="db-pill evidence-pill">
-                  <span>#{{ source.category_id }}</span>
-                  <span>{{ source.category_name }}</span>
-                  <b>{{ source.cents | money | replace(',', ',<wbr>') | safe }}</b>
-                </span>
-                {% endfor %}
-              </div>
-              <span class="subtle block">Pool before {{ row.note_json.pool_before_cents | money | replace(',', ',<wbr>') | safe }}</span>
-              {% else %}
-              <span class="subtle">No allocation yet.</span>
-              {% endif %}
-            </td>
-            <td>
-              <div class="fn-actions">
-                {% if row.status == 'active' and row.payoff.state == 'behind' %}
-                <form method="post" action="/goals/{{ row.id }}/catch-up">
-                  <input type="hidden" name="month" value="{{ selected_month }}">
-                  <button class="btn btn-outline-secondary" type="submit">Catch up</button>
-                </form>
-                <form method="post" action="/goals/{{ row.id }}/extend">
-                  <input type="hidden" name="month" value="{{ selected_month }}">
-                  <button class="btn btn-outline-secondary" type="submit">Extend</button>
-                </form>
-                {% endif %}
-              </div>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    <p class="subtle">No active auto-funded goals for {{ selected_month }}.</p>
+  <section class="nancy-section fn-stack" aria-labelledby="preview-heading">
+    <h2 id="preview-heading">Funding preview · {{ selected_month }}</h2>
+    {% if notice %}<p class="fn-status" data-kind="warning" role="alert">{{ notice }}</p>{% endif %}
+    {% if preview.statement_blockers or preview.review_needed %}
+    <div><p class="fn-status" data-kind="warning">{% if preview.statement_blockers %}Statement coverage is incomplete. {% endif %}{% if preview.review_needed %}Some transactions still need review. {% endif %}Funding may change.</p>
+      {{ role_link('Review month', '/close?month=' ~ selected_month, 'finn') }}</div>
     {% endif %}
+    <div>
+      <h3>Available underspend · {{ amount(preview.available_cents) }}</h3>
+      {% if preview.home_currency %}<p class="subtle">Only categories below budget in {{ preview.home_currency }} contribute.</p>{% endif %}
+      {% if preview.excluded_categories %}
+      <div class="fn-status text-break" data-kind="warning">Excluded from funding:
+        {% for category in preview.excluded_categories %}
+          {{ category.category_name }} ({{ 'not ' ~ preview.home_currency if category.reason == 'non_home_currency' else category.reason | replace('_', ' ') }}){{ ', ' if not loop.last }}
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if preview.funding_blocker %}<p class="fn-status text-break" data-kind="warning">Funding paused. {{ preview.funding_blocker }} Existing funding stays unchanged.</p>{% endif %}
+      {% if preview.has_applied %}<p class="subtle">Before existing goal allocations, not additional funds.</p>{% endif %}
+      {% if preview.pool %}
+      <ul class="goal-source-amounts">
+        {% for bucket in preview.pool %}<li><span>{{ bucket.category_name }}</span><b>{{ amount(bucket.remaining_cents) }}</b></li>{% endfor %}
+      </ul>
+      {% else %}<p>No category has eligible underspend for this month.</p>{% endif %}
+      {% if preview.reserved_cents %}
+      <p>Reserved for existing goals: {{ amount(preview.reserved_cents) }}. Left to allocate: {{ amount(preview.distributable_cents) }}.</p>
+      {% endif %}
+    </div>
+    <div>
+      <h3>Goal allocations</h3>
+      {% if preview.rows %}
+      <p class="subtle">Goals draw in priority order, preferred category first.</p>
+      {% for row in preview.rows %}
+      <article class="goal-card">
+        <div class="goal-card-head"><div><h4 class="fn-role-label" data-fn-role="nancy">{{ row.name }}</h4><span class="subtle">{{ row.kind | replace('_', ' ') }} · priority {{ row.priority }} · {{ row.status }}</span></div></div>
+        <dl class="goal-source-amounts">
+          <div><dt>Planned</dt><dd>{{ amount(row.planned_cents) }}</dd></div>
+          <div><dt>Already applied</dt><dd>{{ amount(row.actual_cents) }}</dd></div>
+          {% if row.allocation %}<div><dt>After Apply</dt><dd>{{ amount(row.allocation.alloc_cents) }}</dd></div>{% endif %}
+        </dl>
+        {% if row.allocation %}
+          {% if row.allocation.sources %}<div>From {{ sources(row.allocation.sources) }}</div>{% endif %}
+          {% if row.ledger_status == 'applied' %}<p class="subtle">{{ 'Replaces the previous allocation for this month.' if row.changes else 'Already applied. No change.' }}</p>
+          {% elif not row.allocation.alloc_cents %}<p class="subtle">Apply records this month with no funding.</p>{% endif %}
+        {% elif row.ledger_status == 'applied' %}<p class="subtle">Existing {{ row.source }} funding stays unchanged.</p>{% endif %}
+        {% if row.ledger_status == 'applied' and row.source == 'underspend' and row.note_json.sources %}
+        <details class="fn-disclosure"><summary>Previously applied sources</summary>
+          <p>{{ sources(row.note_json.sources) }}</p>
+          {% if row.note_json.pool_before_cents is integer %}<p class="subtle">Pool before {{ amount(row.note_json.pool_before_cents) }}</p>{% endif %}
+        </details>{% endif %}
+        <details class="fn-disclosure nancy-summary"><summary>Goal pace</summary>
+          <p>{{ row.payoff.state | replace('_',' ') }} · Ahead/behind {{ amount(row.payoff.ahead_behind_cents) }} · Required {{ amount(row.payoff.required_monthly_cents) }}/mo</p>
+          {% if pace_forms.get(row.id) %}
+          <div class="fn-actions">
+            {% set labels = {'catch-up': 'Catch up', 'extend': 'Extend'} %}
+            {% for action, fields in pace_forms[row.id].items() %}
+            <form method="post" action="/goals/{{ row.id }}/{{ action }}">
+              {% for name, value in fields.items() %}
+              <input type="hidden" name="{{ name }}" value="{{ value }}">
+              {% endfor %}
+              <button class="btn btn-outline-secondary" type="submit">{{ labels[action] }}</button>
+            </form>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </details>
+      </article>
+      {% endfor %}
+      {% else %}<p>No active auto-funded goals for {{ selected_month }}.</p>{% endif %}
+    </div>
+    {% if locked %}<p>This month is closed. Funding cannot be changed.</p>
+    {% elif read_only %}<p>Goal funding is read-only.</p>
+    {% elif preview.changes %}<form method="post" action="/goals/close">
+      <input type="hidden" name="month" value="{{ selected_month }}">
+      <input type="hidden" name="preview" value="{{ preview.fingerprint }}">
+      <button class="btn btn-nancy" type="submit">Apply underspend · {{ amount(preview.allocated_cents) }}</button>
+    </form>{% endif %}
   </section>
 </div>
 </div>

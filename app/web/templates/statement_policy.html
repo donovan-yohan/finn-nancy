@@ -1,11 +1,12 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import policy_date %}
 {% block title %}Statement policy · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
 <header class="fn-page-head"><h1 id="policy-review" tabindex="-1">{{ a.name }} · Statement policy</h1></header>
-<p>Policy for {{ month }}: {{ review_policy.configuration_state if review_policy else 'unconfigured' }}{% if review_policy and review_policy.requirement_mode %} · {{ review_policy.requirement_mode | replace('_', ' ') }} · {{ review_policy.cadence }}{% if review_policy.anchor_month %} (anchor month {{ review_policy.anchor_month }}){% endif %}{% endif %}{% if review_policy %} · effective from {{ review_policy.effective_from_month }}{% endif %}</p>
+<p>Policy for {{ month }}: {{ review_policy.configuration_state if review_policy else 'unconfigured' }}{% if review_policy and review_policy.requirement_mode %} · {{ review_policy.requirement_mode | replace('_', ' ') }} · {{ review_policy.cadence }}{% if review_policy.anchor_month %} (anchor month {{ review_policy.anchor_month }}){% endif %}{% endif %} · {{ policy_date(review_policy) }}</p>
 {% if prepared %}<p>Prepared requirement for {{ month }}: {{ requirement | replace('_', ' ') }}.</p>{% endif %}
-{% if requirement != 'unconfigured' %}<p>The missing-policy blocker is no longer active.</p>{% endif %}
+{% if requirement != 'unconfigured' %}<p>This month no longer needs a statement policy change.</p>{% endif %}
 <nav class="fn-actions" aria-label="Monthly close"><a class="fn-link-finn" href="/close?month={{ month }}#policy-account-{{ a.id }}">Back to {{ month }} close</a></nav>
 {% if can_edit_policy and requirement == 'unconfigured' %}
 <section class="manage-section" aria-labelledby="proposed-policy">

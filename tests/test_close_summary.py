@@ -296,7 +296,6 @@ def test_closed_month_renders_receipt(app_env):
     )
     page = client.get(f"/close?month={FIXTURE_MONTH}")
     assert page.status_code == 200
-    assert "Current immutable report" in page.text
     assert "Transactions reviewed" in page.text
     assert "Money out" in page.text
     assert "Confirmed category total" in page.text
@@ -305,6 +304,7 @@ def test_closed_month_renders_receipt(app_env):
     with engine.read_conn(app_env) as conn:
         snapshot = repo_period_policy.list_snapshot_history(conn, FIXTURE_MONTH)[0]
     assert f'id="close-current-report-{snapshot["snapshot_id"]}"' in page.text
+    assert f'Current report · snapshot #{snapshot["snapshot_id"]} saved' in page.text
     frozen = json.loads(snapshot["snapshot_json"])
     assert frozen["transactions_reviewed"] == frozen["categories_confirmed"] == 1
     report = page.text.split('aria-labelledby="close-report-title"', 1)[1].split('</section>', 1)[0]

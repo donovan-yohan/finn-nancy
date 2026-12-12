@@ -1,7 +1,7 @@
 """Document capture routes: mobile upload page, upload handler, status polling."""
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -29,7 +29,7 @@ CAPTURE_INTENTS = {"receipt", "statement", "expense", "income", "unspecified"}
 @router.get("/processing", response_class=HTMLResponse)
 def processing_page(request: Request, page: ProcessingPage = 1,
                     file_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
-                    source: str = ""):
+                    source: str = "", capture_id: str = ""):
     selected = None
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
@@ -37,7 +37,14 @@ def processing_page(request: Request, page: ProcessingPage = 1,
             # Resolve and render from the same snapshot, even if a worker finishes a file.
             conn.execute("BEGIN")
             location = repo_documents.processing_location(conn, file_id)
-            if location is not None and file_key(location) == source:
+            if capture_id:
+                # A device knows the submission ID, not the review editor's file key.
+                matches = not source and repo_documents.processing_capture_document(
+                    conn, file_id, capture_id
+                ) is not None
+            else:
+                matches = location is not None and file_key(location) == source
+            if location is not None and matches:
                 selected = file_id
                 page = 1 + location["ahead"] // PROCESSING_PAGE_SIZE
             else:
@@ -120,22 +127,29 @@ def _require_writable_upload() -> None:
         raise HTTPException(403, "read_only")
 
 
-@router.post("/upload", response_class=HTMLResponse)
-async def upload(request: Request, files: list[UploadFile] = File(...)):
+async def upload_batch(
+    files: list[UploadFile], *, channel: Literal["web", "api"]
+) -> tuple[int, list[dict]]:
     settings = get_settings()
     _require_writable_upload()
     # Every upload becomes a run so the batch has a durable URL to come back to,
     # even when it is a single file.
     with engine.write_tx(settings.db_path) as conn:
-        run_id = repo_import_runs.create(conn, channel="web")
+        run_id = repo_import_runs.create(conn, channel=channel)
     results = []
     for f in files:
         raw = await f.read()
         results.append(
             capture(raw=raw, original_name=f.filename or "upload",
-                    channel="web", declared_mime=f.content_type,
+                    channel=channel, declared_mime=f.content_type,
                     import_run_id=run_id)
         )
+    return run_id, results
+
+
+@router.post("/upload", response_class=HTMLResponse)
+async def upload(request: Request, files: list[UploadFile] = File(...)):
+    run_id, results = await upload_batch(files, channel="web")
     return templates.TemplateResponse(
         request, "_upload_results.html", {"results": results, "run_id": run_id}
     )
@@ -256,7 +270,13 @@ async def create_capture(
             detail="capture original is not durably stored",
         ) from exc
 
-    if status is None:  # commit acknowledgement must never be guessed
+    # GET retains historical durability even when removal won the race with
+    # the post-commit status read. Treat that as the same conflict as replay.
+    if status is not None and status.get("source_document_id") is None:
+        raise HTTPException(409, "client_capture_id belongs to a removed capture")
+    if (status is None or status.get("durable") is not True
+            or status.get("client_capture_id") != client_capture_id.strip().lower()
+            or type(status["source_document_id"]) is not int or status["source_document_id"] <= 0):
         raise HTTPException(status_code=503, detail="durable capture acknowledgement unavailable")
     return JSONResponse(
         {
@@ -405,6 +425,7 @@ def document_status(request: Request, doc_id: int):
             "txn": txn,
             "category_name": category_name,
             "pending": pending,
+            "read_only": settings.read_only,
             "failure": failure,
         },
     )
@@ -414,6 +435,7 @@ def document_status(request: Request, doc_id: int):
 def document_retry(request: Request, doc_id: int):
     """Requeue a document whose extraction ran out of attempts."""
     settings = get_settings()
+    _require_writable_upload()
     with engine.write_tx(settings.db_path) as conn:
         doc = conn.execute(
             "SELECT * FROM source_documents WHERE id=?", (doc_id,)

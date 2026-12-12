@@ -4,17 +4,20 @@
 <link rel="stylesheet" href="/static/foundation/evidence.css">
 {% endblock %}
 {% block content %}
+{% set read_only = workspace_read_only or locked_month is not none %}
 <div class="evidence-workspace">
 <header class="fn-page-head evidence-page-head statement-review-head">
   <div>
     {% if processing_back %}<h1 id="selected-file" tabindex="-1">{{ doc.original_name }}</h1>
     <a class="evidence-link" href="{{ processing_back }}">Back to Processing</a>
-    {% else %}<h1>Review statement</h1>{% endif %}
+    {% else %}<h1>{{ 'Statement review' if read_only else 'Review statement' }}</h1>{% endif %}
     <p class="fn-muted">{{ "Statement" if processing_back else doc.original_name }} · revision {{ review.revision }}</p>
+    {% if workspace_read_only %}<p class="fn-muted">This workspace is read-only.</p>{% endif %}
+    {% if locked_month %}<p class="fn-muted">{{ locked_month }} is closed. This statement is read-only.</p>{% endif %}
     <p class="fn-actions fn-muted">
       <a class="evidence-link" href="/review">Review inbox</a>
       {% if review.period_month %}
-      <a class="evidence-link" href="/recon?month={{ review.period_month }}">Reconcile this month</a>
+      <a class="evidence-link" href="/recon?month={{ review.period_month }}">{{ 'View reconciliation' if read_only else 'Reconcile this month' }}</a>
       <a class="evidence-link" href="/statements?month={{ review.period_month }}">Period statement</a>
       {% endif %}
     </p>
@@ -32,7 +35,7 @@
 </header>
 
 <div class="statement-review-main">
-  {% if notice %}
+  {% if notice and not read_only %}
   <p class="evidence-notice statement-notice" role="status">{{ notice }}</p>
   {% endif %}
 
@@ -41,6 +44,8 @@
       <h2 id="statement-gate-title">
         {% if completeness.complete %}
         Source and rows are complete
+        {% elif read_only %}
+        Statement blockers
         {% elif completeness.hard_blockers %}
         Resolve hard blockers
         {% else %}
@@ -112,8 +117,7 @@
       </nav>
       {% else %}
       <p class="evidence-notice is-warning">
-        This legacy import has no page anchors. Re-ingest the source to create
-        verifiable page evidence.
+        This legacy import has no page anchors.{% if not read_only %} Re-ingest the source to create verifiable page evidence.{% endif %}
       </p>
       {% endif %}
       <iframe
@@ -130,8 +134,27 @@
         <div>
           <h2 id="statement-metadata-title">Metadata</h2>
         </div>
-        <span class="fn-muted">Every save is audited</span>
+        {% if not read_only %}<span class="fn-muted">Every save is audited</span>{% endif %}
       </div>
+      {% if read_only %}
+      <dl class="statement-source-facts">
+        <dt>Account</dt>
+        <dd>{% for account in accounts if account.id == review.account_id %}
+          {{ account.name }} · {{ account.institution or account.kind }}
+        {% else %}{{ 'Account #' ~ review.account_id if review.account_id else 'Unassigned' }}{% endfor %}</dd>
+        <dt>Period starts</dt><dd>{{ review.period_start_on or '?' }}</dd>
+        <dt>Actual closing date</dt><dd>{{ review.period_end_on or '?' }}</dd>
+        <dt>Statement issued</dt><dd>{{ review.statement_issued_on or '?' }}</dd>
+        <dt>Currency</dt><dd>{{ review.currency or '?' }}</dd>
+        <dt>Opening balance</dt><dd>{{ review.opening_balance_cents | money if review.opening_balance_cents is not none else '?' }}</dd>
+        <dt>Closing balance</dt><dd>{{ review.closing_balance_cents | money if review.closing_balance_cents is not none else '?' }}</dd>
+        <dt>Activity</dt><dd>{{ review.activity_kind | replace('_', ' ') }}</dd>
+        {% if review.source_kind != 'structured_rows' %}
+        <dt>Printed page count</dt><dd>{{ review.declared_page_count if review.declared_page_count is not none else '?' }}</dd>
+        {% endif %}
+        <dt>Printed transaction count</dt><dd>{{ review.declared_row_count if review.declared_row_count is not none else '?' }}</dd>
+      </dl>
+      {% else %}
       <form method="post" action="/review/statement/{{ doc.id }}/metadata"
             class="statement-form-grid">
         <input type="hidden" name="expected_revision" value="{{ review.revision }}">
@@ -220,6 +243,7 @@
           <button class="btn btn-primary" type="submit">Save metadata</button>
         </div>
       </form>
+      {% endif %}
       <p class="fn-muted statement-fingerprint">
         Account fingerprint:
         {% if review.account_fingerprint %}
@@ -274,7 +298,9 @@
           {% else %}
           <span class="fn-muted">Source anchor missing</span>
           {% endif %}
-          {% if line.review_disposition == 'active' %}
+          {% if read_only %}
+          {% if line.balance_cents is not none %}<span class="fn-muted">Running balance: {{ line.balance_cents | money }}</span>{% endif %}
+          {% elif line.review_disposition == 'active' %}
           <details class="fn-disclosure">
             <summary>Edit row</summary>
             <form method="post"
@@ -347,10 +373,11 @@
         </div>
       </article>
       {% else %}
-      <p class="fn-muted">No extracted rows. Confirm explicit zero activity or add the missing rows.</p>
+      <p class="fn-muted">No extracted rows.{% if not read_only %} Confirm explicit zero activity or add the missing rows.{% endif %}</p>
       {% endfor %}
     </div>
 
+    {% if not read_only %}
     <details class="fn-disclosure statement-add-row">
       <summary>Add a missing statement row</summary>
       <form method="post" action="/review/statement/{{ doc.id }}/row"
@@ -387,8 +414,10 @@
         <button class="btn btn-outline-secondary" type="submit">Add audited row</button>
       </form>
     </details>
+    {% endif %}
   </section>
 
+  {% if not read_only %}
   <section class="evidence-section statement-approval" aria-labelledby="statement-approval-title">
     <div>
       <h2 id="statement-approval-title">Approve for reconciliation</h2>
@@ -431,6 +460,8 @@
   </section>
   {% endif %}
 
+  {% endif %}
+
   <details class="fn-disclosure evidence-section statement-audit">
     <summary>Audit history · {{ audit | length }} event{{ 's' if audit | length != 1 else '' }}</summary>
     <ol>
@@ -444,6 +475,7 @@
     </ol>
   </details>
 
+  {% if not read_only %}
   <section class="evidence-section statement-archive">
     <div>
       <h2>Archive this source</h2>
@@ -462,6 +494,7 @@
       <button class="btn btn-outline-secondary" type="submit">Archive source</button>
     </form>
   </section>
+  {% endif %}
 </div>
 </div>
 {% endblock %}

@@ -38,6 +38,7 @@ def test_migrations_apply_and_are_idempotent(tmp_path):
         "proposed_action_audit",
         "classification_labels",
         "goals",
+        "goal_revisions",
         "goal_ledger",
         "rag_chunks",
         "rag_fts",
@@ -343,6 +344,7 @@ def test_flow_backfill_migrates_legacy_rows_without_guessing_and_is_repeatable(t
         "048_account_groups.sql",
         "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
+        "051_goal_revisions.sql",
     ]
     with engine.read_conn(path) as conn:
         observed = {
@@ -387,6 +389,53 @@ def test_flow_backfill_migrates_legacy_rows_without_guessing_and_is_repeatable(t
         assert conn.execute(
             "SELECT COUNT(*) FROM transaction_flow_reviews WHERE status='pending'"
         ).fetchone()[0] == len(pending)
+
+
+def test_goal_revision_upgrade_preserves_existing_plans_and_funding(tmp_path, monkeypatch):
+    source, proof = tmp_path / 'before.sqlite', tmp_path / 'copy.sqlite'
+    old = tmp_path / 'migrations'
+    old.mkdir()
+    for migration in migrate.MIGRATIONS_DIR.glob('*.sql'):
+        if migration.name < '051_':
+            shutil.copy2(migration, old / migration.name)
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, 'MIGRATIONS_DIR', old)
+        assert migrate.init_db(source)[-1] == '050_activity_review.sql'
+    with engine.write_tx(source) as conn:
+        conn.execute("""INSERT INTO goals(id, name, kind, target_cents, start_month)
+                        VALUES (1, 'Trip', 'savings_target', 20000, '2024-06'),
+                               (2, 'Trip', 'savings_target', 20000, '2024-06')""")
+        conn.execute("INSERT INTO goal_ledger(goal_id, month, actual_cents) VALUES (1, '2024-06', 500)")
+    with engine.read_conn(source) as conn, sqlite3.connect(proof) as copy:
+        conn.backup(copy)
+        expected = [conn.execute(f'SELECT * FROM {table} ORDER BY id').fetchall()
+                    for table in ('goals', 'goal_ledger')]
+    assert migrate.init_db(proof) == ['051_goal_revisions.sql']
+
+    def revisions(conn):
+        return dict(conn.execute('SELECT goal_id, revision FROM goal_revisions'))
+
+    with engine.read_conn(proof) as conn:
+        initial = revisions(conn)
+        assert initial.keys() == {1, 2} and initial[1] != initial[2]
+        assert expected == [conn.execute(f'SELECT * FROM {table} ORDER BY id').fetchall()
+                            for table in ('goals', 'goal_ledger')]
+    assert migrate.init_db(proof) == []
+    with engine.write_tx(proof) as conn:
+        assert revisions(conn) == initial
+        conn.execute('UPDATE goal_ledger SET goal_id=2 WHERE goal_id=1')
+        moved = revisions(conn)
+        assert all(moved[k] != initial[k] for k in initial)
+        conn.execute('DELETE FROM goal_ledger WHERE goal_id=2')
+        removed = revisions(conn)
+        assert removed[1] == moved[1] and removed[2] != moved[2]
+        conn.execute('DELETE FROM goals WHERE id=1')
+        assert revisions(conn) == {2: removed[2]}
+        conn.execute("""INSERT INTO goals(id, name, kind, target_cents, start_month)
+                        VALUES (1, 'Trip', 'savings_target', 20000, '2024-06')""")
+        assert revisions(conn)[1] != removed[1]
+        assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+        assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 
 
 def test_database_uuid_survives_copy_and_reinit(tmp_path):

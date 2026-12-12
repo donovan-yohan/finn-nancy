@@ -56,6 +56,11 @@ from pathlib import Path
 import uvicorn
 from tests.browser.workspace_ui_fixture import generated_workspace
 app=generated_workspace(Path(sys.argv[1]))
+@app.post('/__rotate_preview_key')
+def rotate_preview_key():
+    import secrets
+    app.state.activity_preview_key=secrets.token_bytes(32)
+    return True
 uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level='warning',access_log=False)`;
   const server=spawn(path.resolve('.venv/bin/python'),['-c',code,path.join(root,'data'),String(port)],{
     env:{PATH:process.env.PATH,PYTHONPATH:process.cwd(),TMPDIR:root,STRICT_LOCAL_MODE:'true',PLAID_ENABLED:'false'},stdio:['ignore','ignore','pipe']});
@@ -284,6 +289,16 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
           assert.deepEqual(await ids(),first);
           const next=new URL(await cdp.eval("document.querySelector('.load-more').getAttribute('hx-get')"),base);
           assert.equal(next.pathname,url);assert.deepEqual([...next.searchParams.keys()],['cursor']);
+          assert.equal((await fetch(base+'/__rotate_preview_key',{method:'POST'})).status,200);
+          await click('.load-more');
+          await cdp.until("!document.getElementById('activity-read-error').hidden");
+          assert.deepEqual(await ids(),first);
+          assert.equal(await cdp.eval("document.activeElement.textContent.trim()"),'Reopen saved view');
+          await press('Enter',13);
+          await cdp.until(`location.pathname===${JSON.stringify(url)} && !location.search &&
+            document.querySelector('#activity-read-error')?.hidden && document.querySelector('.load-more') &&
+            document.querySelector('.load-more').getAttribute('hx-get')!==${JSON.stringify(next.pathname+next.search)}`);
+          assert.deepEqual(await ids(),first);
           await click('.load-more');await cdp.until("document.querySelectorAll('.tx-row').length===63");
           assert.deepEqual(await ids(),all);
           await click('#saved-views>summary');await click('.activity-view-row summary');

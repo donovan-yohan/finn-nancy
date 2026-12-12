@@ -1,7 +1,7 @@
 """closed_periods + close_audit access — the month-close lock/sign-off foundation.
 
-A month is *locked* only while its period row is ``status='closed'``. ``reopen``
-moves it to the distinct ``reopened`` state (unlocked, but recorded as having been
+Period events take precedence over the legacy compatibility row. ``reopen``
+moves the month to the distinct ``reopened`` state (unlocked, but recorded as having been
 closed) rather than back to ``open`` so the audit trail can tell a never-closed
 month apart from a re-opened one. Every close/reopen/override writes an append-only
 ``close_audit`` row; the repo exposes no update or delete path for those rows.
@@ -191,6 +191,14 @@ def transaction_month(conn: sqlite3.Connection, transaction_id: int) -> str | No
     return repo_period_policy.transaction_month(conn, transaction_id)
 
 
+def _override_event_id(conn: sqlite3.Connection, month: str) -> int:
+    state = repo_period_policy.get_state(conn, month)
+    if state is None:
+        # A compatibility-only close must first be materialized by reopen().
+        raise MonthLockedError(month)
+    return int(state["event_id"])
+
+
 def guard_transaction_write(
     conn: sqlite3.Connection,
     transaction_id: int,
@@ -214,7 +222,7 @@ def guard_transaction_write(
     if not override:
         raise MonthLockedError(locked[0])
     state_receipt = ",".join(
-        f"{month}:{repo_period_policy.get_state(conn, month)['event_id']}"
+        f"{month}:{_override_event_id(conn, month)}"
         for month in locked
     )
     repo_period_policy.guard_months(
@@ -245,8 +253,7 @@ def guard_transaction_insert(
         return []
     if not override:
         raise MonthLockedError(month)
-    state = repo_period_policy.get_state(conn, month)
-    assert state is not None
+    event_id = _override_event_id(conn, month)
     repo_period_policy.guard_months(
         conn,
         [month],
@@ -254,7 +261,7 @@ def guard_transaction_insert(
         actor="legacy:repo_close",
         reason="explicit audited transaction insert override",
         operation_key=(
-            f"legacy:transaction-insert:{month}:{state['event_id']}:{posted_on}"
+            f"legacy:transaction-insert:{month}:{event_id}:{posted_on}"
         ),
         affected_ids={"posted_on": str(posted_on)},
     )

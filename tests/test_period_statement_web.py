@@ -45,7 +45,7 @@ def test_household_and_account_statements_render_canonical_evidence(
 
     assert household.status_code == 200
     assert 'data-report-origin="live"' in household.text
-    assert "live working report" in household.text.lower()
+    assert "open report · totals may change" in household.text.lower()
     assert "$5,018.40" in household.text
     assert "$2,308.10" in household.text
     assert "SQ *ACME MARKET 042" in household.text
@@ -54,8 +54,11 @@ def test_household_and_account_statements_render_canonical_evidence(
     assert "human approved" in household.text
     assert "unresolved" in household.text
     assert f"/txn/{seeded['resolved_purchase']}/edit" in household.text
-    assert "Account-kind-v1 boundary" in household.text
-    assert "credit is a" in household.text.lower()
+    assert "Account-kind-v1" not in household.text
+    assert "unsupported_account_kind_v1" not in household.text
+    assert "What’s in the cash total" in household.text
+    assert "Opening cash total" in household.text and "Closing cash total" in household.text
+    assert "Credit is debt. Investments aren’t included." in household.text
     assert "Export CSV" in household.text
     assert "Export PDF" in household.text
 
@@ -84,8 +87,8 @@ def test_household_and_account_statements_render_canonical_evidence(
 
     assert account.status_code == 200
     assert "Chequing" in account.text
-    assert "account statement" in account.text.lower()
-    assert "Household-wide transfer neutrality" in account.text
+    assert "Chequing totals" in account.text
+    assert "For transfers between accounts" in account.text
     assert "Export CSV" not in account.text
     assert len(re.findall(r'\bid="report-row-', account.text)) == expected_account_rows
     targets, ids = _total_targets(account.text)
@@ -127,13 +130,13 @@ def test_frozen_statement_discloses_origin_currentness_digests_and_close_evidenc
     assert response.status_code == 200
     assert 'data-report-origin="frozen_snapshot"' in response.text
     assert 'data-snapshot-current="true"' in response.text
-    assert "frozen canonical report" in response.text.lower()
+    assert "closed report" in response.text.lower()
     assert "Snapshot #17" in response.text
     assert live.report_digest in response.text
     assert "snapshot-digest-17" in response.text
     assert f"/close?month={MONTH}#close-exception-41" in response.text
     assert f"/close?month={MONTH}#close-acknowledgement-52" in response.text
-    assert "Acknowledgement proves review" in response.text
+    assert "Acknowledging an item records the review but leaves it unresolved." in response.text
 
 
 def test_period_statement_fail_closed_error_states_have_no_totals_or_exports(
@@ -149,14 +152,14 @@ def test_period_statement_fail_closed_error_states_have_no_totals_or_exports(
                 "closed period snapshot predates FN-148 report freezing"
             ),
             "legacy_snapshot_unavailable",
-            "no frozen canonical report",
+            "No saved report for this older close",
         ),
         (
             FrozenPeriodStatementIntegrityError(
                 "frozen period statement digest mismatch"
             ),
             "snapshot_integrity_error",
-            "failed its digest check",
+            "Saved report could not be verified",
         ),
     )
     for error, error_kind, expected in cases:
@@ -225,6 +228,8 @@ def test_period_statement_foreign_currency_and_invalid_inputs_fail_closed(
     foreign = client.get(f"/statements?month={MONTH}")
     assert foreign.status_code == 409
     assert 'data-report-error-kind="unsupported_currency"' in foreign.text
+    assert "Can’t total these currencies" in foreign.text
+    assert "other than CAD" in foreign.text
     assert "no totals or exports have been produced" in foreign.text.lower()
     assert "period-total-link" not in foreign.text
     assert client.get("/statements?month=June-2026").status_code == 400

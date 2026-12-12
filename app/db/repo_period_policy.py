@@ -141,10 +141,27 @@ def get_state(conn: sqlite3.Connection, month: str) -> sqlite3.Row | None:
     ).fetchone()
 
 
+# An event always wins, even if the compatibility row still says closed.
+# A legacy close alone proves neither a clean close nor a usable snapshot.
+_EFFECTIVE_STATES = """
+    SELECT month, state FROM v_current_period_close_state
+    UNION ALL
+    SELECT legacy.month, CASE legacy.status WHEN 'closed' THEN 'closed_with_exceptions' ELSE legacy.status END
+    FROM closed_periods legacy
+    WHERE NOT EXISTS (SELECT 1 FROM v_current_period_close_state event WHERE event.month=legacy.month)
+"""
+
+
 def current_state(conn: sqlite3.Connection, month: str) -> str:
-    """Return one of open, clean_closed, closed_with_exceptions, or reopened."""
-    row = get_state(conn, month)
-    return "open" if row is None else str(row["state"])
+    row = conn.execute(
+        f"SELECT state FROM ({_EFFECTIVE_STATES}) WHERE month=?",
+        (normalize_month(month),),
+    ).fetchone()
+    return 'open' if row is None else row[0]
+
+
+def locked_months(conn: sqlite3.Connection) -> set[str]:
+    return {month for month, state in conn.execute(_EFFECTIVE_STATES) if state in _CLOSED_STATES}
 
 
 def list_snapshot_history(
@@ -823,7 +840,11 @@ def acknowledge_preclose_exception(
 ) -> sqlite3.Row:
     """Append an exact acknowledgement while the month remains writable."""
     month = normalize_month(month)
-    if is_month_locked(conn, month):
+    # Like close_period, this lifecycle step checks immutable events. A
+    # compatibility-only close still needs its evidence-gap acknowledgement
+    # when repo_close.reopen materializes the first cycle.
+    state = get_state(conn, month)
+    if state is not None and state["state"] in _CLOSED_STATES:
         raise PeriodTransitionError(
             f"{month} is already closed; use the frozen exception workflow"
         )

@@ -2,6 +2,32 @@
 
 Finn Nancy shows forwarded card-purchase authorizations under **Bank feed → Email alerts**. Confirming a mapped account or dismissing an alert records a review reason. Neither action books, matches, or clears a transaction, or satisfies a statement requirement. Keep importing and reconciling statements.
 
+## Review retained alerts by API
+
+Start with `GET /api/help` and follow `bank_feed` with a household bearer.
+`GET /api/bank-feed/alerts` lists retained authorizations newest first, including
+those from retired intakes. Use `scope=pending` for unreviewed alerts or
+`scope=reviewed` for decisions. The default is `all`. Pass `next_before_id` as
+`before_id` with the same scope until it is null. These reads use local evidence
+and configuration. They do not poll, connect to a bank, or return mailbox keys,
+card suffixes or message bodies.
+
+1. Follow `detail_href`. Check the alert ID, merchant, authorization date, signed
+   cents and currency. `reviewed_account_id` records the last decision, while
+   `suggested_account_id` comes from current mappings for that alert’s intakes.
+   A missing or ambiguous mapping cannot authorize confirmation. Read-only mode
+   and locked periods leave `actions` empty.
+2. With authorization, send JSON to `POST /connections/data/rogers-alert/{alert_id}`.
+   Copy `expected_review_id` (zero for the first review) and supply `action` and
+   a nonblank `reason` of at most 500 characters. For `confirm`, send the exact
+   `suggested_account_id` as `account_id`. For `dismiss`, omit `account_id`.
+3. Even after a timeout, read `detail_href` with `?expected_review_id=` and the
+   **original** value. Compare `review_at_revision` to the request, including the
+   account (null for dismissal) and reason. That review remains visible after a
+   correction. Compare its `review_id` to the latest `review_id` before relying
+   on it. A null result does not prove success. On conflict or changed mapping,
+   review the current evidence instead of retrying with a new revision.
+
 ## Prepare a dedicated mailbox
 
 1. Use an alerts-only mailbox with certificate-validated implicit TLS (`IMAPS`), `IMAP4rev1` and the IMAP `LOGIN` command. Use a separate app password or read-only mailbox credential if available. Finn Nancy uses read-only commands, but the credential may grant broader rights. A folder or plus address in your personal inbox does not isolate credentials. Do not give Finn Nancy access to that inbox.

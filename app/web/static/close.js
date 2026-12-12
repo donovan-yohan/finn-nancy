@@ -6,7 +6,7 @@
     reason: "a reason",
     evidence_note: "an evidence note",
     confirm_close: "close confirmation",
-    confirm_prepare: "statement matrix confirmation",
+    confirm_prepare: "confirmation of statement requirements",
     confirm_reopen: "reopen confirmation",
     confirm_acknowledgement: "acknowledgement confirmation",
     confirm_adjustment: "adjustment confirmation",

@@ -1,16 +1,20 @@
 """Batch backlog suggestion job handler."""
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
-from ..db import engine, repo_actions
+from ..actions.category_state import category_state, state_digest
+from ..db import engine, repo_actions, repo_period_policy
+from . import jobs
 from .suggest import (
     Suggestion,
     get_backlog_transaction,
     list_uncategorized_expense_backlog,
     suggest_category,
 )
+
 
 def _proposal_transaction_id(proposal: dict[str, Any]) -> int | None:
     try:
@@ -19,29 +23,29 @@ def _proposal_transaction_id(proposal: dict[str, Any]) -> int | None:
         return None
 
 
-def has_active_recategorization_proposal(conn, transaction_id: int) -> bool:
+def has_active_recategorization_proposal(conn, transaction_id: int, *, run_id: str | None = None) -> bool:
     row = conn.execute(
         """
         SELECT 1
         FROM proposed_actions
         WHERE kind='recategorization'
-          AND status IN ('proposed', 'needs_evidence', 'snoozed')
+          AND (status IN ('proposed', 'needs_evidence', 'snoozed') OR agent_run_id=?)
           AND CAST(json_extract(payload_json, '$.transaction_id') AS INTEGER)=?
         LIMIT 1
         """,
-        (int(transaction_id),),
+        (run_id, int(transaction_id)),
     ).fetchone()
     return row is not None
 
 
-def active_recategorization_txn_ids(conn) -> set[int]:
+def active_recategorization_txn_ids(conn, *, run_id: str | None = None) -> set[int]:
     rows = conn.execute(
         """
         SELECT json_extract(payload_json, '$.transaction_id') AS transaction_id
         FROM proposed_actions
         WHERE kind='recategorization'
-          AND status IN ('proposed', 'needs_evidence', 'snoozed')
-        """
+          AND (status IN ('proposed', 'needs_evidence', 'snoozed') OR agent_run_id=?)
+        """, (run_id,),
     ).fetchall()
     transaction_ids: set[int] = set()
     for row in rows:
@@ -115,6 +119,13 @@ def _valid_target(conn, suggestion: Suggestion) -> bool:
     return row is not None and row["kind"] == "expense" and row["name"] != "Uncategorized"
 
 
+def _eligible_transaction(conn, transaction_id: int):
+    row = get_backlog_transaction(conn, transaction_id)
+    if row is None or repo_period_policy.is_month_locked(conn, row['posted_on'][:7]):
+        return None
+    return row
+
+
 def run_batch(
     db_path: str | Path,
     *,
@@ -126,10 +137,49 @@ def run_batch(
     """Queue proposals for the largest expenses lacking accepted category evidence.
 
     Cleared expenses remain eligible because reconciliation and category
-    evidence are independent. Closed-month transactions are skipped unless
-    ``include_closed`` is set (see
-    :func:`app.backlog.suggest.list_uncategorized_expense_backlog`).
+    evidence are independent. The selection always excludes locked months;
+    ``include_closed`` is only effective on the inspection read.
     """
+    with engine.read_conn(db_path) as conn:
+        conn.execute('BEGIN')
+        candidates = _select(conn, max(1, int(limit or 1)), include_closed)
+        active = active_recategorization_txn_ids(conn)
+    return _process(db_path, candidates, active, (batch or '').strip() or 'default', llm)
+
+
+def _select(conn, limit: int, include_closed: bool) -> tuple[jobs.Candidate, ...]:
+    rows = list_uncategorized_expense_backlog(
+        conn, limit=limit, include_closed=include_closed, mutation_safe_only=True,
+    )
+    return tuple(jobs.Candidate.from_row(row) for row in rows)
+
+
+def run_job(db_path: str | Path, claim: sqlite3.Row, llm) -> dict[str, int]:
+    with engine.read_conn(db_path) as conn:
+        conn.execute('BEGIN')
+        job = jobs.running(conn, claim)
+        batch = job.batch or str(job.job_id)
+        # A rejection, approval or undo cannot return a slot to the same job.
+        active = active_recategorization_txn_ids(conn, run_id=f'backlog:{batch}')
+        candidates = job.candidates
+        if candidates is None:
+            candidates = _select(conn, job.limit, job.include_closed)
+    if job.candidates is None:
+        # Select once before any inference. Skipped rows count against the limit too.
+        with engine.write_tx(db_path) as conn:
+            jobs.checkpoint(conn, job, tuple(c for c in candidates if c.transaction_id not in active))
+    summary = _process(db_path, candidates, active, batch, llm, job=job)
+    if candidates:
+        with engine.write_tx(db_path) as conn:
+            jobs.checkpoint(conn, job, ())
+    return summary
+
+
+def _process(
+    db_path: str | Path, candidates: tuple[jobs.Candidate, ...], active_transaction_ids: set[int],
+    batch: str, llm, *, job: jobs.SuggestionJob | None = None,
+) -> dict[str, int]:
+    run_id = f"backlog:{batch}"
     summary = {
         "suggested": 0,
         "skipped_existing": 0,
@@ -137,52 +187,53 @@ def run_batch(
         "scanned": 0,
         "errors": 0,
     }
-    batch = (batch or "default").strip() or "default"
-    limit = max(1, int(limit or 1))
-
-    with engine.read_conn(db_path) as conn:
-        candidates = list_uncategorized_expense_backlog(
-            conn,
-            limit=limit,
-            include_closed=include_closed,
-            mutation_safe_only=True,
-        )
-        active_transaction_ids = active_recategorization_txn_ids(conn)
-
     for candidate in candidates:
-        transaction_id = int(candidate["id"])
+        transaction_id = candidate.transaction_id
         summary["scanned"] += 1
         try:
             if transaction_id in active_transaction_ids:
                 summary["skipped_existing"] += 1
                 continue
             with engine.read_conn(db_path) as conn:
-                txn = get_backlog_transaction(conn, transaction_id)
-                if txn is None:
+                txn = _eligible_transaction(conn, transaction_id)
+                if txn is None or jobs.Candidate.from_row(txn) != candidate:
                     summary["no_suggestion"] += 1
                     continue
                 suggestion = suggest_category(conn, txn, k=8, llm=llm)
-                if suggestion.method == "none" or not _valid_target(conn, suggestion):
+                if suggestion.method == "none":
                     summary["no_suggestion"] += 1
                     continue
 
             with engine.write_tx(db_path) as conn:
-                if has_active_recategorization_proposal(conn, transaction_id):
+                # Inference runs outside the writer lock. The same ID may now refer to different evidence.
+                if _eligible_transaction(conn, transaction_id) != txn or not _valid_target(conn, suggestion):
+                    summary["no_suggestion"] += 1
+                    continue
+                if job:
+                    job.require_current_attempt(conn)
+                if has_active_recategorization_proposal(conn, transaction_id, run_id=run_id if job else None):
                     summary["skipped_existing"] += 1
                     continue
+                payload: dict[str, Any] = {
+                    "transaction_id": transaction_id,
+                    "to_category_id": int(suggestion.suggested_category_id),
+                }
+                if job:
+                    # The shared action writer rechecks this on both plain and edited approval.
+                    payload["split_id"] = candidate.split_id
+                    payload["expected_state_digest"] = state_digest(category_state(conn, transaction_id))
                 repo_actions.enqueue_proposal(
                     conn,
                     kind="recategorization",
-                    payload={
-                        "transaction_id": suggestion.transaction_id,
-                        "to_category_id": int(suggestion.suggested_category_id),
-                    },
+                    payload=payload,
                     evidence=_proposal_evidence(txn, suggestion),
                     confidence=suggestion.confidence,
                     rationale=suggestion.rationale,
-                    agent_run_id=f"backlog:{batch}",
+                    agent_run_id=run_id,
                 )
                 summary["suggested"] += 1
+        except jobs.JobConflict:
+            raise
         except Exception:  # noqa: BLE001 - one bad transaction must not abort the batch
             summary["errors"] += 1
             summary["no_suggestion"] += 1

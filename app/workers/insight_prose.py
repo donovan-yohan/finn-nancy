@@ -173,7 +173,10 @@ def handle_monthly_insight(db_path, payload: dict[str, Any], llm) -> dict[str, A
         raise ValueError("monthly_insight requires period_month")
 
     with engine.read_conn(db_path) as conn:
+        conn.execute("BEGIN")
         digest = build_digest(conn, period_month, scope=scope, kind=kind)
+    if digest["budget_summary"]["actual_cents"] is None:
+        raise ValueError("Check currency before generating a monthly summary.")
 
     prompt_json = json.dumps(digest, sort_keys=True, separators=(",", ":"))
     messages = [

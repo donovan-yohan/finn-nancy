@@ -13,7 +13,6 @@ from app.db import engine, repo_close, repo_documents, repo_ledger
 from app.ingest.schemas import ExtractedReceipt
 from tests.test_recon_ui import _insert_doc, _insert_line
 from tests.test_statement_reviews import _parsed, _review
-from tests.test_statement_source_view import _good_pdf, _store
 
 
 class Forms(HTMLParser):
@@ -44,6 +43,13 @@ class Forms(HTMLParser):
     def at(self, action, **values):
         return next(form for form in self.forms if form["action"] == action and all(
             form["fields"][key].get("value") == value for key, value in values.items()))
+
+    def receipt_token(self, action: str) -> str:
+        form = self.at(action)
+        assert form['method'] == 'post'
+        field = form['fields']['receipt_token']
+        assert field['type'] == 'hidden' and field['value']
+        return field['value']
 
 
 def seed_evidence(db_path):
@@ -132,8 +138,11 @@ def test_receipt_decisions_keep_native_fields_and_confirmations(evidence_app):
     assert_foundation(response.text)
     forms = Forms(response.text)
     approval = forms.at(f'/review/{ids["extraction"]}/approve')
-    assert set(approval['fields']) == {'merchant', 'purchased_on', 'total',
+    assert set(approval['fields']) == {'receipt_token', 'merchant', 'purchased_on', 'total',
                                        'category_name', 'account_id'}
+    reject = forms.at(f'/review/{ids["extraction"]}/reject')
+    assert set(reject['fields']) == {'receipt_token'}
+    assert forms.receipt_token(approval['action']) == forms.receipt_token(reject['action'])
     assert approval['fields']['total']['value'] == '12.34'
     assert approval['fields']['merchant']['class'] == 'form-control'
     assert approval['fields']['category_name']['class'] == 'form-select'
@@ -162,7 +171,7 @@ def test_statement_blocker_revision_and_restore_paths(evidence_app):
     assert changed.status_code == 303
     after = client.get(changed.headers['location'])
     restore = Forms(after.text).at(f'/review/statement/{doc}/row/{line}/restore')
-    assert restore['fields']['expected_review_revision']['value'] == '1'
+    assert restore['fields']['expected_review_revision']['value'] == '2'
     assert restore['fields']['expected_line_revision']['value'] == '2'
     stale = client.post(exclude['action'], data=payload, follow_redirects=False)
     assert stale.status_code == 409
@@ -212,19 +221,29 @@ def test_positive_decision_uses_rendered_authority_and_exact_undo(evidence_app):
 def test_read_only_request_keeps_evidence_readable_but_blocks_receipt_attach(evidence_app, monkeypatch):
     client, db = evidence_app
     ids = seed_evidence(db)
+    candidate = _equal_purchase(db, ids)
+    action = f'/review/{ids["extraction"]}/attach'
+    token = Forms(client.get('/review').text).receipt_token(action)
     monkeypatch.setenv('READ_ONLY', 'true')
     get_settings.cache_clear()
-    assert client.get('/review').status_code == 200
-    response = client.post(f'/review/{ids["extraction"]}/attach',
-                           data={'transaction_id': '1', 'reason': 'Generated read-only probe'},
+    page = client.get('/review')
+    assert page.status_code == 200
+    assert 'Generated market' in page.text and f'#{candidate} ·' in page.text
+    assert action not in {form['action'] for form in Forms(page.text).forms}
+    response = client.post(action,
+                           data={'receipt_token': token,
+                                 'transaction_id': str(candidate), 'reason': 'Generated read-only probe'},
                            follow_redirects=False)
     assert response.status_code == 403
     with engine.read_conn(db) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM bank_receipt_evidence').fetchone()[0] == 0
         assert conn.execute('SELECT matched_transaction_id FROM statement_lines WHERE id=?',
                             (ids['positive_line'],)).fetchone()[0] is None
 
 
 def test_pdf_source_keeps_reciprocal_anchor_and_normalized_geometry(evidence_app):
+    from tests.test_statement_source_view import _good_pdf, _store
+
     client, db = evidence_app
     doc = _store(db, _good_pdf(), name='generated-source.pdf')
     page = client.get(f'/review/pdf/{doc}')
@@ -239,9 +258,7 @@ def test_pdf_source_keeps_reciprocal_anchor_and_normalized_geometry(evidence_app
     save_render('statement-source-populated.html', page.text)
 
 
-def test_equal_amount_receipt_retains_attach_and_separate_purchase(evidence_app):
-    client, db = evidence_app
-    ids = seed_evidence(db)
+def _equal_purchase(db, ids):
     with engine.write_tx(db) as conn:
         category = repo_ledger.ensure_uncategorized(conn)
         candidate = repo_ledger.insert_transaction(
@@ -252,11 +269,19 @@ def test_equal_amount_receipt_retains_attach_and_separate_purchase(evidence_app)
         assert candidate is not None
         repo_ledger.insert_split(conn, transaction_id=candidate, category_id=category,
                                  amount_cents=-1234)
+    return candidate
+
+
+def test_equal_amount_receipt_retains_attach_and_separate_purchase(evidence_app):
+    client, db = evidence_app
+    ids = seed_evidence(db)
+    _equal_purchase(db, ids)
     page = client.get('/review')
     forms = Forms(page.text)
     attach = forms.at(f'/review/{ids["extraction"]}/attach')
-    assert set(attach['fields']) == {'transaction_id', 'reason'}
+    assert set(attach['fields']) == {'receipt_token', 'transaction_id', 'reason'}
     separate = forms.at(f'/review/{ids["extraction"]}/approve')
+    assert forms.receipt_token(attach['action']) == forms.receipt_token(separate['action'])
     assert separate['fields']['acknowledge_separate_purchase']['value'] == 'true'
     assert 'separate_purchase_reason' in separate['fields']
     assert 'Equal amounts are candidates, not proof of a duplicate.' in page.text

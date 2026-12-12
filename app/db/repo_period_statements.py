@@ -267,7 +267,7 @@ def close_evidence(conn: sqlite3.Connection, *, month: str, at_close: bool = Fal
     else:
         exceptions = repo_period_policy.list_current_exceptions(conn, month)
     return {
-        "state": "open" if state is None else str(state["state"]),
+        "state": repo_period_policy.current_state(conn, month) if state is None else str(state["state"]),
         "cycle_id": None if state is None else int(state["cycle_id"]),
         "snapshot_id": (
             None

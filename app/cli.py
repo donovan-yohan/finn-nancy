@@ -28,6 +28,7 @@ def remote_api(
     form: bool = typer.Option(False, help="Send scalar fields as a frontend form"),
 ):
     """Call the remote app with FN_API_KEY; no local ledger or settings access."""
+    from .api.command_json import decode_command
     from .api.remote import request
     try:
         payload = None
@@ -41,9 +42,9 @@ def remote_api(
             if len(raw) > 1_000_000:
                 raise ValueError('request data exceeds 1000000 bytes')
             try:
-                payload = json.loads(raw, parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
-            except (ValueError, UnicodeError):
-                raise ValueError('request data must be valid JSON') from None
+                payload = decode_command(raw)
+            except (ValueError, RecursionError):
+                raise ValueError('request data must be valid JSON without repeated fields') from None
             if not isinstance(payload, dict):
                 raise ValueError('request data must be a JSON object')
         result = request(method, endpoint, base_url=url, data=payload, form=form)

@@ -98,11 +98,13 @@ function networkFirstPage(request) {
 }
 
 async function mutateCapture(id, expected, event, patch) {
-  return self.FinnCaptureStore.updateCapture(id, function (record) {
+  await self.FinnCaptureStore.updateCapture(id, function (record) {
     if (record.state !== expected) return record;
     record.state = self.FinnCaptureStore.nextState(record.state, event);
     return Object.assign(record, patch || {});
   });
+  // Publish the committed outbox change before optional telemetry can stall.
+  await notifyCaptureClients();
 }
 
 function workerRetryPatch(record, message) {
@@ -166,12 +168,7 @@ async function uploadCapture(record) {
   } catch (_error) {
     payload = null;
   }
-  if (
-    response.ok &&
-    payload &&
-    payload.durable === true &&
-    payload.client_capture_id === record.id
-  ) {
+  if (response.status === 200 && self.FinnCaptureStore.isDurableCapture(payload, record.id)) {
     const onlineDurableAckMs = Math.max(0, Date.now() - requestStartedAt);
     const offlineStartedAtMs = Date.parse(record.offlineStartedAt || "");
     const offlineRecoveryMs = Number.isFinite(offlineStartedAtMs)
@@ -278,7 +275,6 @@ async function drainCaptureOutbox() {
     const record = await self.FinnCaptureStore.claimDueCapture(Date.now(), true);
     if (!record) return;
     const completed = await uploadCapture(record);
-    await notifyCaptureClients();
     if (!completed) {
       throw new Error("capture upload remains pending");
     }
@@ -393,6 +389,13 @@ self.addEventListener("fetch", function (event) {
   }
 
   // A cached shell cannot resolve an exact file, its editor, or its status.
+  if (/^\/review\/doc\/\d+\/file$/.test(url.pathname)) {
+    event.respondWith(fetch(request).catch(() => new Response(
+      "Original unavailable. Reconnect and try again.",
+      {status: 503, headers: {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}}
+    )));
+    return;
+  }
   if (url.pathname.startsWith("/processing/") ||
       (url.pathname === "/processing" && url.searchParams.has("file_id"))) return;
 

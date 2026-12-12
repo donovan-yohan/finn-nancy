@@ -111,7 +111,7 @@ def test_shared_macros_escape_content_and_allow_headers_without_actions():
 
 def test_base_children_keep_title_styles_content_and_script_blocks():
     env = Environment(loader=FileSystemLoader(ROOT / "app/web/templates"))
-    request = Request({"type": "http", "path": "/", "headers": []})
+    request = Request({"type": "http", "path": "/", "headers": [], "query_string": b""})
     html = env.from_string('''{% extends 'base.html' %}
     {% block title %}Generated title{% endblock %}
     {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/generated.css">{% endblock %}

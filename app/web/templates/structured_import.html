@@ -17,6 +17,9 @@
 </header>
 
 <div class="fn-capture-stack">
+  {% if capture_read_only %}
+  <p class="fn-capture-notice">You can view existing imports in read-only mode.</p>
+  {% endif %}
   {% if notice %}
   <p class="fn-capture-notice" role="status">{{ notice }}</p>
   {% endif %}
@@ -118,7 +121,8 @@
     </div>
     {% endif %}
 
-    {% if imported.status in ['preview_ready', 'needs_review'] and parsed and not imported.evaluated_at %}
+    {% if not capture_read_only and imported.status in ['preview_ready', 'needs_review']
+          and parsed and not imported.evaluated_at %}
     <form method="post" action="/review/import/{{ imported.id }}/confirm">
       <input type="hidden" name="expected_revision" value="{{ imported.revision }}">
       <p class="fn-muted">
@@ -138,6 +142,7 @@
   </section>
   {% endif %}
 
+  {% if not capture_read_only %}
   <section class="fn-capture-section" aria-labelledby="new-import-title">
     <div class="fn-capture-section-head">
       <div>
@@ -312,7 +317,6 @@
       </div>
     </form>
   </section>
-</div>
 <script>
 (() => {
   const format = document.querySelector("[data-structured-import-format]");
@@ -329,4 +333,6 @@
   syncCsvFields();
 })();
 </script>
+  {% endif %}
+</div>
 {% endblock %}

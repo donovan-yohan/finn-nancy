@@ -140,7 +140,7 @@ EXPECTED_SENSITIVE_WRITERS: dict[str, dict[str, int]] = {
     },
     "app/db/repo_goals.py::close_month": {
         "insert:goal_ledger": 1,
-        "update:goal_ledger": 2,
+        "update:goal_ledger": 1,  # Fresh and corrective funding share the guarded UPSERT.
     },
     "app/db/repo_ledger.py::insert_split": {
         "insert:transaction_splits": 1,
@@ -335,6 +335,9 @@ EXPECTED_DYNAMIC_SQL_SITES = {
     "app/db/repo_budgets.py::_apply_planning_action_fields": 1,
     "app/db/repo_budgets.py::planning_statement_evidence_lines": 1,
     "app/db/repo_captures.py::capture_metrics": 13,
+    # Read-only SELECT shares the fixed origin/attachment predicate with metrics.
+    # The only caller value, client_capture_id, is a bound parameter.
+    "app/db/repo_captures.py::submission_status": 1,
     "app/db/repo_period_statements.py::split_rows_for_transactions": 1,
     "app/db/repo_period_statements.py::statement_lines_through": 1,
     "app/db/repo_recon_coverage.py::_breakdown": 1,

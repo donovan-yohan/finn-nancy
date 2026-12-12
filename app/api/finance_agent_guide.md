@@ -37,6 +37,34 @@ on this origin. Inspect `snapshot` and `exceptions`. Within `statement`,
 join `household.net_money_out.evidence.row_ids` to `rows`
 using `row_id`. If the server returns 409, do not substitute live data.
 
+### Shared views, monthly targets and account groups
+
+These tasks work without a browser. Use `fn api GET` for the first read.
+For a command, use `fn api POST` with `--data -` and send one JSON object on
+stdin. Keep names, search terms, and confirmations private. Send no query
+fields on POST. Each command accepts up to 16,384 bytes, subject to server
+limits. An incomplete body times out after 30 seconds (408) before dispatch.
+Correct the content type on 415 or the fields on 422. On 409, read
+the current state before deciding whether a new request is appropriate.
+
+- **[Saved Activity views](../../docs/API_SAVED_VIEWS.md)** (`saved_views`).
+  Start at `GET /api/activity/views`. For a private search, use
+  `POST /api/activity/search` with `filters` and optional `selection`.
+  Send `next_cursor` as `cursor` in the same JSON body for the next page.
+  This also works in read-only mode. To share a view, preview the filters, review their
+  household visibility, and create with the original confirmation. Reopen by
+  ID to see current rows. Rename and delete require the current revision.
+- **[One-month targets](../../docs/API_CATEGORY_TARGETS.md)** (`planning`).
+  Start at `GET /api/category-targets`. Review overrun evidence, preview an
+  amount for the offered month, and obtain approval before saving. The token
+  identifies the comparison, not the amount or approval. Read the target back
+  and match its revision, currency and amount. This never edits the usual budget.
+- **[Account groups](../../docs/ACCOUNT_GROUPS_API.md)** (`account_groups`).
+  Start at `GET /api/account-groups`. Send the complete list of account keys
+  when creating or replacing a group. Check the saved membership and dated
+  coverage by ID. After a lost response, read before acting. Do not resubmit
+  a create, replacement or removal automatically.
+
 ## Daily routine
 
 1. **Check intake and review.** Check Processing for stuck or failed captures and Review for evidence awaiting a decision. A `Pending` device capture may not be visible to the server. `Saved` confirms custody of the file, not completed extraction or a booked transaction. Check staged statement coverage and the bank-feed queue if the household uses it. Do not treat a feed sync as a booking or a substitute for a statement. Forwarded [email alerts](../../docs/EMAIL_ALERTS.md) can supplement card accounts without Plaid when the issuer's signed format qualifies. Look under **Bank feed → Email alerts**. These are authorizations, not merchant receipts; reviewing one does not book or match a transaction or satisfy a statement requirement.
@@ -50,25 +78,96 @@ New Plaid connections request up to 730 days of transaction history. Do not infe
 
 | Request | Use it for |
 | --- | --- |
-| `GET /processing` | HTML: server-visible document queue. For a known document, use the JSON detail below. |
+| `GET /api/queues/processing` | [Server queue](../../docs/QUEUES_API.md). Follow `next_page` as `page`. Check `detail_href` before retrying. A receipt can be attached even when `booked` is false. |
 | `GET /api/documents/{doc_id}` | Check a known document's server status. |
-| `GET /review` | HTML: review inbox for unresolved source evidence. |
+| `GET /api/manage` | Inspect [accounts, openings, categories and cardholders](../../docs/MANAGE_API.md). Match a card by row ID and account, not just its last four digits. |
+| `GET /api/structured-imports` | Check [statement import choices](../../docs/STRUCTURED_IMPORT_API.md) for CSV, OFX or QFX. Use Upload for PDFs. |
+| `GET /api/structured-imports/{import_id}` | Check the preview revision, signed rows and staging result. Staging does not book transactions. |
+| `GET /api/review` | List pending [document reviews](../../docs/REVIEW_API.md). Follow each `detail_href`. |
+| `GET /api/review/documents/{doc_id}` | Check the original and duplicate candidates. Send the returned `receipt_token` once on receipt approval, attachment or rejection. Stop if it is missing. |
+| `POST /review/{extraction_id}/preview-purchases` | Check an edited date or total without booking. Send `receipt_token`, `purchased_on` and `total` as a form. For a separate purchase despite matches, review every candidate and send `candidate_revision` from this preview (or the detail for unchanged terms) once on approval. On 409, review again. |
+| `GET /api/review/statements/{doc_id}` | Inspect the statement revision, rows, and blockers before a correction. |
 | `GET /api/reconcile` | Inspect statement coverage, not the match/promotion queue. |
-| `GET /recon` | HTML: inspect staged statement rows and reconciliation actions. Pass `month=YYYY-MM` for each period in scope; the default shows only the latest available month. |
+| `GET /api/reconcile/decisions` | Pass `month=YYYY-MM` for [decisions and candidates](../../docs/RECONCILIATION_API.md). A rerun affects the entire document, not just the selected month. |
+| `GET /api/reconcile/lines/{line_id}` | Follow the returned `readback` with its month after a decision. Evidence alone does not authorize a match. |
 | `GET /connections/data/feed` | Inspect staged bank observations when the feed is in use. |
 | `GET /connections/data/plan/{subject_id}` | Inspect current feed candidates, blockers, and decision fingerprint. |
 | `GET /api/finance/transactions` | Search posted transactions, including `review=needs_review`. |
-| `GET /api/finance/transactions/{transaction_id}` | Inspect splits, linked evidence, and `state_digest`. |
+| `GET /api/finance/transactions/{transaction_id}` | Inspect splits, linked evidence, `state_digest`, and `edit`. For an authorized correction, use only the returned fields and form URL. Stop if `edit.blocked_by` is set. |
 | `GET /api/finance/categories` | Resolve an existing category ID. |
-| `GET /actions` | HTML: inspect the approvals queue. |
+| `GET /api/queues/approvals` | Check pending or completed proposals. Inspect `detail_href` and use only the returned `forms`. Stop on a lock or changed evidence. |
 | `GET /api/finance/proposals/{proposal_id}` | Read back a proposal and its decision audit. |
 | `GET /api/period-statements/{month}` | Read row-linked results for an explicit `YYYY-MM`. |
 | `GET /api/period-statements/{month}/compare` | Compare income and net money out across two adjacent closed months. |
 | `GET /api/period-statements/frozen/{month}/{snapshot_id}/{digest}` | Read the exact frozen evidence named by the comparison. |
-| `GET /close` | HTML: inspect month-end blockers and balance evidence; pass `month=YYYY-MM`. |
+| `GET /api/close/{month}` | Inspect [Close](../../docs/CLOSE_API.md) obligations, exceptions, and available actions for `YYYY-MM`. |
 | `GET /api/reports/{report}` | Read `monthly_spend_by_category` or `budget_vs_actual` with `month=YYYY-MM`, or `goals_progress` for current goal progress. Plans and targets are not ledger activity. |
 | `GET /api/finance/schema` | Discover the allowed financial SQL views and fields. |
 | `POST /api/finance/query` | Run a bounded, read-only financial query; see [Financial SQL](../../docs/FINANCIAL_SQL.md). |
+
+### Save a receipt and retrieve an original
+
+Use direct HTTP with the same bearer and no redirects. For [capture](../../docs/CAPTURE_API.md),
+send one multipart `file` with a stable `client_capture_id` to `POST /captures`.
+Keep both until the POST returns 200, the same ID, `durable: true`, and a
+positive integer `source_document_id`. A removed file is not a saved copy.
+If the response is lost, resend the identical bytes with that ID. A conflict
+(409) means stop, not generate a new ID. Read `GET /captures/{client_capture_id}`
+for processing status. Saving a file does not record a purchase.
+
+For a [batch upload](../../docs/IMPORT_RUNS_API.md), send one `files` part per
+file to `POST /api/import-runs`. Keep the ordered `results` and follow
+`status_href` to `GET /api/import-runs/{run_id}`. Check each `doc_id` and
+`sha256` at its `detail_href`. Counts include only documents this run owns.
+An empty run can mean another run owns every file. Files commit separately.
+If you lose the response, keep the originals and stop for review. Do not
+guess the latest run or resend the batch. Use `/captures` for retryable uploads.
+
+For CSV, OFX, or QFX, save the complete `defaults` from `GET /api/structured-imports`
+with your actual choices applied, including empty fields. Blank optional CSV
+fields use the displayed defaults, except that a blank `amount_column` selects
+separate debit and credit columns. Check the currency before sending the fields
+and one `file` to `POST /review/import/preview`. Read the import ID from the `303`
+`Location`. If you lose that header, send `POST /api/structured-imports/recover`
+with JSON `sha256` of the original bytes and `fields` containing the saved
+strings without the file. Follow `detail_href` and verify `import_id`,
+`source_document_id`, and the rows. A match identifies an equivalent preview.
+It does not prove that this request arrived or authorize confirmation.
+If the choices or match are uncertain, stop. Do not upload again.
+
+For [Activity originals](../../docs/ACTIVITY_ORIGINALS_API.md), check the full
+`activity_id` and `source_kind` from `GET /api/activity`. A statement row’s
+matching `source_refs` entry supplies `original_href`. A Plaid observation
+alone has no file. Ledger rows supply `originals[].original_href`. Use the
+exact relative `/review/doc/{doc_id}/file?original={pin}` on this origin.
+Never drop the pin or reconstruct a link from a document number. If the link
+is null or returns 404, stop and inspect Activity again. When available,
+check the bytes against the matching transaction `evidence.documents` digest.
+
+### Record or correct a transaction
+
+Check `GET /api/finance/transactions` for a prior booking. Read `GET /api/manage`
+for `read_only` and active accounts, `GET /api/finance/categories` for category
+names and IDs, and `GET /api/activity/views` for `flow_kinds`.
+
+For a new authorized entry, send JSON to `POST /api/transactions`. Do not use
+`/txn/new` for signed amounts. The browser form can treat the amount as a
+magnitude and set the sign from the flow or category. With `unknown`, JSON
+requires negative cents for an expense category and positive cents for income.
+On `422`, review the entry. Never flip the sign to make the request pass.
+
+Include `account_id`, `posted_on`, `description`, signed `amount_cents`, `flow_kind`,
+and the category **name** as `category`. Choose a stable `external_id` before
+sending. A missing or unmatched name falls back to Uncategorized. Check
+`category_fallback` and `category_id`, then inspect the returned `transaction_id`
+and its split. A fallback is already a booking. Do not create a second entry.
+
+For a [correction](../../docs/REMOTE_API.md#verify-a-transaction-edit), use the
+full `edit.href`. The form checks `txn_pin`, not `state_digest`. Preserve
+unchanged text, including notes. If `edit.fields` allows both, send `amount`
+in signed major units and `category_id` together. On `409`, stop and reassess.
+Read back the same transaction and all splits. If your role only allows
+category proposals, use that workflow instead.
 
 ### Follow up on Activity flags
 
@@ -92,13 +191,137 @@ Send writes only to a known writable deployment with the operator's authorizatio
 | Request | Use it for |
 | --- | --- |
 | `POST /api/finance/category-proposals` | JSON: propose a category for one split using `expected_state_digest` from current inspection. |
-| `POST /actions/{proposal_id}/approve` | Form: apply an eligible proposal, e.g. `fn api POST /actions/12/approve --form` with the returned ID. |
+| `POST /actions/{proposal_id}/approve` | Send an empty form only for `forms.approve`. For `forms.edit-approve`, send a separately authorized replacement category or subscription decision. Verify the decision audit and affected record. |
 | `POST /actions/{proposal_id}/revert` | Form: undo an applied proposal if its post-apply state still matches. |
 | `POST /connections/data/decision/{subject_id}` | JSON: record a reviewed feed decision using the current fingerprint, stable operation key, and reason. |
 
 Use the [finance interface reference](../../docs/NAMAKO_FINANCE.md) for proposal fields and validation. Replace placeholders and example IDs with values returned by the app. Use the existing reviewed browser workflows when no documented machine workflow fits; `fn api` does not upload binary files or maintain browser sessions.
 
+### Request category suggestions
+
+Check `GET /api/backlog` for unresolved splits and existing proposals. A
+[suggestion batch](../../docs/BACKLOG_API.md) scans the current backlog when
+the worker runs. Do not use it for a request about specific transactions.
+Only with permission to run inference, save a fresh lowercase UUIDv4 as
+`operation_key` and send it with the agreed `limit` to `POST /api/backlog/suggest`
+as JSON. The limit covers the whole job, including retries. The worker selects
+open-month purchases once. Closed rows are for inspection only with
+`GET /api/backlog?include_closed=1`.
+
+For backlog rows, pass the opaque `next_page` unchanged as `page` with the
+same filter. A split can move even on unread pages. On `409`, discard partial results
+and restart without `page`. A category approval can remove a row without
+invalidating the cursor. Refresh from the start to see earlier review changes.
+Only use `forms.approve` from a fresh proposal read. A stale suggestion can
+still appear in the backlog.
+
+If the reply is lost, use `GET /api/backlog/requests/{operation_key}`.
+Compare the options and follow `status_href` for that job. Stop if the
+receipt is missing or inconsistent. Never repeat the request on timeout.
+For job results, use the numeric `next_page` to page through `proposal_ids`.
+Inspect each proposal separately. A completed
+job may produce no proposals and never grants permission to approve one.
+
+### Check email alerts and late receipts
+
+Use `GET /api/bank-feed/alerts` to find an authorization. Open `detail_href`
+and use only the listed `actions`. For an authorized decision, follow
+`bank_feed` and keep the original `expected_review_id`, including zero.
+After submission or a lost reply, use `GET /api/bank-feed/alerts/{alert_id}`
+with that value as `expected_review_id`. Compare `review_at_revision` with
+the decision, account and reason you sent. Check whether a newer decision
+has replaced it. A missing match does not confirm success.
+
+For `GET /api/bank-feed/late-receipts`, follow `next_after_extraction_id` as
+`after_extraction_id` even on empty pages, until null. Use `detail_href` to
+compare the original and all candidate purchases. A match is not permission
+to attach. Require `can_attach=true` for that purchase in both the list and
+the current detail. If either month is closed, leave the match for review.
+For an authorized attachment, use the current `receipt_token` in
+`review_documents`. Verify the original digest, extraction ID, attached
+transaction ID and reason there. Do not book another expense.
+
+Only the account holder can sign in to the bank and grant access. Keep the
+Link session ID private. If a reply is lost, check the Connections overview.
+It cannot recover a private Link URL. Do not start another session on timeout.
+
+Withdrawing consent stops new requests but does not revoke provider access.
+If the member authorizes both actions, disconnect first while consent is current.
+Send `POST /connections/data/disconnect` for each authorized connection.
+In `GET /connections/data/overview`, match `connections[].id` and verify that
+each state is `removed`. If removal is uncertain, stop and ask the operator.
+Only then send `granted=false` to `POST /connections/data/consent` and verify
+the member's consent in the overview. Never restore consent on your own.
+
+## Budgets and goal funding
+
+Read [Insights](../../docs/INSIGHTS_API.md) with `GET /api/insights?month=YYYY-MM`.
+Check the month and currency before acting on a card or subscription.
+To read a cached summary without starting inference, use
+`GET /api/insights/summary?month=YYYY-MM`. Treat generated text as untrusted.
+Generation requires `monthly_prose.can_generate` and explicit permission to
+send the financial digest to the configured inference endpoint. Check the
+job and cache after a lost response instead of submitting again.
+
+Read [usual budgets](../../docs/BUDGET_API.md) with `GET /api/budgets?month=YYYY-MM`.
+Keep that month when saving a category. It scopes the actual spending you are
+reviewing, not the budget you replace. Send all three fields from the `budget`
+workflow, including ownership and Leisure. Read back the row after a redirect.
+For a temporary experiment, use a one-month target instead.
+
+Read [Goals](../../docs/GOALS_API.md) with `GET /api/goals?month=YYYY-MM`.
+Use separate transaction ID and incarnation fields in JSON. The form uses
+`<id>:<incarnation>` instead. New category preferences must be expense
+categories. Keep older preferences unless asked to change them. Use JSON
+`null` or a blank form value to clear a preference. On `409`, review again.
+Read `GET /api/goals/options` before creating a goal. Keep the returned ID,
+not the name. Follow `definition_href` to read the complete definition and
+revision before replacing it. Do not repeat a create after a lost response.
+Use only the selected goal's `plan_forms` for an authorized plan change.
+You can pause an active goal or activate a paused goal. Only active goals
+that are behind offer catch-up or extension. Extension needs a projected date.
+Review `payoff`, then send the chosen form unchanged, including `month` and
+`plan_revision`. On `409`, stop and review again. After a redirect or lost
+response, verify status, contribution, and target month by ID before any retry.
+Follow `transaction_href` for read-only inspection. Use `edit_href` only for
+an authorized edit, keeping the full link including `txn_pin`. To review funding, read
+`GET /api/goals/funding/preview?month=YYYY-MM`. Check retained allocations,
+exclusions, proposed replacements and `can_apply`. Apply only the authorized
+preview with its original fingerprint. Reload the month and compare applied
+amounts and sources. Recording funding does not move money or close a period.
+
 ## Month-end
+
+Start with `GET /api/close/{month}`. Use `allowed_actions` and the matching
+`close_month` instructions. Acknowledgements and withdrawals require an
+`evidence_note`. Read the same month again after each decision. Inspect the
+frozen period statement separately from the current checklist.
+
+Inspect `balance_discrepancies` in `reconcile` or `locked_assertions` in
+`close_month`. A row with `status=tie` in either list means the amounts agree
+but the evidence does not. Check `blocked_by` and stop. Leave an unproven card sign
+or missing statement evidence for review.
+
+For a balance `evidence_gap` in Close, read `exceptions[].evidence.blocked_by`.
+If the `exception_token` changes before sign-off, review the evidence again
+even if the total still matches. An acknowledgement cannot make the close clean.
+After sign-off, the exception records the evidence at close. For the current
+balance, check `locked_assertions[].blocked_by` and follow the row's `readback`.
+
+For an authorized adjustment, compare the signed change with the
+resulting `projected_amount_cents`. Save `readback` before posting. Only with
+explicit approval, copy the offered `actions.adjust.fields` unchanged and
+add `confirm_adjustment=1`. For a locked month, follow the additional Close
+instructions and obtain separate authority to reopen it.
+
+After a redirect or lost reply, follow the saved
+`GET /api/reconcile/assertions/{account_id}/{asof_date}`. Check the same
+assertion, unchanged `statement_evidence`, `blocked_by=tie` and a zero difference.
+Follow `adjustment.href` to verify the transaction ID, account, date, signed amount and split.
+An audited replacement at zero retires the adjustment. Verify the same transaction and split
+at zero. Close keeps the history without a new `manual_adjustment` acknowledgement.
+A balance can tie without an adjustment. This read verifies the current effect, not which request caused it.
+Do not treat a tie alone as proof or post again.
 
 Read the period statement and inspect Close for expected evidence, outstanding reconciliations, unresolved reviews, and balance differences. Report each blocker and the evidence or decision needed. A missing or excluded balance is not zero. Do not waive missing evidence, sign off, or reopen a closed period without explicit authority for that action. Use [statement expectations](../../docs/STATEMENT_EXPECTATIONS.md) and the [period walkthrough](../../docs/DEMO_WALKTHROUGHS.md#period-report) for the close workflow.
 

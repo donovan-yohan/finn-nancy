@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..accounting.contract import FlowKind
 from ..reporting.models import CloseEvidence, PeriodStatement
@@ -68,6 +68,9 @@ class FinanceAgentHelp(BaseModel):
 
 
 class TransactionIn(BaseModel):
+    # Ignoring a form's category_id would silently book an uncategorized split.
+    model_config = ConfigDict(extra="forbid")
+
     amount_cents: int = Field(
         description=(
             "Signed integer cents. Expenses must be negative and income must be positive; "

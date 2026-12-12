@@ -20,12 +20,13 @@ Vote rule:
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import get_settings
-from ..db import repo_embeddings, repo_ledger, repo_merchant_knowledge
+from ..db import repo_embeddings, repo_ledger, repo_merchant_knowledge, repo_period_policy
 from ..reconcile.merchant_resolution import resolve_descriptor
 from .schemas import BacklogCategoryGuess
 
@@ -399,6 +400,7 @@ def list_uncategorized_expense_backlog(
     conn: sqlite3.Connection,
     *,
     limit: int | None = 100,
+    after: sqlite3.Row | None = None,
     include_closed: bool = False,
     mutation_safe_only: bool = False,
 ) -> list[sqlite3.Row]:
@@ -406,20 +408,23 @@ def list_uncategorized_expense_backlog(
 
     Reconciliation settles the event, not its category. Cleared expenses remain
     actionable until the current split category has an active accepted claim.
-    Transactions in a closed month remain excluded unless ``include_closed`` is
-    set (the explicit backlog "include closed months" toggle). Read surfaces
-    include multi-split blockers; callers that enqueue the existing whole-
-    transaction recategorization action must set ``mutation_safe_only``.
+    Inspection can include locked months and multi-split blockers. Workers
+    set ``mutation_safe_only`` to exclude both before applying the limit.
     """
     params: list[Any] = []
     guard_sql = ""
-    if not include_closed:
-        guard_sql += (
-            "\n          AND strftime('%Y-%m', status.posted_on) NOT IN"
-            "\n              (SELECT month FROM closed_periods WHERE status='closed')"
-        )
+    if mutation_safe_only or not include_closed:
+        guard_sql += "\n          AND substr(status.posted_on, 1, 7) NOT IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(sorted(repo_period_policy.locked_months(conn))))
     if mutation_safe_only:
         guard_sql += "\n          AND sc.split_count = 1"
+    if after is not None:
+        # Mirror ORDER BY. Split IDs ascend within the descending transaction keys.
+        guard_sql += """
+          AND (ABS(status.split_amount_cents), status.posted_on, t.id, -status.transaction_split_id)
+            < (?, ?, ?, ?)"""
+        params.extend((abs(after['split_amount_cents']), after['posted_on'], after['transaction_id'],
+                       -after['transaction_split_id']))
     limit_sql = ""
     if limit is not None:
         limit_sql = "LIMIT ?"
@@ -436,6 +441,7 @@ def list_uncategorized_expense_backlog(
           t.id AS transaction_id,
           status.transaction_split_id,
           status.posted_on,
+          a.currency, life.incarnation, life.revision,
           COALESCE(NULLIF(t.counterparty, ''), t.description) AS merchant,
           t.counterparty,
           t.description,
@@ -455,6 +461,8 @@ def list_uncategorized_expense_backlog(
           ) AS transaction_resolution_row_number
         FROM v_expense_resolution_status status
         JOIN transactions t ON t.id = status.transaction_id
+        LEFT JOIN accounts a ON a.id = t.account_id
+        LEFT JOIN activity_subject_incarnations life ON life.transaction_id = t.id
         JOIN split_counts sc ON sc.transaction_id = t.id
         JOIN categories c ON c.id = status.category_id
         WHERE t.source <> 'opening'
@@ -493,9 +501,11 @@ def get_backlog_transaction(conn: sqlite3.Connection, transaction_id: int) -> sq
           c.kind AS category_kind,
           status.resolution_status,
           sc.split_count,
-          CASE WHEN sc.split_count = 1 THEN 1 ELSE 0 END AS mutation_supported
+          CASE WHEN sc.split_count = 1 THEN 1 ELSE 0 END AS mutation_supported,
+          life.incarnation, life.revision
         FROM v_expense_resolution_status status
         JOIN transactions t ON t.id = status.transaction_id
+        LEFT JOIN activity_subject_incarnations life ON life.transaction_id = t.id
         JOIN split_counts sc ON sc.transaction_id = t.id AND sc.split_count = 1
         JOIN categories c ON c.id = status.category_id
         WHERE t.id = ?

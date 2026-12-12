@@ -14,8 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deterministic:
-    name: deterministic harness
+  checks:
+    name: checks ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -39,17 +43,39 @@ jobs:
         run: uv sync --frozen --group dev --group mcp
 
       - name: Public-release privacy audit
+        if: strategy.job-index == 0
         run: ./scripts/public-release-audit
 
       - name: Agentic delivery contract
+        if: strategy.job-index == 0
         run: ./scripts/agentic-harness
 
       - name: Lint and syntax
+        if: strategy.job-index == 0
         run: ./scripts/lint
 
       - name: Test
+        shell: bash
+        env:
+          SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}
         run: |
-          ./scripts/test --ignore=tests/test_ui_theme_browser.py --ignore=tests/test_design_banking.py --ignore=tests/test_design_shell.py --ignore=tests/test_budget_phone_browser.py --ignore=tests/test_account_groups_browser.py
+          # Keep both phases in sync, including API modules that use the shared _browser helper.
+          browser_modules=(
+            tests/test_ui_theme_browser.py
+            tests/test_design_banking.py
+            tests/test_design_shell.py
+            tests/test_budget_phone_browser.py
+            tests/test_account_groups_browser.py
+            tests/test_close_statement_navigation.py
+            tests/test_feed_review_api.py
+            tests/test_goal_api.py
+            tests/test_goal_preview_browser.py
+            tests/test_ledger_ui.py
+            tests/test_manage_api.py
+            tests/test_recon_ui.py
+            tests/test_upload_ack_browser.py
+          )
+          ./scripts/test "${browser_modules[@]/#/--ignore=}" --ci-shard="$SHARD"
           # Scope packaged Chrome to mandatory browser modules; retain other browser opt-ins.
           # Its installed path has Ubuntu's sandbox policy, unlike the unpacked Chromium snapshot.
           export CHROMIUM_BIN=/usr/bin/google-chrome
@@ -65,16 +91,32 @@ jobs:
           policy = pathlib.Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
           print("AppArmor unprivileged-userns restriction:", policy.read_text().strip() if policy.exists() else "unavailable", flush=True)
           PY
-          ./scripts/test tests/test_ui_theme_browser.py tests/test_design_banking.py tests/test_design_shell.py tests/test_budget_phone_browser.py tests/test_account_groups_browser.py
+          ./scripts/test "${browser_modules[@]}" --ci-shard="$SHARD" -vv
 
       - name: FN-149 deterministic precision contract
+        if: strategy.job-index == 0
         run: ./scripts/reconciliation-eval
 
       - name: FN-149B descriptor-resolution precision contract
+        if: strategy.job-index == 0
         run: ./scripts/descriptor-resolution-eval
 
       - name: Build
+        if: strategy.job-index == 0
         run: ./scripts/build
 
       - name: Isolated process and API smoke
+        if: strategy.job-index == 0
         run: ./scripts/smoke
+
+  deterministic:
+    name: deterministic harness
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every shard
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: test "$RESULT" = success

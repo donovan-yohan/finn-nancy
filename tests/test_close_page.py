@@ -195,6 +195,30 @@ def _acknowledge_all_preclose(
 
 # --- read-model unit coverage -------------------------------------------------
 
+def test_statement_review_copy_keeps_the_same_line_and_saved_reason(app_env):
+    _add_unmatched_statement_line(app_env)
+    with engine.write_tx(app_env) as conn:
+        line = conn.execute(
+            "UPDATE statement_lines SET match_status='needs_review', statement_period=? "
+            "WHERE row_hash=? RETURNING id",
+            (FIXTURE_MONTH, f"h-{FIXTURE_MONTH}"),
+        ).fetchone()[0]
+    _waive_required_matrix(app_env)
+    client = _client()
+    for locked in (False, True):
+        if locked:
+            _acknowledge_all_preclose(app_env)
+            assert client.post("/close/signoff", data=_signoff_data(), follow_redirects=False).status_code == 303
+        page = client.get(f"/close?month={FIXTURE_MONTH}")
+        assert page.status_code == 200
+        assert f"Statement line {line} needs review" in page.text
+        assert f'/recon?month={FIXTURE_MONTH}#line-{line}' in page.text
+        assert "needs_review" not in page.text
+    with engine.read_conn(app_env) as conn:
+        saved = repo_period_policy.list_current_exceptions(conn, FIXTURE_MONTH)
+        assert any("is needs_review" in item["reason"] for item in saved)
+
+
 def test_build_checklist_flags_backlog_and_coverage(app_env):
     _add_uncategorized_expense(app_env)
     _add_unmatched_statement_line(app_env)
@@ -253,7 +277,7 @@ def test_close_page_renders_rows_and_percent(app_env):
     assert "Budget variance" in r.text
     assert "Goal funding" in r.text
     assert "Bank feed review" in r.text
-    assert "% ready" in r.text
+    assert "% complete" in r.text and "% ready" not in r.text
     # Deep links present.
     assert f'href="/recon?month={FIXTURE_MONTH}"' in r.text
     assert 'href="/backlog"' in r.text
@@ -261,7 +285,7 @@ def test_close_page_renders_rows_and_percent(app_env):
     # Category-evidence items prevent a clean label but remain truthfully
     # closable as typed exceptions.
     assert 'action="/close/signoff"' in r.text
-    assert "cannot turn an exception into a clean close" in " ".join(
+    assert "Acknowledging an item doesn’t make the close clean" in " ".join(
         r.text.split()
     )
     assert 'name="inbox_ack"' not in r.text
@@ -270,9 +294,9 @@ def test_close_page_renders_rows_and_percent(app_env):
     assert "exception" in r.text
     assert "first" in r.text
     assert 'action="/close/prepare"' in r.text
-    assert "Prepare audited matrix" in r.text
+    assert f"Set statement requirements for {FIXTURE_MONTH}" in r.text
     assert "/close/preclose-exception/exception:" not in r.text
-    assert "sign off" in r.text.lower()
+    assert "Closing locks the month and saves a report that can’t be changed." in r.text
     assert 'data-close-state="open"' in r.text
     assert 'data-exception-class="unconfirmed_merchant_category"' in r.text
 
@@ -333,7 +357,7 @@ def test_unknown_flow_is_disclosed_and_forces_exception_close(app_env):
 def test_close_page_defaults_to_a_valid_month(app_env):
     r = _client().get("/close")
     assert r.status_code == 200
-    assert "% ready" in r.text
+    assert "% complete" in r.text and "% ready" not in r.text
 
 
 # --- sign-off / reopen lifecycle ---------------------------------------------
@@ -635,9 +659,9 @@ def test_exception_close_requires_durable_per_item_acknowledgement(app_env):
     page = client.get(f"/close?month={FIXTURE_MONTH}")
     assert 'data-close-state="open"' in page.text
     assert 'data-policy-blocked="true"' in page.text
-    assert "exception close · 0 of 1 acknowledged" in page.text.lower()
+    assert "0 of 1 acknowledged" in page.text.lower()
     assert f"/close/preclose-exception/{token}/acknowledge" in page.text
-    assert "Durable acknowledgement is required before exception close" in page.text
+    assert "Acknowledge this item before closing if you can’t resolve it." in page.text
 
     refused = client.post(
         "/close/signoff",
@@ -699,7 +723,7 @@ def test_exception_close_requires_durable_per_item_acknowledgement(app_env):
     assert reviewed[0]["acknowledgement_actor"] == "test:reviewer"
 
     page = client.get(f"/close?month={FIXTURE_MONTH}")
-    assert "exception close · 1 of 1 acknowledged" in page.text.lower()
+    assert "1 of 1 acknowledged" in page.text.lower()
     assert "acknowledged · unresolved" in page.text
     assert "live close evidence" in page.text
     assert 'data-policy-blocked="false"' in page.text
@@ -735,8 +759,10 @@ def test_exception_close_requires_durable_per_item_acknowledgement(app_env):
     assert 'data-snapshot-current="true"' in page.text
     assert f'data-exception-id="{exception_id}"' in page.text
     assert 'data-exception-class="unconfirmed_merchant_category"' in page.text
-    assert "exception close · 1 of 1 acknowledged" in page.text.lower()
+    assert "1 of 1 acknowledged" in page.text.lower()
     assert f"snapshot #{snapshot_id}" in page.text
+    assert "Edits are locked until you reopen this month" in page.text
+    assert "Acknowledging an item doesn’t resolve it or change the saved report." in page.text
     assert (
         f"/close/exception/{exception_id}/acknowledgement/"
         f"{acknowledgement_id}/withdraw"
@@ -786,7 +812,7 @@ def test_exception_close_requires_durable_per_item_acknowledgement(app_env):
     )
 
     page = client.get(f"/close?month={FIXTURE_MONTH}")
-    assert "exception close · 0 of 1 acknowledged" in page.text.lower()
+    assert "0 of 1 acknowledged" in page.text.lower()
     assert "acknowledged · unresolved" not in page.text
 
 

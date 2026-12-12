@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.db import engine, repo_merchant_knowledge as knowledge
 from tests.test_dashboard_drilldown import _category_contributors
+from tests.test_design_nancy import Document
 
 ROOT = '/activity/views'
 BASE = 'http://household.example.invalid'
@@ -42,8 +43,12 @@ def save(http, **filters):
 
 
 def continuation(response):
-    match = re.search(r'class="btn btn-outline-secondary load-more"\s+hx-get="([^"]+)"', response.text)
-    return unescape(match[1]) if match else None
+    buttons = [b for b in Document(response.text).root.all('button')
+               if 'load-more' in b.attrs.get('class', '').split()]
+    if not buttons:
+        return None
+    button, = buttons
+    return button.attrs.get('hx-get')
 
 
 def pages(http, first):

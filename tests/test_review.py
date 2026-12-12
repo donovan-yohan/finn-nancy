@@ -19,6 +19,7 @@ from app.ingest.pipeline import process_document
 from app.ingest.schemas import ExtractedReceipt, ExtractedStatement, StatementRow
 from app.ingest.storage import capture
 from app.web.routes.review import router
+from tests.test_design_evidence import Forms
 
 
 def _client() -> TestClient:
@@ -323,7 +324,9 @@ def test_review_doc_file_legacy_absolute_ref_inside_data_dir_serves(app_env):
 def test_approve_with_overrides_then_duplicate(app_env, make_jpeg, fake_llm):
     doc_id, extraction_id = _seed_needs_review(app_env, make_jpeg, fake_llm)
     client = _client()
+    action = f"/review/{extraction_id}/approve"
     form = {
+        "receipt_token": Forms(client.get("/review").raise_for_status().text).receipt_token(action),
         "merchant": "Corner Store",
         "purchased_on": "2026-06-10",
         "total": "9.99",
@@ -331,8 +334,8 @@ def test_approve_with_overrides_then_duplicate(app_env, make_jpeg, fake_llm):
         "account_id": "",
     }
 
-    r = client.post(f"/review/{extraction_id}/approve", data=form)
-    assert r.status_code in (200, 303)
+    r = client.post(action, data=form, follow_redirects=False)
+    assert r.status_code == 303
 
     with engine.read_conn(app_env) as conn:
         txns = conn.execute(
@@ -381,10 +384,9 @@ def test_approve_with_overrides_then_duplicate(app_env, make_jpeg, fake_llm):
         ).fetchone()
         assert resolution["resolution_status"] == "resolved"
 
-    # approving the same extraction again hits the duplicate path (same doc sha ->
-    # same external_id) — must not create a second transaction.
-    r2 = client.post(f"/review/{extraction_id}/approve", data=form)
-    assert r2.status_code in (200, 303)
+    # Replay the original form after settlement without fetching another token.
+    r2 = client.post(action, data=form, follow_redirects=False)
+    assert r2.status_code == 303
     with engine.read_conn(app_env) as conn:
         n = conn.execute(
             "SELECT COUNT(*) FROM transactions WHERE source_document_id=?", (doc_id,)
@@ -399,14 +401,16 @@ def test_approve_with_overrides_then_duplicate(app_env, make_jpeg, fake_llm):
 def test_approve_invalid_amount_rejected(app_env, make_jpeg, fake_llm):
     doc_id, extraction_id = _seed_needs_review(app_env, make_jpeg, fake_llm, name="bad-amount.jpg")
     client = _client()
+    action = f"/review/{extraction_id}/approve"
     form = {
+        "receipt_token": Forms(client.get("/review").raise_for_status().text).receipt_token(action),
         "merchant": "Corner Store",
         "purchased_on": "2026-06-10",
         "total": "not-a-number",
         "category_name": "Groceries",
         "account_id": "",
     }
-    r = client.post(f"/review/{extraction_id}/approve", data=form)
+    r = client.post(action, data=form)
     assert r.status_code == 400
 
     with engine.read_conn(app_env) as conn:
@@ -642,8 +646,10 @@ def test_approve_statement_creates_account(app_env):
 def test_reject(app_env, make_jpeg, fake_llm):
     doc_id, extraction_id = _seed_needs_review(app_env, make_jpeg, fake_llm, name="reject-me.jpg")
     client = _client()
-    r = client.post(f"/review/{extraction_id}/reject")
-    assert r.status_code in (200, 303)
+    action = f"/review/{extraction_id}/reject"
+    token = Forms(client.get("/review").raise_for_status().text).receipt_token(action)
+    r = client.post(action, data={"receipt_token": token}, follow_redirects=False)
+    assert r.status_code == 303
 
     with engine.read_conn(app_env) as conn:
         extraction = conn.execute(

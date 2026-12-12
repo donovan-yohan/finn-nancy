@@ -5,8 +5,10 @@ same width/stat math, so the Python dashboard renders at parity.
 """
 from __future__ import annotations
 
-import sqlite3
 import calendar
+import hashlib
+import re
+import sqlite3
 from datetime import date
 
 _CASHFLOW_SQL = """
@@ -185,7 +187,19 @@ def activity_results(
     return {"transactions": rows, "next_cursor": next_cursor}
 
 
-def attach_originals(conn: sqlite3.Connection, rows: list[dict]) -> None:
+def original_pin(doc_id: int, digest: str) -> str | None:
+    # Row IDs can be reused. Keep the canonical digest and storage path out of URLs.
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    return hashlib.sha256(f"activity:{doc_id}:{digest}".encode()).hexdigest()
+
+
+def original_href(doc_id: int, digest: str) -> str | None:
+    pin = original_pin(doc_id, digest)
+    return f"/review/doc/{doc_id}/file?original={pin}" if pin else None
+
+
+def attach_originals(conn: sqlite3.Connection, rows: list[dict], *, include_names: bool = True) -> None:
     # Resolve originals only for the returned page (not the look-ahead row).
     # UNION deduplicates a document reached by more than one canonical edge.
     sources: dict[int, list[dict]] = {row["id"]: [] for row in rows}
@@ -204,16 +218,23 @@ def attach_originals(conn: sqlite3.Connection, rows: list[dict]) -> None:
                 WHERE line.matched_transaction_id IN ({placeholders})
                   AND line.review_disposition='active'
                   AND line.match_status IN ('matched', 'promoted')
+                UNION
+                SELECT receipt.transaction_id, receipt.source_document_id
+                FROM bank_receipt_evidence receipt
+                WHERE receipt.transaction_id IN (SELECT id FROM returned)
             )
-            SELECT linked.transaction_id, doc.id, doc.kind, doc.original_name
+            SELECT linked.transaction_id, doc.id, doc.kind, doc.original_name, doc.sha256
             FROM linked JOIN source_documents doc ON doc.id=linked.document_id
             ORDER BY linked.transaction_id, doc.id
             """,
             (*sources, *sources),
         )
         for original in originals:
-            source = dict(original)
-            sources[source.pop("transaction_id")].append(source)
+            doc_id = original["id"]
+            source = {"id": doc_id, "kind": original["kind"], "original_href": original_href(doc_id, original["sha256"])}
+            if include_names:
+                source["original_name"] = original["original_name"]
+            sources[original["transaction_id"]].append(source)
     for row in rows:
         row["originals"] = sources[row["id"]]
 

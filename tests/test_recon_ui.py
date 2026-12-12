@@ -3,12 +3,15 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.db import (
     engine,
+    repo_assertions,
+    repo_close,
     repo_documents,
     repo_ledger,
     repo_statement_expectations,
@@ -19,6 +22,124 @@ from app.ingest.schemas import ExtractedStatement
 from app.reconcile import positive_flows
 from app.web.routes import close as close_routes
 from app.web.routes import recon
+from tests.test_account_groups import _approve, _pending_zero_activity_statement, _post
+from tests.test_account_groups_browser import _click
+from tests.test_adjustment_api import _get
+from tests.test_budget_phone_browser import _browser
+from tests.test_close_api import client as keyed_client
+from tests.test_close_policy_handoff import snapshot
+from tests.test_close_statement_navigation import _visible
+from tests.test_design_close import document, one
+from tests.test_goal_preview_browser import _server
+from tools.sandbox.runner import reviewed_match_fields
+from tests.test_recon_adjustment import ASOF, MONTH, _account, _category, _expense, _seed_under_exception
+
+
+@pytest.fixture
+def standalone_card(app_env, keyed_client):
+    with engine.write_tx(app_env) as conn:
+        card = _account(conn, "Generated card", kind="credit")
+        _expense(conn, account_id=card, category_id=_category(conn), amount_cents=3000, posted_on="2026-05-10")
+        _post(conn, card, "2026-05-31", 6000, source="adjustment", flow_kind="adjustment")
+        repo_assertions.record_assertion(conn, account_id=card, asof_date=ASOF, asserted_cents=3000)
+    return card
+
+
+def test_close_opens_standalone_card_evidence_without_lines(app_env, keyed_client, standalone_card):
+    web = TestClient(keyed_client.app)
+    before = snapshot(app_env)
+    queue = _get(keyed_client, f"/api/reconcile/decisions?month={MONTH}")
+    assert not queue["documents"] and not queue["review_items"]
+    row, = queue["balance_discrepancies"]
+    assert row == _get(keyed_client, f"/api/reconcile/assertions/{standalone_card}/{ASOF}")
+    assert row["source_document_id"] is None and row["status"] == "tie"
+    assert row["blocked_by"] == "unproven_credit_sign" and not row["actions"]
+    assert row["asserted_cents"] == row["ledger_cents"] == 3000 and row["delta_cents"] == 0
+    exceptions = _get(keyed_client, f"/api/close/{MONTH}")["exceptions"]
+    gap, = [item for item in exceptions if item["subject_kind"] == "balance_assertion"]
+    assert gap["exception_type"] == "evidence_gap"
+    assert gap["affected_ids"] == {k: row[k] for k in ("assertion_id", "account_id", "asof_date")}
+    for key in ("blocked_by", "asserted_cents", "ledger_cents", "delta_cents"):
+        assert gap["evidence"][key] == row[key]
+    assert gap["evidence_href"] == f"/recon?month={MONTH}#balance-assertions"
+    close = document(web.get(f"/close?month={MONTH}"))
+    link = one(close, "a", href=gap["evidence_href"])
+    page = document(web.get(link.attrs["href"]))
+    section = one(page, "section", id="balance-assertions")
+    finding = one(section, "article")
+    assert finding.attrs["data-assertion-id"] == str(row["assertion_id"])
+    assert finding.attrs["data-blocked-by"] == row["blocked_by"]
+    assert row["account_name"] in finding.text and row["asof_date"] in finding.text
+    assert row["currency"] == "CAD" and "CAD" in finding.text
+    assert "amount owed or a credit" in finding.text
+    assert [v.text for v in finding.find_all("dd")] == ["$30.00", "$30.00", "$0.00"]
+    assert not section.find_all("form") and not section.find_all("a")
+    assert not document(web.get("/recon?month=2026-05")).find_all(id="balance-assertions")
+    assert snapshot(app_env) == before
+
+
+def test_recon_balance_delta_keeps_each_currency_and_source(app_env, keyed_client):
+    with engine.write_tx(app_env) as conn:
+        foreign = _account(conn, "Travel")
+        conn.execute("UPDATE accounts SET currency='EUR' WHERE id=?", (foreign,))
+        repo_assertions.record_assertion(conn, account_id=foreign, asof_date=ASOF, asserted_cents=-125)
+        doc, pending = _pending_zero_activity_statement(conn, _account(conn), ASOF, 2500)
+        _approve(conn, pending)
+    linked, standalone = _get(keyed_client, f"/api/reconcile/decisions?month={MONTH}")["balance_discrepancies"]
+    assert standalone["currency"] == "EUR" and standalone["blocked_by"] == "unsupported_currency"
+    assert linked["source_document_id"] == doc and linked["statement_evidence"]
+    web = TestClient(keyed_client.app)
+    section = one(document(web.get(f"/recon?month={MONTH}")), id="balance-assertions")
+    statement, travel = section.find_all("article")
+    link = one(statement, "a", href=f"/review/statement/{doc}")
+    assert web.get(link.attrs["href"]).status_code == 200
+    assert "CAD" in statement.text and "$25.00" in statement.text
+    assert "EUR" in travel.text and "home currency" in travel.text and not travel.find_all("a")
+    assert [v.text for v in travel.find_all("dd")] == ["-1.25", "0.00", "1.25"]
+
+
+@pytest.mark.parametrize("mode", ["open", "locked", "read_only"])
+def test_recon_balance_delta_excludes_verified_tie(app_env, keyed_client, monkeypatch, mode):
+    account = _seed_under_exception(app_env)
+    with engine.write_tx(app_env) as conn:
+        card = _account(conn, "Verified card", kind="credit")
+        _post(conn, card, "2026-06-12", -3000, source="manual", flow_kind="purchase")
+        repo_assertions.record_assertion(conn, account_id=card, asof_date=ASOF, asserted_cents=-3000)
+        if mode == "locked":
+            repo_close.mark_closed(conn, MONTH)
+    if mode == "read_only":
+        monkeypatch.setenv("READ_ONLY", "true")
+        get_settings.cache_clear()
+    before = snapshot(app_env)
+    queue = _get(keyed_client, f"/api/reconcile/decisions?month={MONTH}")
+    assert queue["locked"] == (mode == "locked") and queue["read_only"] == (mode == "read_only")
+    row, = queue["balance_discrepancies"]
+    assert row["account_id"] == account and row["delta_cents"] == -10000
+    page = document(TestClient(keyed_client.app).get(f"/recon?month={MONTH}"))
+    section = one(page, "section", id="balance-assertions")
+    finding = one(section, "article")
+    assert finding.attrs["data-assertion-id"] == str(row["assertion_id"])
+    assert [v.text for v in finding.find_all("dd")] == ["-$900.00", "-$1,000.00", "-$100.00"]
+    assert not section.find_all("form") and "Verified card" not in section.text
+    assert snapshot(app_env) == before
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_close_standalone_balance_in_chromium(standalone_card, tmp_path, width):
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
+        tab.call("Network.setBypassServiceWorker", bypass=True)
+        tab.call("Page.navigate", url=f"{origin}/close?month={MONTH}")
+        _click(tab, f'.exception-evidence-gap a[href="/recon?month={MONTH}#balance-assertions"]')
+        tab.until(f"document.readyState === 'complete' && document.querySelector('#recon-month')?.value === '{MONTH}'")
+        _visible(tab, ":target h2")
+        _visible(tab, ":target article")
+        assert tab.evaluate("document.querySelector(':target').id") == "balance-assertions"
+        text = tab.evaluate("document.querySelector(':target article').innerText")
+        assert "Generated card" in text and ASOF in text and "amount owed or a credit" in text
+        assert "CAD" in text and text.count("$30.00") == 2 and "$0.00" in text
+        assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        tab.sample(f"recon-standalone-{width}")
 
 
 def test_positive_flow_mobile_css_keeps_table_as_the_only_scroller(app_env):
@@ -204,11 +325,13 @@ def test_recon_page_lists_needs_review_line_and_candidate(app_env):
     r = _client().get("/recon")
     assert r.status_code == 200
     assert "jan-statement.pdf" in r.text
+    assert f'id="line-{line_id}"' in r.text
+    assert "<td>Needs review</td>" in r.text and "needs_review" not in r.text
     assert "SYNTHETIC MARKET" in r.text
     # Empty credit and coverage sections must not precede real work.
     for heading in ("Money in to explain", "Matched vs unmatched spend", "Planning evidence"):
         assert r.text.index("Confirm match</button>") < r.text.index(f"<h2>{heading}")
-        assert r.text.index("<h2>Reconciled statements") < r.text.index(f"<h2>{heading}")
+        assert r.text.index("<h2>Statement files") < r.text.index(f"<h2>{heading}")
     assert "weekly groceries" in r.text  # candidate txn description
     assert "SYNTHETIC_CARD_9001" in r.text  # candidate account name
 
@@ -300,16 +423,109 @@ def test_recon_page_renders_statement_coverage_dashboard(app_env):
     assert "BRAND NEW SERVICE" in body
 
 
+def test_installed_client_submits_only_reviewed_candidate(app_env, keyed_client, tmp_path):
+    import json
+    import os
+    import subprocess
+
+    doc = _insert_doc()
+    line = _insert_line(doc_id=doc, account_id=3, posted_on="2026-01-05",
+                        amount_cents=-16243, row_hash="remote-match")
+    env = {name: os.environ[name] for name in ("PATH", "TMPDIR") if name in os.environ}
+    env.update(HOME=str(tmp_path), FN_API_KEY=get_settings().api_token)
+
+    def api(method, path, fields=None, *, status=200):
+        args = [str(Path(__file__).resolve().parents[1] / ".venv/bin/fn"), "api", method, path]
+        if fields is not None:
+            args += ["--form", "--data", "-"]
+        result = subprocess.run(args, env=env, cwd=tmp_path, text=True, capture_output=True,
+                                input=json.dumps(fields), timeout=20)
+        assert result.returncode == (1 if status >= 400 else 0)
+        reply = json.loads(result.stdout)
+        assert reply["caller"] == "api" and reply["status_code"] == status
+        return reply["data"]
+
+    with _server() as origin:
+        env["FN_API_URL"] = origin
+        guide = api("GET", "/api/help")["workflows"]["reconcile"]
+        instructions = guide["operations"]["POST /recon/line/{line_id}/confirm"]
+        assert all(field in instructions for field in ("month", "expected_revision", "transaction_id", "candidate_pin"))
+        method, queue = guide["start"].split()
+        item, = api(method, queue + "?month=2026-01")["review_items"]
+        assert item["line"]["id"] == line
+        held = item["candidates"][0]["confirm"]
+        with engine.write_tx(app_env) as conn:
+            conn.execute("UPDATE transactions SET counterparty='Other shop' WHERE id=3")
+        before = snapshot(app_env)
+        api("POST", held["path"], held["fields"], status=409)
+        assert snapshot(app_env) == before
+        candidate, = api("GET", item["readback"])["candidates"]
+        assert candidate["counterparty"] == "Other shop"
+        fresh = candidate["confirm"]
+        api("POST", fresh["path"], fresh["fields"], status=303)
+        saved = api("GET", item["readback"])
+        assert saved["line"]["matched_transaction_id"] == 3
+        assert saved["transaction"]["recon_status"] == "cleared"
+
+
+def test_confirm_held_across_ledger_edit_in_chromium(app_env, keyed_client, tmp_path):
+    doc = _insert_doc()
+    line = _insert_line(doc_id=doc, account_id=3, posted_on="2026-01-05",
+                        amount_cents=-16243, row_hash="held-match")
+    action = f"/recon/line/{line}/confirm"
+    button = f'form[action="{action}"] button'
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call("Network.enable")
+        tab.call("Network.setBypassServiceWorker", bypass=True)
+        tab.call("Page.navigate", url=f"{origin}/recon?month=2026-01")
+        tab.until(f"!!document.querySelector('{button}')")
+        assert tab.evaluate("document.querySelector('.evidence-candidates').innerText.includes('weekly groceries')")
+        tab.call("Runtime.evaluate", expression="window.editor = window.open('/txn/3/edit')", userGesture=True)
+        tab.until("!!window.editor.document.querySelector('.transaction-form')")
+        tab.evaluate("""(() => {
+            const form = window.editor.document.querySelector('.transaction-form');
+            form.elements.description.value = 'Different purchase';
+            form.elements.counterparty.value = 'Other shop';
+            form.requestSubmit();
+        })()""")
+        tab.until("window.editor.location.pathname === '/activity'")
+        tab.evaluate("window.editor.close()")
+        before = snapshot(app_env)
+        _click(tab, button)
+        tab.until("document.readyState === 'complete' && (location.pathname.endsWith('/confirm') || "
+                  "!document.querySelector('.evidence-candidates'))")
+        with engine.read_conn(app_env) as conn:
+            effects = conn.execute("""SELECT l.matched_transaction_id, t.recon_status,
+                    (SELECT count(*) FROM merchant_resolution_events WHERE statement_line_id=l.id)
+                FROM statement_lines l JOIN transactions t ON t.id=3 WHERE l.id=?""", (line,)).fetchone()
+            assert tuple(effects) == (None, "uncleared", 0)
+        assert snapshot(app_env) == before
+        assert any(e['method'] == 'Network.responseReceived' and e['params']['response']['status'] == 409
+                   and e['params']['response']['url'] == origin + action for e in tab.events)
+        recovery = f'main a[href="/recon?month=2026-01#line-{line}"]'
+        assert tab.evaluate(f"document.querySelector('{recovery}')?.innerText") == "Review statement line"
+        _click(tab, recovery)
+        tab.until("document.querySelector('.evidence-candidates')?.innerText.includes('Different purchase')")
+        assert tab.evaluate("location.hash") == f"#line-{line}"
+        assert snapshot(app_env) == before
+        _click(tab, button)
+        tab.until("location.pathname === '/recon' && document.readyState === 'complete' && "
+                  "!document.querySelector('.evidence-candidates')")
+        saved = _get(keyed_client, f"/api/reconcile/lines/{line}?month=2026-01")
+        assert saved["line"]["matched_transaction_id"] == 3
+        assert saved["transaction"]["recon_status"] == "cleared"
+        assert saved["transaction"]["counterparty"] == "Other shop"
+
+
 def test_confirm_matches_line_clears_txn_and_finalizes_doc(app_env, monkeypatch):
     monkeypatch.setattr(recon, "apply", FakeApply())
     doc_id = _insert_doc()
     line_id = _insert_line(doc_id=doc_id, account_id=3, posted_on="2026-01-05",
                            amount_cents=-16243, row_hash="h-confirm")
 
-    r = _client().post(
-        f"/recon/line/{line_id}/confirm",
-        data={"transaction_id": "3", "month": "2026-01"},
-    )
+    client = _client()
+    path = f"/recon/line/{line_id}/confirm"
+    r = client.post(path, data=reviewed_match_fields(client, path, "2026-01", 3))
     assert r.status_code in (200, 303)
 
     with engine.read_conn(app_env) as conn:
@@ -335,16 +551,15 @@ def test_confirm_second_line_on_already_matched_txn_returns_400(app_env):
                             amount_cents=-16243, row_hash="h-confirm-2")
     client = _client()
 
-    r1 = client.post(
-        f"/recon/line/{line1_id}/confirm",
-        data={"transaction_id": "3", "month": "2026-01"},
-    )
+    path1 = f"/recon/line/{line1_id}/confirm"
+    path2 = f"/recon/line/{line2_id}/confirm"
+    fields1 = reviewed_match_fields(client, path1, "2026-01", 3)
+    fields2 = reviewed_match_fields(client, path2, "2026-01", 3)
+    assert client.post(path2, data=fields1).status_code == 409
+    r1 = client.post(path1, data=fields1)
     assert r1.status_code in (200, 303)
 
-    r2 = client.post(
-        f"/recon/line/{line2_id}/confirm",
-        data={"transaction_id": "3", "month": "2026-01"},
-    )
+    r2 = client.post(path2, data=fields2)
     assert r2.status_code == 400
 
     with engine.read_conn(app_env) as conn:

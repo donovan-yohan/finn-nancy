@@ -203,50 +203,77 @@ def default_month(conn: sqlite3.Connection) -> str:
     return months[0] if months else ""
 
 
-def budget_management_context(conn: sqlite3.Connection) -> dict:
-    month = default_month(conn)
+def _budget_rows(conn: sqlite3.Connection, month: str, *, usual: bool) -> list[dict]:
+    """One split population, two metrics: magnitude for budgets, signed net for cards.
+
+    A missing group is zero. A group containing any other currency has no
+    comparable amount, even when its home-currency subset is nonempty.
+    """
+    currency = get_settings().home_currency
     rows = conn.execute(
         """
-        SELECT
-          c.id AS category_id,
-          c.name AS category_name,
-          c.brand_owner,
-          c.color,
-          c.is_leisure,
-          COALESCE(b.amount_cents, 0) AS budget_cents,
-          b.owner_member_id,
-          COALESCE(hm.name,
-            CASE
-              WHEN b.owner IN ('sample_member_a', 'sample_member_b') THEN 'Name required'
-              ELSE 'Shared'
-            END
-          ) AS budget_owner,
-          COALESCE(a.actual_cents, 0) AS latest_actual_cents
+        WITH spending AS (
+          SELECT d.category_id,
+                 CASE WHEN MIN(ac.currency) = MAX(ac.currency) THEN MIN(ac.currency) END AS source_currency,
+                 SUM(ABS(d.split_amount_cents)) FILTER (WHERE ac.currency = :currency) AS magnitude,
+                 -SUM(d.split_amount_cents) FILTER (WHERE ac.currency = :currency) AS net
+          FROM v_split_detail d
+          JOIN transactions t ON t.id = d.transaction_id
+          JOIN accounts ac ON ac.id = t.account_id
+          WHERE d.month = :month AND d.category_kind = 'expense'
+          GROUP BY d.category_id
+        )
+        SELECT :month AS month, c.id AS category_id, c.name AS category_name,
+               c.brand_owner, c.color, c.is_leisure,
+               b.category_id IS NOT NULL AS has_usual_budget,
+               COALESCE(m.amount_cents, b.amount_cents, 0) AS budget_cents,
+               COALESCE(m.owner_member_id, b.owner_member_id) AS owner_member_id,
+               COALESCE(hm.name, CASE WHEN COALESCE(m.owner, b.owner) IN ('sample_member_a', 'sample_member_b')
+                                      THEN 'Name required' ELSE 'Shared' END) AS budget_owner,
+               s.source_currency,
+               CASE WHEN s.category_id IS NULL THEN 0 WHEN s.source_currency = :currency THEN s.magnitude END AS actual_cents,
+               CASE WHEN s.category_id IS NULL THEN 0 WHEN s.source_currency = :currency THEN s.net END AS net_cents
         FROM categories c
-        LEFT JOIN budgets b
-          ON b.category_id = c.id
-         AND b.period_month = ''
-        LEFT JOIN household_members hm
-          ON hm.id = b.owner_member_id
-        LEFT JOIN (
-          SELECT category_id, SUM(magnitude_cents) AS actual_cents
-          FROM v_expense_classified
-          WHERE month = ?
-          GROUP BY category_id
-        ) a ON a.category_id = c.id
+        LEFT JOIN budgets b ON b.category_id = c.id AND b.period_month = ''
+        LEFT JOIN budgets m ON NOT :usual AND m.category_id = c.id AND m.period_month = :month
+        LEFT JOIN household_members hm ON hm.id = COALESCE(m.owner_member_id, b.owner_member_id)
+        LEFT JOIN spending s ON s.category_id = c.id
         WHERE c.kind = 'expense'
         ORDER BY c.brand_owner = 'nancy' DESC, c.name
         """,
-        (month,),
-    ).fetchall()
+        {"month": month, "usual": usual, "currency": currency if re.fullmatch('[A-Z]{3}', currency) else None},
+    )
+    return [dict(row) for row in rows]
+
+
+def budget_management_context(conn: sqlite3.Connection, month: str | None = None) -> dict:
+    """The month scopes actuals only. The editor always reads standing budgets."""
+    month = default_month(conn) if month is None else normalize_month(month)
     return {
         "brand": "nancy",
         "active": "budget",
+        "currency": get_settings().home_currency,
         "selected_month": month,
-        "budget_rows": [dict(r) for r in rows],
+        "budget_rows": _budget_rows(conn, month, usual=True),
         "household_members": household_members(conn),
         "big_ticket_threshold_cents": big_ticket_threshold_cents(conn),
     }
+
+
+def budget_comparisons(conn: sqlite3.Connection, month: str) -> list[dict]:
+    """Resolve overrides only for ledger or budget months, never synthetic underspend."""
+    if not conn.execute("SELECT 1 FROM v_month_spine WHERE month=?", (month,)).fetchone():
+        return []
+    rows = []
+    for row in _budget_rows(conn, month, usual=False):
+        budget, actual = row["budget_cents"], row["actual_cents"]
+        if budget == 0 and actual == 0:
+            continue
+        row["remaining_cents"] = budget - actual if actual is not None else None
+        row["pct_used"] = round(100 * actual / budget, 1) if budget and actual is not None else None
+        rows.append(row)
+    return sorted(rows, key=lambda r: (not r["budget_cents"], r["actual_cents"] is not None,
+                                       r["remaining_cents"], -(r["actual_cents"] or 0), r["category_name"]))
 
 
 def _progress_width(actual_cents: int, budget_cents: int) -> str:
@@ -347,6 +374,10 @@ def set_planning_insight_card_action(
     action = action.strip().lower()
     if action not in PLANNING_CARD_ACTIONS:
         raise ValueError("invalid action")
+    if card_key.startswith(("budget_overrun:", "category_new_spending:", "category_increase:")):
+        month = normalize_month(card_key.rsplit(":", 1)[-1])
+        if not any(card["card_key"] == card_key for card in planning_insight_cards(conn, month)):
+            raise ValueError("This comparison is no longer available. Refresh Insights.")
     conn.execute(
         """
         INSERT INTO planning_insight_card_actions(card_key, action, acted_at)
@@ -557,25 +588,23 @@ def _build_budget_overrun_card(conn: sqlite3.Connection, row: dict) -> dict:
         limit=BUDGET_TRANSACTION_EVIDENCE_LIMIT,
     )
 
-    currency = get_settings().home_currency
-    comparable = overrun_comparable(row, currency)
     return {
         "card_key": card_key,
         "category_name": category_name,
-        "comparable": comparable,
-        "title": f"{category_name} budget overrun" if comparable else f"{category_name} spending",
+        "comparable": True,
+        "title": f"{category_name} budget overrun",
         "body": (
             f"{category_name} is {_money(abs(remaining_cents))} over budget for {month}: "
             f"{_money(actual_cents)} spent against {_money(budget_cents)} planned."
-        ) if comparable else f"Target unavailable: not all spending is in {currency}.",
+        ),
         "reason_code": "budget_overrun",
         "confidence_label": "high",
         "severity_class": "negative",
-        "suggested_action": "Review spending or try a one-month target" if comparable else "Inspect spending",
+        "suggested_action": "Review spending or try a one-month target",
         "category_ids": [str(category_id)],
         "transaction_ids": evidence["transaction_ids"],
         "statement_line_ids": [],
-        "evidence_notes": [_transaction_evidence_note(evidence, month)] if comparable else [],
+        "evidence_notes": [_transaction_evidence_note(evidence, month)],
     }
 
 
@@ -766,62 +795,55 @@ def _build_category_trend_card(conn: sqlite3.Connection, row: dict) -> dict | No
     }
 
 
-def budget_overrun_rows(conn: sqlite3.Connection, month: str) -> list[dict]:
-    rows = conn.execute(
+def budget_overrun_rows(
+    conn: sqlite3.Connection, month: str, *, comparisons: list[dict] | None = None, include_reviews: bool = False,
+) -> list[dict]:
+    """Only the split inspector can request unpriced rows, never as an overrun."""
+    if comparisons is None:
+        comparisons = budget_comparisons(conn, month)
+    result = []
+    for row in comparisons:
+        budget, net = row["budget_cents"], row["net_cents"]
+        if budget <= 0 or (net is None and not include_reviews) or (net is not None and net <= budget):
+            continue
+        result.append({
+            "month": month, "category_id": row["category_id"], "category_name": row["category_name"],
+            "source_currency": row["source_currency"], "budget_cents": budget,
+            "actual_cents": net, "remaining_cents": None if net is None else budget - net,
+        })
+    return sorted(result, key=lambda r: (r["remaining_cents"] is None, r["remaining_cents"], r["category_name"]))
+
+
+def _foreign_insight_categories(conn: sqlite3.Connection, month: str) -> list[sqlite3.Row]:
+    """Check flow-classified splits, including purposes outside the budget editor.
+
+    Runway uses all expense months for its average and income through this month.
+    Merchant views only include named counterparties. The trend table joins any
+    prior category kind, but the net planning view joins expenses only.
+    """
+    currency = get_settings().home_currency
+    return conn.execute(
         """
-        WITH expense_categories AS (
-          SELECT id AS category_id
-          FROM categories
-          WHERE kind = 'expense'
-        ),
-        grid AS (
-          SELECT s.month, c.category_id
-          FROM v_month_spine s
-          CROSS JOIN expense_categories c
-        ),
-        resolved AS (
-          SELECT
-            g.month,
-            g.category_id,
-            COALESCE(bm.amount_cents, bd.amount_cents, 0) AS budget_cents
-          FROM grid g
-          LEFT JOIN budgets bm
-            ON bm.category_id = g.category_id
-           AND bm.period_month = g.month
-          LEFT JOIN budgets bd
-            ON bd.category_id = g.category_id
-           AND bd.period_month = ''
-        )
-        SELECT
-          r.month,
-          r.category_id,
-          c.name AS category_name,
-          c.brand_owner,
-          c.color,
-          c.is_leisure,
-          r.budget_cents,
-          currencies.source_currency,
-          COALESCE(a.net_expense_cents, 0) AS actual_cents,
-          r.budget_cents - COALESCE(a.net_expense_cents, 0) AS remaining_cents
-        FROM resolved r
-        JOIN categories c ON c.id = r.category_id
-        LEFT JOIN v_planning_category_monthly_net a
-          ON a.category_id = r.category_id
-         AND a.month = r.month
-        LEFT JOIN (
-          SELECT d.category_id, CASE WHEN MIN(a.currency) = MAX(a.currency) THEN MIN(a.currency) END AS source_currency
-          FROM v_split_detail d JOIN transactions t ON t.id=d.transaction_id
-          JOIN accounts a ON a.id=t.account_id
-          WHERE d.month=? AND d.category_kind='expense' GROUP BY d.category_id
-        ) currencies ON currencies.category_id=r.category_id
-        WHERE r.month = ?
-          AND r.budget_cents > 0
-          AND COALESCE(a.net_expense_cents, 0) > r.budget_cents
-        ORDER BY remaining_cents ASC, category_name
+        SELECT d.category_id,
+               MAX(d.category_kind = 'expense' AND d.month = :month) AS spending,
+               MAX(d.category_kind = 'expense' AND d.month = :month AND d.counterparty != '') AS merchant,
+               MAX(d.category_kind = 'expense' AND d.counterparty != '') AS merchant_history,
+               MAX(d.category_kind = 'expense' AND d.month = :previous) AS previous_spending,
+               MAX(d.month = :previous) AS previous_activity
+        FROM v_split_detail d
+        JOIN transactions t ON t.id = d.transaction_id
+        JOIN accounts a ON a.id = t.account_id
+        WHERE a.currency IS NOT :currency
+          AND (d.category_kind = 'expense' OR (d.category_kind = 'income' AND d.month <= :month))
+        GROUP BY d.category_id
         """,
-        (month, month),
+        {"month": month, "previous": _previous_month(month),
+         "currency": currency if re.fullmatch('[A-Z]{3}', currency) else None},
     ).fetchall()
-    return [dict(row) for row in rows]
+
+
+def _net_trend_exclusions(foreign: list[sqlite3.Row]) -> set[int]:
+    return {r["category_id"] for r in foreign if r["spending"] or r["previous_spending"]}
 
 
 def planning_insight_cards(
@@ -829,8 +851,14 @@ def planning_insight_cards(
     month: str,
     *,
     recurring_rows: list[dict] | None = None,
+    comparisons: list[dict] | None = None,
+    exclude_trends: set[int] | None = None,
 ) -> list[dict]:
     """Build all planning insight cards for the selected month."""
+    if comparisons is None:
+        comparisons = budget_comparisons(conn, month)
+    if exclude_trends is None:
+        exclude_trends = _net_trend_exclusions(_foreign_insight_categories(conn, month))
     cards = []
 
     # (1) Recurring payment price changes.
@@ -838,7 +866,7 @@ def planning_insight_cards(
     cards.extend(_build_recurring_insight_cards(recurring))
 
     # (2) Budget overruns using signed net expense, so refunds reduce spend.
-    for row in budget_overrun_rows(conn, month):
+    for row in budget_overrun_rows(conn, month, comparisons=comparisons):
         cards.append(_build_budget_overrun_card(conn, row))
 
     # (3) Unmatched statement spend grouped per statement to avoid card floods.
@@ -859,6 +887,8 @@ def planning_insight_cards(
         (month,),
     ).fetchall()
     for row in trend_rows:
+        if row["category_id"] in exclude_trends:
+            continue
         card = _build_category_trend_card(conn, dict(row))
         if card:
             cards.append(card)
@@ -946,54 +976,7 @@ def set_subscription_watchlist_decision(
     )
 
 
-def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict:
-    ledger_months = available_months(conn)
-    review_months = {row[0] for row in conn.execute(
-        """SELECT DISTINCT month FROM v_statement_coverage_lines
-           WHERE coverage_bucket='unmatched' AND spend_cents>0 AND month IS NOT NULL"""
-    )}
-    months = sorted(set(ledger_months).union(review_months), reverse=True)
-    selected_month = (
-        month if month is not None and month in months else (ledger_months[0] if ledger_months else "")
-    )
-
-    # Insights opens on activity rather than a future budget-only month. The
-    # full month spine remains selectable and still drives budgets and goals.
-    if month not in months and selected_month not in review_months and selected_month > date.today().strftime('%Y-%m'):
-        latest_activity = conn.execute('SELECT MAX(month) FROM v_cashflow_monthly').fetchone()[0]
-        selected_month = latest_activity or selected_month
-
-    budget_rows = [
-        dict(r)
-        for r in conn.execute(
-            """
-            SELECT *
-            FROM v_budget_vs_actual
-            WHERE month = ?
-            ORDER BY
-              CASE WHEN budget_cents > 0 THEN 0 ELSE 1 END,
-              remaining_cents ASC,
-              actual_cents DESC,
-              category_name
-            """,
-            (selected_month,),
-        ).fetchall()
-    ]
-    for row in budget_rows:
-        row["progress_width"] = _progress_width(row["actual_cents"], row["budget_cents"])
-        row["status_class"] = "negative" if row["remaining_cents"] < 0 else "positive"
-
-    total_budget = sum(r["budget_cents"] for r in budget_rows)
-    total_actual = sum(r["actual_cents"] for r in budget_rows)
-    summary = {
-        "budget_cents": total_budget,
-        "actual_cents": total_actual,
-        "remaining_cents": total_budget - total_actual,
-        "underspend_cents": sum(max(0, r["remaining_cents"]) for r in budget_rows),
-        "over_cents": sum(max(0, -r["remaining_cents"]) for r in budget_rows),
-    }
-    summary["remaining_class"] = "negative" if summary["remaining_cents"] < 0 else "positive"
-
+def _spending_mix(conn: sqlite3.Connection, selected_month: str) -> dict:
     leisure = conn.execute(
         "SELECT * FROM v_leisure_vs_bigticket WHERE month=?", (selected_month,)
     ).fetchone()
@@ -1011,6 +994,55 @@ def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict
     leisure_row["leisure_width"] = _share_width(leisure_row["leisure_cents"], leisure_total)
     leisure_row["bigticket_width"] = _share_width(leisure_row["bigticket_cents"], leisure_total)
     leisure_row["everyday_width"] = _share_width(leisure_row["everyday_cents"], leisure_total)
+    return leisure_row
+
+
+def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict:
+    ledger_months = available_months(conn)
+    review_months = {row[0] for row in conn.execute(
+        """SELECT DISTINCT month FROM v_statement_coverage_lines
+           WHERE coverage_bucket='unmatched' AND spend_cents>0 AND month IS NOT NULL"""
+    )}
+    choices = set(ledger_months).union(review_months)
+    try:
+        selected_month = normalize_month(month or "")
+    except ValueError:
+        # Only the default may prefer activity to a future budget-only month.
+        selected_month = ledger_months[0] if ledger_months else ""
+        if selected_month not in review_months and selected_month > date.today().strftime('%Y-%m'):
+            latest_activity = conn.execute('SELECT MAX(month) FROM v_cashflow_monthly').fetchone()[0]
+            selected_month = latest_activity or selected_month
+    if selected_month:
+        choices.add(selected_month)
+    months = sorted(choices, reverse=True)
+
+    budget_rows = budget_comparisons(conn, selected_month)
+    for row in budget_rows:
+        if row["actual_cents"] is None:
+            row.update(progress_width=None, status_class=None)
+        else:
+            row["progress_width"] = _progress_width(row["actual_cents"], row["budget_cents"])
+            row["status_class"] = "negative" if row["remaining_cents"] < 0 else "positive"
+
+    currency = get_settings().home_currency
+    foreign = _foreign_insight_categories(conn, selected_month)
+    foreign_spending = any(r["spending"] for r in foreign)
+    foreign_merchants = any(r["merchant"] for r in foreign)
+    foreign_merchant_history = any(r["merchant_history"] for r in foreign)
+    foreign_history = bool(foreign)
+    exclude_trends = {r["category_id"] for r in foreign if r["spending"] or r["previous_activity"]}
+    total_budget = sum(r["budget_cents"] for r in budget_rows)
+    total_actual = None if foreign_spending else sum(r["actual_cents"] for r in budget_rows)
+    summary = {
+        "budget_cents": total_budget,
+        "actual_cents": total_actual,
+        "remaining_cents": None if total_actual is None else total_budget - total_actual,
+        "underspend_cents": None if foreign_spending else sum(max(0, r["remaining_cents"]) for r in budget_rows),
+        "over_cents": None if foreign_spending else sum(max(0, -r["remaining_cents"]) for r in budget_rows),
+        "remaining_class": None if total_actual is None else ("negative" if total_actual > total_budget else "positive"),
+    }
+
+    leisure_row = None if foreign_spending else _spending_mix(conn, selected_month)
 
     trends = [
         dict(r)
@@ -1019,16 +1051,17 @@ def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict
             SELECT *
             FROM v_category_monthly_trend
             WHERE month = ? AND category_kind = 'expense'
+              AND category_id NOT IN (SELECT value FROM json_each(?))
             ORDER BY magnitude_cents DESC, category_name
             LIMIT 8
             """,
-            (selected_month,),
+            (selected_month, json.dumps(sorted(exclude_trends))),
         ).fetchall()
     ]
     for row in trends:
         row["delta_class"] = "negative" if row["magnitude_delta_cents"] > 0 else "positive"
 
-    top_merchants = [
+    top_merchants = [] if foreign_merchants else [
         dict(r)
         for r in conn.execute(
             """
@@ -1041,10 +1074,11 @@ def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict
             (selected_month,),
         ).fetchall()
     ]
-    recurring = [
+    recurring = [] if foreign_merchant_history else [
         dict(r)
         for r in conn.execute(
-            "SELECT * FROM v_recurring_candidates LIMIT 6"
+            "SELECT * FROM v_recurring_candidates WHERE ? BETWEEN first_month AND last_month LIMIT 6",
+            (selected_month,),
         ).fetchall()
     ]
     subscription_watchlist = subscription_watchlist_rows(conn, selected_month)
@@ -1053,10 +1087,15 @@ def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict
         conn,
         selected_month,
         recurring_rows=recurring_deltas,
+        comparisons=budget_rows,
+        exclude_trends=_net_trend_exclusions(foreign),
     )
-    runway = conn.execute(
+    runway = None if foreign_history else conn.execute(
         "SELECT * FROM v_cashflow_runway WHERE month=?", (selected_month,)
     ).fetchone()
+    has_cashflow = runway is not None or (foreign_history and conn.execute(
+        "SELECT 1 FROM v_cashflow_monthly WHERE month=?", (selected_month,)
+    ).fetchone() is not None)
 
     return {
         "brand": "nancy",
@@ -1065,6 +1104,12 @@ def insights_context(conn: sqlite3.Connection, month: str | None = None) -> dict
         "selected_month": selected_month,
         "budget_rows": budget_rows,
         "budget_summary": summary,
+        "currency": currency,
+        "currency_reviews": [r for r in budget_rows if r["actual_cents"] is None and r["budget_cents"] > 0],
+        "foreign_merchants": foreign_merchants,
+        "excluded_trends": bool(exclude_trends),
+        "foreign_history": foreign_history,
+        "has_cashflow": has_cashflow,
         "leisure": leisure_row,
         "trends": trends,
         "top_merchants": top_merchants,

@@ -58,6 +58,8 @@ def machine_activity(month: str | None = None, mode: str = "all", contributors: 
             payload = repo_activity.query(conn, home_currency=settings.home_currency, month=month if month is not None else date.today().isoformat()[:7],
                                           mode=mode, contributors=contributors, triage=triage, cursor=cursor, limit=limit,
                                           include_follow_up=triage in {"flagged", "wrong"}, history_before=history_before)
+            ledger = [row for row in payload["rows"] if row["source_kind"] == "ledger"]
+            views.attach_originals(conn, ledger, include_names=False)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     if settings.read_only:

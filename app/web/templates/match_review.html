@@ -1,0 +1,14 @@
+{% extends "foundation_base.html" %}
+{% block title %}Check possible matches · finn-nancy{% endblock %}
+{% block styles %}{{ super() }}
+<link rel="stylesheet" href="/static/foundation/evidence.css">
+{% endblock %}
+{% block content %}
+<header class="fn-page-head evidence-workspace">
+  <div>
+    <h1>Check possible matches</h1>
+    <p>{{ review.message }}</p>
+    <a class="btn btn-primary" href="{{ review.href }}">{{ review.label }}</a>
+  </div>
+</header>
+{% endblock %}

@@ -64,6 +64,7 @@ def test_migration_036_imports_legacy_close_as_unverified_exception(tmp_path, mo
         "048_account_groups.sql",
         "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
+        "051_goal_revisions.sql",
     ]
     assert migrate.init_db(path) == []
 
@@ -129,6 +130,7 @@ def test_migration_036_upgrades_consistent_database_copy(tmp_path, monkeypatch):
         "048_account_groups.sql",
         "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
+        "051_goal_revisions.sql",
     ]
     with engine.read_conn(copy_path) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

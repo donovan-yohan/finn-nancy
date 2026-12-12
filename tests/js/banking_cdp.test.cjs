@@ -51,6 +51,38 @@ test('hosted fixture intercepts documents only and fences teardown', () => {
   assert.ok(source.includes('interceptionErrors'), 'event request failures must be captured, not unhandled promises');
 });
 
+for (const [operation, expected] of [['visit("/connections")', 'Page.navigate'], ['drain(c)', 'Fetch.disable']]) {
+  test(`${expected} waits for held and subsequent interception replies`, async () => {
+    const handlers = source.slice(source.indexOf('function intercept('), source.indexOf('let targets;'));
+    const visit = source.slice(source.indexOf('async function visit('), source.indexOf('async function click('));
+    const pending = [];
+    const calls = [];
+    const c = {
+      call(method) {
+        calls.push(method);
+        if (method === 'Fetch.continueRequest') return new Promise(resolve => pending.push(resolve));
+      },
+      async until() {},
+    };
+    const context = {c, base:'http://127.0.0.1', interceptions:new Set(), interceptionErrors:[]};
+    const program = handlers.slice(0, handlers.lastIndexOf('try{')) + visit;
+    const done = vm.runInNewContext(`${program}
+      intercept(c,'Fetch.continueRequest',{});
+      const result = ${operation};
+      intercept(c,'Fetch.continueRequest',{});
+      result;`, context);
+    for (const release of pending) {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(calls, ['Fetch.continueRequest', 'Fetch.continueRequest']);
+      release();
+    }
+    await done;
+    assert.deepEqual(calls, ['Fetch.continueRequest', 'Fetch.continueRequest', expected]);
+    assert.equal(context.interceptions.size, 0);
+    assert.deepEqual(context.interceptionErrors, []);
+  });
+}
+
 test('member-save polling waits for the reloaded banking document and handlers', async () => {
   const start = source.indexOf("for(const name of ['Generated Alex'");
   const end = source.indexOf('\n  const household=', start);

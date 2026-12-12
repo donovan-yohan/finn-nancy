@@ -1,35 +1,36 @@
 """Uncategorized expense backlog review and suggestion enqueue routes."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from ...backlog import jobs as backlog_jobs
 from ...backlog.batch import active_backlog_proposals_by_transaction
 from ...backlog.suggest import list_uncategorized_expense_backlog
 from ...config import get_settings
-from ...db import engine, repo_jobs
+from ...db import engine
 from ...evals.metrics import expense_uncategorized_metrics
 from ..templating import templates
+from . import backlog_api
+from .actions import annotate_approval, approval_forms
 
 router = APIRouter()
+router.include_router(backlog_api.router)
 
 DEFAULT_BACKLOG_LIST_LIMIT = 100
-SUGGEST_ALL_LIMIT = 100_000
 
 
 def _parse_limit(raw: str) -> int:
     value = (raw or "").strip().lower()
     if value in {"", "all"}:
-        return SUGGEST_ALL_LIMIT
+        return backlog_jobs.MAX_LIMIT
     try:
         parsed = int(value)
     except ValueError:
         raise HTTPException(400, "limit must be a positive integer or all") from None
     if parsed <= 0:
         raise HTTPException(400, "limit must be positive")
-    return min(parsed, SUGGEST_ALL_LIMIT)
+    return min(parsed, backlog_jobs.MAX_LIMIT)
 
 
 def _latest_jobs(conn) -> list:
@@ -48,6 +49,7 @@ def _latest_jobs(conn) -> list:
 def backlog_page(request: Request):
     settings = get_settings()
     with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
+        conn.execute('BEGIN')
         metrics = expense_uncategorized_metrics(conn)
         rows = list_uncategorized_expense_backlog(conn, limit=DEFAULT_BACKLOG_LIST_LIMIT)
         proposals = active_backlog_proposals_by_transaction(
@@ -58,6 +60,10 @@ def backlog_page(request: Request):
                 if int(row["mutation_supported"]) == 1
             ],
         )
+        if not settings.read_only:
+            for proposal in proposals.values():
+                annotate_approval(conn, proposal)
+                proposal["forms"] = approval_forms(conn, proposal, include_edit=False)
         jobs = _latest_jobs(conn)
     return templates.TemplateResponse(
         request,
@@ -68,33 +74,38 @@ def backlog_page(request: Request):
             "proposals": proposals,
             "jobs": jobs,
             "active": "more",
+            "read_only": settings.read_only,
             "brand": "finn",
-            "default_limit": 25,
+            "default_limit": backlog_jobs.DEFAULT_LIMIT,
             "list_limit": DEFAULT_BACKLOG_LIST_LIMIT,
         },
     )
 
 
-@router.post("/backlog/suggest", response_class=HTMLResponse)
-def suggest_backlog(request: Request, limit: str = Form("25"),
+async def _check_suggestion_form(request: Request) -> None:
+    # A JSON body would otherwise silently enqueue the form defaults.
+    media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media not in {"application/x-www-form-urlencoded", "multipart/form-data"}:
+        raise HTTPException(415, "Send a backlog form.")
+    form = await request.form()
+    if (request.query_params or set(form) - {"limit", "include_closed"}
+            or len(form.multi_items()) != len(form) or form.get("include_closed") not in (None, "0", "1")):
+        raise HTTPException(422, "Invalid or repeated backlog form fields.")
+
+
+@router.post("/backlog/suggest", response_class=HTMLResponse, dependencies=[Depends(_check_suggestion_form)])
+def suggest_backlog(request: Request, limit: str = Form(str(backlog_jobs.DEFAULT_LIMIT)),
                     include_closed: str | None = Form(None)):
-    settings = get_settings()
-    if settings.read_only:
-        raise HTTPException(400, "backlog suggestions are disabled in read-only mode")
-    parsed_limit = _parse_limit(limit)
-    include_closed_flag = include_closed == "1"
-    batch = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")
-    with engine.write_tx(settings.db_path) as conn:
-        job_id = repo_jobs.enqueue(
-            conn,
-            "backlog_suggest",
-            {"batch": batch, "limit": parsed_limit, "include_closed": include_closed_flag},
-        )
+    try:
+        job = backlog_jobs.enqueue(limit=_parse_limit(limit), include_closed=include_closed == "1")
+    except backlog_jobs.ReadOnly as exc:
+        raise HTTPException(400, str(exc)) from None
+    with engine.read_conn(get_settings().db_path) as conn:
         jobs = _latest_jobs(conn)
     return templates.TemplateResponse(
         request,
         "_backlog_job.html",
-        {"job_id": job_id, "batch": batch, "limit": parsed_limit, "jobs": jobs},
+        {"job_id": job.job_id, "batch": job.batch, "limit": job.limit, "jobs": jobs},
     )
 
 

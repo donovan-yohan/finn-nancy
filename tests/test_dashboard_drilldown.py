@@ -150,5 +150,5 @@ def test_review_transactions_link_shows_only_exclusions_in_selected_month(app_en
     }
     assert '<dt>Accounting flow</dt><dd>refund</dd>' in activity.text
     assert '$3.00 CAD' in activity.text
-    assert f'href="/review/doc/{receipt}/file">Receipt: generated-refund.pdf' in activity.text
+    assert re.search(rf'href="/review/doc/{receipt}/file\?original=[0-9a-f]{{64}}">Receipt: generated-refund\.pdf', activity.text)
     assert 'Review transactions</a>' not in client.get('/?month=2026-04').text

@@ -1,15 +1,17 @@
 {% extends "foundation_base.html" %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/activity.css">{% endblock %}
-{% block title %}{{ 'Edit' if txn else 'Add' }} transaction · Finn Nancy{% endblock %}
+{% if read_only %}
+  {% set heading = 'Transaction details' if txn else 'Transactions' %}
+{% else %}
+  {% set heading = 'Edit transaction' if txn else 'Add transaction' %}
+{% endif %}
+{% block title %}{{ heading }} · Finn Nancy{% endblock %}
 {% block content %}
-<header class="fn-page-head"><h1>{{ 'Edit transaction' if txn else 'Add transaction' }}</h1></header>
-<section class="activity-editor" aria-label="Transaction editor">
-  {% if multi_split %}
-  <p class="transaction-notice">This transaction has multiple splits. Only date, description, counterparty and notes can be changed here.</p>
-  {% elif txn and txn.source == 'opening' %}
-  <p class="transaction-notice">Opening balance: amount, category and accounting flow are locked. Only date, description, counterparty and notes can be changed here.</p>
-  {% endif %}
-  {% if lock_error %}<p class="fn-feedback transaction-notice" role="alert">{{ lock_error }}</p>{% endif %}
+<header class="fn-page-head">
+  <h1>{{ heading }}</h1>
+  {% if read_only %}<a class="btn btn-link" href="/activity">Back to Activity</a>{% endif %}
+</header>
+<section class="activity-editor" aria-label="{{ heading if read_only else 'Transaction editor' }}">
   {% if capture_provenance %}
   <div class="capture-provenance" aria-label="Capture provenance">
     {% for origin in capture_provenance %}
@@ -17,7 +19,34 @@
     {% endfor %}
   </div>
   {% endif %}
-  <form class="transaction-form" method="post" action="{{ ('/txn/' ~ txn.id ~ '/edit') if txn else '/txn/new' }}">
+  {% if read_only %}
+  <p class="transaction-notice">Transactions are read-only.</p>
+  {% if txn %}
+  <div class="tx-evidence p-3">
+    <h2 class="text-break">{{ txn.description }}</h2>
+    <dl>
+      <div><dt>Amount</dt><dd class="tx-amount">{{ txn.amount_cents | money }} {{ account.currency or 'Currency unknown' }}</dd></div>
+      <div><dt>Posted date</dt><dd>{{ txn.posted_on }}</dd></div>
+      <div><dt>Account</dt><dd>{{ account.name }}</dd></div>
+      <div><dt>Transaction</dt><dd>#{{ txn.id }} · {{ txn.source }}</dd></div>
+      <div><dt>Accounting flow</dt><dd>{{ txn.flow_kind | replace('_', ' ') }}</dd></div>
+      {% if txn.counterparty %}<div><dt>Counterparty</dt><dd>{{ txn.counterparty }}</dd></div>{% endif %}
+      {% for item in splits %}
+      <div><dt>Category · {{ category_names[item.category_id] }}</dt><dd>{{ item.amount_cents | money }}</dd></div>
+      {% endfor %}
+      {% if txn.notes %}<div class="transaction-wide"><dt>Notes</dt><dd>{{ txn.notes }}</dd></div>{% endif %}
+    </dl>
+  </div>
+  {% endif %}
+  {% else %}
+  {% if multi_split %}
+  <p class="transaction-notice">This transaction has multiple splits. Only date, description, counterparty and notes can be changed here.</p>
+  {% elif txn and txn.source == 'opening' %}
+  <p class="transaction-notice">Opening balance: amount, category and accounting flow are locked. Only date, description, counterparty and notes can be changed here.</p>
+  {% endif %}
+  {% if lock_error %}<p class="fn-feedback transaction-notice" role="alert">{{ lock_error }}</p>{% endif %}
+  <form class="transaction-form" method="post" action="{{ ('/txn/' ~ txn.id ~ '/edit' ~ (edit_query or '')) if txn else '/txn/new' }}">
+    {% if txn %}<input type="hidden" name="txn_pin" value="{{ txn_pin }}">{% endif %}
     <div class="fn-field">
       <label class="form-label" for="txn-date">Date</label>
       <input class="form-control" id="txn-date" type="date" name="posted_on" value="{{ txn.posted_on if txn else today }}" required>
@@ -68,17 +97,19 @@
     {% endif %}
     <div class="fn-actions transaction-wide">
       <button class="btn btn-primary" type="submit">Save transaction</button>
-      <a class="btn btn-link" href="/activity">Cancel</a>
+      <a class="btn btn-link" href="{{ goal_return or '/activity' }}">Cancel</a>
     </div>
   </form>
   {% if txn %}
-  <form class="transaction-delete" method="post" action="/txn/{{ txn.id }}/delete"
+  <form class="transaction-delete" method="post" action="/txn/{{ txn.id }}/delete{{ edit_query or '' }}"
         onsubmit='return confirm({{ ("Delete this transaction? " ~ txn.description) | tojson }})'>
+    <input type="hidden" name="txn_pin" value="{{ txn_pin }}">
     {% if lock_error %}
     <label class="fn-check" for="txn-delete-override"><input class="form-check-input" id="txn-delete-override" type="checkbox" name="override" value="1">Override the lock to delete (audited)</label>
     {% endif %}
     <button class="btn btn-outline-secondary" type="submit">Delete transaction</button>
   </form>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

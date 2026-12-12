@@ -10,10 +10,22 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from ..api.account_groups import router as account_groups_api_router
+from ..api.category_targets import router as category_targets_api_router
+from ..api.close_routes import router as close_api_router
 from ..api.middleware import ApiGuardMiddleware
 from ..api.authority import RequestAuthorityMiddleware, configure_server_logging, unhandled_error_response
 from ..api.routes import router as api_router
 from ..api.finance_routes import router as finance_router
+from ..api.saved_views import router as saved_views_router
+from ..api.budget_routes import router as budget_router
+from ..api.goal_routes import router as goal_api_router
+from ..api.insights import router as insights_api_router
+from ..api.manage import router as manage_api_router
+from ..api.queues import router as queues_api_router
+from ..api.structured_imports import router as structured_imports_api_router
+from ..api.reconciliation import router as reconciliation_api_router
+from ..api.review_routes import router as review_api_router
 from ..banking.auto_sync import run_auto_sync
 from ..banking.completion import run_link_completion
 from ..banking.rogers_mailbox import RogersMailbox, run_mailbox
@@ -24,6 +36,7 @@ from ..config import get_settings
 from ..db import engine, repo_embeddings
 from ..llm.warm import warm
 from ..workers.runner import run_worker
+from .match_review import MatchReviewRequired, match_review_response
 from .routes.account_groups import router as account_groups_router
 from .routes.actions import router as actions_router
 from .routes.activity_review import router as activity_review_router
@@ -151,6 +164,7 @@ def create_app() -> FastAPI:
     app.state.rogers_mailbox = RogersMailbox()
     app.add_middleware(ApiGuardMiddleware)
     app.add_middleware(RequestAuthorityMiddleware)
+    app.add_exception_handler(MatchReviewRequired, match_review_response)
     app.add_exception_handler(Exception, unhandled_error_response)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(account_groups_router)
@@ -159,7 +173,19 @@ def create_app() -> FastAPI:
     app.include_router(activity_review_router)
     app.include_router(backlog_router)
     app.include_router(api_router)
+    app.include_router(account_groups_api_router)
+    app.include_router(category_targets_api_router)
+    app.include_router(close_api_router)
     app.include_router(finance_router)
+    app.include_router(saved_views_router)
+    app.include_router(budget_router)
+    app.include_router(goal_api_router)
+    app.include_router(insights_api_router)
+    app.include_router(manage_api_router)
+    app.include_router(queues_api_router)
+    app.include_router(structured_imports_api_router)
+    app.include_router(reconciliation_api_router)
+    app.include_router(review_api_router)
     app.include_router(build_banking_router(banking, app.state.rogers_mailbox))
     app.include_router(chat_router)
     app.include_router(close_router)

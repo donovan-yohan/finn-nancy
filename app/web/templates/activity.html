@@ -5,7 +5,7 @@
 <header class="fn-page-head">
   <h1>Activity</h1>
   {% if review_saved %}<a class="btn btn-link" href="/activity">Back to Activity</a>
-  {% else %}<a class="btn btn-link" href="/txn/new">Add transaction</a>{% endif %}
+  {% elif not web_capture_read_only() %}<a class="btn btn-link" href="/txn/new">Add transaction</a>{% endif %}
 </header>
 {% if review_saved %}
 <p role="status">{{ 'Review saved.' if transactions else 'Activity changed since this review was saved.' }}</p>
@@ -32,7 +32,7 @@
       {% if private_filter_action %}action="{{ private_filter_action }}" method="post" hx-post="{{ private_filter_action }}"
       {% else %}action="/activity" method="get" hx-get="/transactions"{% endif %}
       hx-target="#tx" hx-swap="innerHTML"
-      hx-trigger="{% if not private_filter_action %}submit, {% endif %}change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms">
+      hx-trigger="{% if not private_filter_action %}submit, {% endif %}restoreFilters, change[event.target.type != 'search'] delay:150ms, input[event.target.type == 'search'] changed delay:400ms">
   <div class="tx-toolbar">
     <div class="tx-search-field">
       <label class="visually-hidden" for="activity-search">Search transactions</label>
@@ -137,6 +137,7 @@
   <h2>Activity could not load.</h2>
   <p>Your saved records have not changed. Check your connection, then retry.</p>
   <button class="btn btn-outline-secondary" id="activity-retry" type="button">Retry</button>
+  <a class="btn btn-outline-secondary" id="activity-reopen" hidden>Reopen saved view</a>
 </div>
 {% endif %}
 {% if not review_saved or transactions %}
@@ -152,6 +153,10 @@
 (function () {
   var form = document.querySelector('.tx-filters');
   var error = document.getElementById('activity-read-error');
+  var retry = document.getElementById('activity-retry');
+  var reopen = document.getElementById('activity-reopen');
+  var errorMessage = error.querySelector('p');
+  var retryMessage = errorMessage.textContent;
   var loading = document.getElementById('activity-loading');
   var target = document.getElementById('tx');
   if (location.hash === '#saved-views' && document.getElementById('saved-views')) document.getElementById('saved-views').open = true;
@@ -170,6 +175,73 @@
   var failedControl = null;
   var appendAnchor = null;
   var activeRead = null;
+  // A no-store fragment can prevent Back from restoring the live document.
+  // Remember positions only, never search text, signed fields or result HTML.
+  var applied = new FormData(form);
+  var initialFilters = new URLSearchParams(applied).toString();
+  var leaving = null;
+  // Let native form restoration carry only the filters that produced the
+  // displayed rows. A click need not navigate (e.g. a file download).
+  window.addEventListener('pagehide', function () {
+    if (!leaving) return;
+    history.replaceState({...history.state, activityReturn:leaving.position}, '');
+    for (var field of form.elements) {
+      if (!field.name || field.type === 'submit' || field.type === 'hidden') continue;
+      if (field.type === 'checkbox') field.checked = leaving.filters.has(field.name);
+      else field.value = leaving.filters.get(field.name) ?? '';
+    }
+    leaving = null;
+  });
+  var appends = 0;
+  var restoring = null;
+  target.addEventListener('click', function (event) {
+    var link = event.target.closest('.tx-row a, .tx-shortcuts a');
+    if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    var row = link.closest('.tx-row') || link.closest('.activity-row-actions').previousElementSibling;
+    var open = Array.from(target.querySelectorAll('.tx-row[open]'), function (item) { return item.id; });
+    leaving = {filters: applied, position: {appends, open, row:row.id, path:link.pathname,
+      pin:new URL(link.href).searchParams.get('original')}};
+  });
+  function restoreRows() {
+    var more = target.querySelector('.load-more');
+    if (more && appends < restoring.appends) { more.click(); return; }
+    var saved = restoring;
+    restoring = null;
+    saved.open.forEach(function (id) {
+      var item = document.getElementById(id);
+      if (item && target.contains(item)) item.open = true;
+    });
+    var row = document.getElementById(saved.row);
+    if (!row || !target.contains(row)) return;
+    var group = row.open ? row : row.nextElementSibling;
+    if (!row.open && !group?.matches('.activity-row-actions')) return;
+    var link = Array.from(group.querySelectorAll('a')).find(function (a) {
+      return a.pathname === saved.path && new URL(a.href).searchParams.get('original') === saved.pin;
+    });
+    if (link) { link.focus(); link.scrollIntoView({block:'center', behavior:'instant'}); }
+  }
+  window.addEventListener('pageshow', function (event) {
+    var saved = history.state?.activityReturn;
+    if (!saved) return;
+    history.replaceState({...history.state, activityReturn:null}, '');
+    if (event.persisted || performance.getEntriesByType('navigation')[0]?.type !== 'back_forward') return;
+    // Browser form restoration finishes after pageshow. Reuse the form's own
+    // GET or private POST and only the continuations returned by that read.
+    restoring = saved;
+    setTimeout(function () {
+      if (!restoring) return;
+      if (new URLSearchParams(new FormData(form)).toString() !== initialFilters) {
+        detachView();
+        htmx.trigger(form, 'restoreFilters');
+      } else restoreRows();
+    }, 0);
+  });
+  function cancelRestore(event) {
+    if (event.isTrusted) { restoring = null; leaving = null; }
+  }
+  document.addEventListener('pointerdown', cancelRestore);
+  document.addEventListener('keydown', cancelRestore);
+  form.addEventListener('input', cancelRestore);
   function owned(event) { return event.detail && (event.detail.target === target || target.contains(event.detail.target)); }
   function validateDates() {
     var from = form.elements.date_from, to = form.elements.date_to;
@@ -191,23 +263,37 @@
     error.hidden = true; loading.hidden = false;
     target.setAttribute('aria-busy', 'true');
   });
+  document.body.addEventListener('htmx:afterSwap', function (event) {
+    // Appends retain the filter set of their parent list, not a new draft.
+    if (event.detail.target === target) applied = event.detail.requestConfig.formData;
+  });
   document.body.addEventListener('htmx:afterRequest', function (event) {
     if (event.detail.xhr !== activeRead) return;
     loading.hidden = true; target.removeAttribute('aria-busy');
     error.hidden = Boolean(event.detail.successful);
     if (!error.hidden) {
+      restoring = null;
+      var view = failedControl.getAttribute('data-reopen-view');
+      var expired = Boolean(view && event.detail.xhr.status === 400);
+      retry.hidden = expired;
+      reopen.hidden = !expired;
+      if (expired) reopen.href = view;
+      errorMessage.textContent = expired ? 'Reopen this view to load the latest rows from the beginning.' : retryMessage;
       error.scrollIntoView({block:'nearest', behavior:'instant'});
-      document.getElementById('activity-retry').focus({preventScroll:true});
+      (expired ? reopen : retry).focus({preventScroll:true});
       appendAnchor = null;
     }
   });
-  document.body.addEventListener('htmx:afterSettle', function () {
-    if (!appendAnchor || !appendAnchor.isConnected) return;
-    var added = appendAnchor.nextElementSibling;
-    if (added && added.matches('.tx-row')) added.querySelector('summary').focus({preventScroll:true});
+  document.body.addEventListener('htmx:afterSettle', function (event) {
+    if (event.detail.xhr !== activeRead) return;
+    activeRead = null;
+    appends = appendAnchor ? appends + 1 : 0;
+    var added = appendAnchor && appendAnchor.nextElementSibling;
     appendAnchor = null;
+    if (restoring) restoreRows();
+    else if (added && added.matches('.tx-row')) added.querySelector('summary').focus({preventScroll:true});
   });
-  document.getElementById('activity-retry').addEventListener('click', function () {
+  retry.addEventListener('click', function () {
     if (failedControl && failedControl.matches('.load-more') && failedControl.isConnected) failedControl.click();
     else form.requestSubmit();
   });

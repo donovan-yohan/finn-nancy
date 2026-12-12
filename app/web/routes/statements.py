@@ -99,12 +99,12 @@ def _household_metrics(statement) -> list[dict]:
         ),
         _metric(
             "opening-liquid-position",
-            "Opening liquid position",
+            "Opening cash total",
             household.opening_liquid_position,
         ),
         _metric(
             "closing-liquid-position",
-            "Closing liquid position",
+            "Closing cash total",
             household.closing_liquid_position,
         ),
     ]

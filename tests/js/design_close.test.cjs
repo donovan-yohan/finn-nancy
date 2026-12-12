@@ -173,7 +173,7 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
           metrics.push(result);
           fs.writeFileSync(path.join(output, 'metrics.json'), JSON.stringify(metrics, null, 2));
         }
-        if ([390,1440].includes(width) && ['close-setup.html','close-frozen.html','statement-household.html'].includes(file)) {
+        if ([390,1440].includes(width) && ['close-setup.html','close-frozen.html','statement-household.html','statement-blocked-unsupported_currency.html'].includes(file)) {
           await cdp.eval("document.documentElement.dataset.bsTheme='light'; scrollTo(0,0)");
           const screenshot = await cdp.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
           fs.writeFileSync(path.join(output, file.replace('.html', '-' + width + '.png')), Buffer.from(screenshot.data, 'base64'));
@@ -194,7 +194,22 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
             assert.equal(editor.labeled, true);
           }
         }
+        if (file === 'close-frozen.html') {
+          const text = await cdp.eval("document.querySelector('main').innerText");
+          assert.match(text, /closed with exceptions/i);
+          assert.match(text, /Edits are locked/);
+          assert.match(text, /acknowledged · unresolved/);
+        }
+        if (file.startsWith('statement-blocked-')) {
+          assert.match(await cdp.eval("document.querySelector('main [role=alert]').innerText"), /No totals or exports/);
+          assert.equal(await cdp.eval(`document.querySelectorAll('.period-total-link, .period-export-actions').length`), 0);
+        }
         if (file === 'close-setup.html') {
+          await cdp.eval(`document.querySelector('#close-action a[href="#close-preparation"]').focus()`);
+          for (const type of ['keyDown', 'keyUp']) {
+            await cdp.call('Input.dispatchKeyEvent', {type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
+          }
+          await until(() => cdp.eval(`document.activeElement.id === 'close-preparation'`));
           const guard = await cdp.eval(`(() => {
             const form=document.querySelector('form[action="/close/signoff"]');
             form.querySelectorAll('[required]').forEach(e=>{e.type==='checkbox'?e.checked=true:e.value='Generated review';});
@@ -206,7 +221,7 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
                     prepareReady:!prepare.querySelector('button').disabled};
           })()`);
           assert.equal(guard.blocked, true);
-          assert.match(guard.message, /audited statement matrix/);
+          assert.match(guard.message, /Set statement requirements first/);
           assert.equal(guard.prepareReady, true);
         }
         if (file === 'close-frozen.html' || file === 'close-clean.html') {

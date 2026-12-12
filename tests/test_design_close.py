@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
-from app.db import engine, repo_period_policy
+from app.db import engine, repo_assertions, repo_period_policy
 from app.reporting.period_statements import (
     FrozenPeriodStatementIntegrityError,
     FrozenPeriodStatementUnavailable,
@@ -28,7 +28,7 @@ from tests.test_close_page import (
     _signoff_data,
     _waive_required_matrix,
 )
-from tests.test_period_statements import MONTH, _seed_golden_month
+from tests.test_period_statements import AS_OF, MONTH, _account, _document, _seed_golden_month
 
 
 class Element:
@@ -161,7 +161,11 @@ def test_close_foundation_preserves_preparation_policy_gate_and_matrix(app_env, 
     _guarded_form(root, "/close/prepare", {"actor", "reason", "confirm_prepare"})
     form = _guarded_form(root, "/close/signoff", {"actor", "reason", "confirm_close"})
     assert form.attrs["data-policy-blocked"] == "true"
-    assert "audited statement matrix first" in form.attrs["data-policy-blocked-reason"]
+    assert "Set statement requirements first" in form.attrs["data-policy-blocked-reason"]
+    assert one(root, id="statement-matrix-title").text == "Statements by account"
+    assert "Close inbox" not in root.text and "matrix" not in root.text.lower()
+    one(one(root, id="close-action"), "a", href="#close-preparation")
+    assert one(root, id="close-preparation").attrs["tabindex"] == "-1"
     matrix = one(root, "table")
     assert "table" in matrix.attrs["class"].split()
     assert len(matrix.find_all("th", scope="col")) == 5
@@ -271,6 +275,39 @@ def test_unknown_flow_remains_a_review_exception_not_sign_inferred(app_env, monk
     assert _guarded_form(root, "/close/signoff", {"actor", "reason", "confirm_close"}).attrs["data-policy-blocked"] == "true"
     assert client.post("/close/signoff", data=_signoff_data()).status_code == 400
     _save("close-unknown.html", response)
+
+
+@pytest.mark.parametrize('scope', ['empty', 'excluded', 'verified-zero'])
+def test_statement_cash_totals_require_a_contributing_account(empty_db, monkeypatch, scope):
+    with engine.write_tx(empty_db) as conn:
+        if scope != 'empty':
+            repo_assertions.record_assertion(
+                conn, account_id=_account(conn, 'Brokerage', 'investment'), asof_date=AS_OF,
+                asserted_cents=0, source_document_id=_document(conn, 'excluded.pdf'), statement_period=MONTH,
+            )
+        if scope == 'verified-zero':
+            repo_assertions.record_assertion(
+                conn, account_id=_account(conn, 'Cash', 'cash'), asof_date=AS_OF,
+                asserted_cents=0, source_document_id=_document(conn, 'verified.pdf'), statement_period=MONTH,
+            )
+    response = _client(empty_db, monkeypatch).get(f'/statements?month={MONTH}')
+    root = document(response)
+    for key in ('opening-liquid-position', 'closing-liquid-position'):
+        total = one(root, id=f'total-{key}')
+        panel = one(root, id=total.attrs['href'].removeprefix('#'))
+        assert panel.attrs['data-line-key'] == total.attrs['data-line-key']
+        assert one(panel, 'summary').text == 'Evidence IDs'
+        if scope != 'empty':
+            assert 'Brokerage' in one(root, id='liquid-policy').text
+            assert '1 account excluded from the cash total.' in panel.text
+        if scope == 'verified-zero':
+            assert one(total, 'strong').text == '$0.00'
+            assert one(panel, 'strong').text == '$0.00 CAD'
+        else:
+            assert one(total, 'strong').text == one(panel, 'strong').text == 'No verified cash total'
+            assert '$0.00' not in total.text + panel.text
+    assert one(one(root, id='total-income'), 'strong').text == '$0.00'
+    assert response.context['statement'].household.closing_liquid_position.cents == 0
 
 
 @pytest.mark.parametrize("account_scope", [False, True])

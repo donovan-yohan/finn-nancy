@@ -18,6 +18,14 @@ BROWSER_MODULES = [
     "tests/test_design_shell.py",
     "tests/test_budget_phone_browser.py",
     "tests/test_account_groups_browser.py",
+    "tests/test_close_statement_navigation.py",
+    "tests/test_feed_review_api.py",
+    "tests/test_goal_api.py",
+    "tests/test_goal_preview_browser.py",
+    "tests/test_ledger_ui.py",
+    "tests/test_manage_api.py",
+    "tests/test_recon_ui.py",
+    "tests/test_upload_ack_browser.py",
 ]
 
 
@@ -75,21 +83,36 @@ def test_ci_selects_packaged_chrome_only_for_mandatory_browser_modules(
     result = subprocess.run(
         [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         cwd=tmp_path,
-        env={"PATH": str(commands) + os.pathsep + os.defpath, "TMPDIR": str(tmp_path)},
+        env={"PATH": str(commands) + os.pathsep + os.defpath, "TMPDIR": str(tmp_path),
+             "SHARD": "2/4"},
         text=True, capture_output=True, timeout=10, check=False,
     )
     records = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     assert result.returncode == exit_code, result.stdout + result.stderr
     expected = [{
-        "tests": [f"--ignore={module}" for module in BROWSER_MODULES], "browser": None,
+        "tests": [*(f"--ignore={module}" for module in BROWSER_MODULES), "--ci-shard=2/4"],
+        "browser": None,
     }]
     if scenario in {"packaged", "version-failure", "browser-failure"}:
         expected.append({"browser_args": ["--version"]})
     if scenario in {"packaged", "browser-failure"}:
         expected.extend([
             {"diagnostic": True},
-            {"tests": BROWSER_MODULES, "browser": str(chrome)},
+            {"tests": [*BROWSER_MODULES, "--ci-shard=2/4", "-vv"], "browser": str(chrome)},
         ])
     if scenario == "packaged":
         expected.append({"completed": True})
     assert records == expected, "Keep all mandatory modules in the scoped phase and fail closed"
+
+
+def test_required_harness_rejects_incomplete_matrix():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert 'SHARD: ${{ strategy.job-index }}/${{ strategy.job-total }}' in workflow
+    join = workflow.split("\n  deterministic:\n", 1)[1]
+    assert "name: deterministic harness" in join
+    assert "needs: checks" in join and "if: always()" in join
+    assert "RESULT: ${{ needs.checks.result }}" in join
+    command = join.split("run: ", 1)[1].strip()
+    for result in ("success", "failure", "skipped", "cancelled", ""):
+        check = subprocess.run(["bash", "-eo", "pipefail", "-c", command], env={"RESULT": result})
+        assert (check.returncode == 0) == (result == "success")

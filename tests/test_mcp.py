@@ -60,6 +60,27 @@ def test_mcp_read_only_surface_has_no_mutation_tools(app_env):
         asyncio.run(server.call_tool("add_transaction", {}))
 
 
+def test_read_only_workspace_hides_mcp_writes_and_refuses_held_calls(app_env, make_jpeg, monkeypatch, tmp_path):
+    from app.accounting.contract import FlowKind
+    from app.config import get_settings
+    from app.mcp.server import add_transaction, build_server, ingest_document
+
+    monkeypatch.setenv('READ_ONLY', 'true')
+    get_settings.cache_clear()
+    with engine.read_conn(app_env) as conn:
+        before = list(conn.iterdump())
+    with pytest.raises(PermissionError, match='read.only'):
+        add_transaction(-1299, '2026-01-12', 'Generated', category='Restaurants', flow_kind=FlowKind.PURCHASE)
+    with pytest.raises(PermissionError, match='read.only'):
+        ingest_document('generated.jpg', base64.b64encode(make_jpeg()).decode('ascii'), 'image/jpeg')
+    assert not (tmp_path / 'data' / 'originals').exists()
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+    expected = _tool_names(build_server(read_only=True))
+    assert 'inspect_transaction' in expected
+    assert _tool_names(build_server()) == _tool_names(build_server(proposals=True)) == expected
+
+
 def test_mcp_ingest_document_files_receipt_e2e(app_env, make_jpeg, fake_llm):
     from app.mcp.server import ingest_document
 

@@ -6,21 +6,25 @@
 <div class="fn-nancy">
   <header class="fn-page-head">
     <h1>Budget</h1>
-    {{ role_link('View insights', '/insights', 'nancy') }}
+    {{ role_link('View insights', insights_href, 'nancy') }}
   </header>
 
-  <div class="nancy-sections">
+  {% if read_only %}<p>This workspace is read-only.</p>{% endif %}
+  <fieldset class="nancy-sections"{% if read_only %} disabled{% endif %}>
     <section class="nancy-section" aria-labelledby="expense-categories">
       <div class="nancy-section-head">
-        <h2 id="expense-categories">Expense categories</h2>
-        <p class="subtle">Actuals from {{ selected_month }}</p>
+        <div>
+          <h2 id="expense-categories">Usual monthly budget</h2>
+          <p class="subtle">Saving here won’t change one-month targets.</p>
+        </div>
+        <p class="subtle">Actuals from {{ selected_month }} · {{ currency }}</p>
       </div>
       {% if budget_rows %}
       <div class="table-responsive nancy-budget-region" role="region" aria-label="Monthly category budgets">
         <table class="table nancy-table nancy-budget-table" role="table" aria-label="Monthly category budgets">
           <thead role="rowgroup"><tr role="row">
             <th role="columnheader" scope="col">Category</th><th role="columnheader" scope="col">Owner</th>
-            <th role="columnheader" scope="col" class="money">Monthly target ($)</th><th role="columnheader" scope="col" class="money">Actual</th>
+            <th role="columnheader" scope="col" class="money">Usual ({{ currency }})</th><th role="columnheader" scope="col" class="money">Actual ({{ currency }})</th>
             <th role="columnheader" scope="col">Leisure</th><th role="columnheader" scope="col">Action</th>
           </tr></thead>
           <tbody role="rowgroup">
@@ -37,12 +41,17 @@
                 </select>
               </td>
               <td role="cell" class="money nancy-budget-target">
-                <label class="nancy-budget-label" for="target-{{ c.category_id }}">Monthly target ($)<span class="visually-hidden"> for {{ c.category_name }}</span></label>
+                <label class="nancy-budget-label" for="target-{{ c.category_id }}">Usual ({{ currency }})<span class="visually-hidden"> for {{ c.category_name }}</span></label>
                 <input class="form-control money-input" id="target-{{ c.category_id }}" form="budget-{{ c.category_id }}" name="amount" inputmode="decimal" value="{{ '%d.%02d'|format(c.budget_cents // 100, c.budget_cents % 100) }}">
               </td>
               <td role="cell" class="money nancy-budget-actual">
-                <span class="nancy-budget-label" aria-hidden="true">Actual</span>
-                <span class="nancy-budget-amount">{{ c.latest_actual_cents | money | replace(',', ',<wbr>') | safe }}</span>
+                <span class="nancy-budget-label" aria-hidden="true">Actual ({{ currency }})</span>
+                <span class="nancy-budget-amount">
+                  {% if c.actual_cents is none %}Check currency{% else %}
+                  {% set amount = c.actual_cents | money %}
+                  {{ (amount if currency in ('CAD', 'USD') else amount | replace('$', '')) | replace(',', ',<wbr>') | safe }}
+                  {% endif %}
+                </span>
               </td>
               <td role="cell">
                 <label class="fn-check" for="leisure-{{ c.category_id }}">
@@ -52,7 +61,7 @@
               </td>
               <td role="cell">
                 <button class="btn btn-outline-secondary" type="submit" form="budget-{{ c.category_id }}" aria-label="Save budget for {{ c.category_name }}">Save</button>
-                <form id="budget-{{ c.category_id }}" action="/categories/{{ c.category_id }}/budget" method="post"></form>
+                <form id="budget-{{ c.category_id }}" action="/categories/{{ c.category_id }}/budget?month={{ selected_month }}" method="post"></form>
               </td>
             </tr>
             {% endfor %}
@@ -70,7 +79,7 @@
         <span class="db-pill">Shared</span>
         {% for member in household_members %}<span class="db-pill">{{ member.name }}</span>{% endfor %}
       </div>
-      <form class="fn-actions nancy-inline" method="post" action="/categories/members">
+      <form class="fn-actions nancy-inline" method="post" action="/categories/members?month={{ selected_month }}">
         <div class="fn-field">
           <label class="form-label" for="member-name">Name</label>
           <input class="form-control" id="member-name" name="name" required>
@@ -81,14 +90,14 @@
 
     <section class="nancy-section" aria-labelledby="big-ticket-heading">
       <div class="nancy-section-head"><h2 id="big-ticket-heading">Big-ticket threshold</h2></div>
-      <form class="fn-actions nancy-inline" method="post" action="/categories/settings/big-ticket">
+      <form class="fn-actions nancy-inline" method="post" action="/categories/settings/big-ticket?month={{ selected_month }}">
         <div class="fn-field">
-          <label class="form-label" for="big-ticket-amount">Amount</label>
+          <label class="form-label" for="big-ticket-amount">Amount ({{ currency }})</label>
           <input class="form-control money-input" id="big-ticket-amount" name="amount" inputmode="decimal" value="{{ '%d.%02d'|format(big_ticket_threshold_cents // 100, big_ticket_threshold_cents % 100) }}">
         </div>
         <button class="btn btn-nancy" type="submit">Save threshold</button>
       </form>
     </section>
-  </div>
+  </fieldset>
 </div>
 {% endblock %}

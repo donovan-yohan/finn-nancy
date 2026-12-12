@@ -101,7 +101,33 @@ def search_transactions(*, q: str | None = None, account_id: int | None = None,
     return {"rows": rows, "next_cursor": next_cursor}
 
 
-def transaction_detail(transaction_id: int) -> dict:
+def transaction_edit_pin(conn, txn, splits) -> str:
+    """Bind the editor to this lifetime and the transaction and splits it displayed."""
+    life = conn.execute(
+        "SELECT incarnation, revision FROM activity_subject_incarnations WHERE transaction_id=?",
+        (txn["id"],),
+    ).fetchone()
+    if life is None:
+        raise LookupError("transaction identity unavailable")
+    digest = state_digest({"revision": life["revision"], "transaction": dict(txn),
+                           "splits": [dict(split) for split in splits]})
+    return f"{life['incarnation']}.{digest}"
+
+
+def _editor(conn, txn: dict, splits: list[dict]) -> dict:
+    """Ordinary editor only. Never offer an override or a proposal approval."""
+    if get_settings().read_only:
+        return {"href": None, "fields": [], "blocked_by": "read_only"}
+    if repo_close.is_month_locked(conn, txn["posted_on"][:7]):
+        return {"href": None, "fields": [], "blocked_by": "closed_period"}
+    fields = ["posted_on", "description", "counterparty", "notes"]
+    if txn["source"] != "opening" and len(splits) == 1:
+        fields.extend(("amount", "category_id", "flow_kind"))
+    pin = transaction_edit_pin(conn, txn, splits)
+    return {"href": f"/txn/{txn['id']}/edit?txn_pin={pin}", "fields": fields, "blocked_by": None}
+
+
+def transaction_detail(transaction_id: int, *, include_editor: bool = False) -> dict:
     _validate_id(transaction_id)
     with engine.read_conn(get_settings().db_path) as conn:
         conn.execute("BEGIN")
@@ -113,7 +139,8 @@ def transaction_detail(transaction_id: int) -> dict:
             "SELECT * FROM v_expense_resolution_status WHERE transaction_id=? ORDER BY transaction_split_id",
             (transaction_id,),
         )]
-        return {**state["transaction"], "currency": state["account"]["currency"],
+        editor = {"edit": _editor(conn, state["transaction"], state["splits"])} if include_editor else {}
+        return {**state["transaction"], **editor, "currency": state["account"]["currency"],
                 "splits": state["splits"], "evidence": {
                     **{k: v for k, v in state.items() if k not in {"transaction", "account", "splits", "bank_source_state"}},
                     "bank_source_state": [project_category(dict(row)) for row in state["bank_source_state"]],

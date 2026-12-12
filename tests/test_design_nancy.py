@@ -74,7 +74,7 @@ def _capture(name, html):
 
 
 def _post(client, action, data):
-    response = client.post(action, data=data, follow_redirects=False)
+    response = client.post(action, data=data, headers={"Origin": str(client.base_url).rstrip('/')}, follow_redirects=False)
     assert response.status_code == 303
     return response
 
@@ -83,8 +83,8 @@ def _post(client, action, data):
     ("/insights?month=2026-03", "Insights", "insights"),
     ("/categories", "Budget", "budget"),
     ("/goals?month=2026-03", "Goals", "goals"),
-    ("/goals/close?month=2026-03", "Goal close", "goals-close"),
-    ("/chat", "Namako", "chat-disabled"),
+    ("/goals/close?month=2026-03", "Preview funding", "goals-close"),
+    ("/chat", "Ask Nancy", "chat-disabled"),
 ])
 def test_foundation_routes_preserve_native_controls(client, route, title, name):
     response = client.get(route)
@@ -113,7 +113,8 @@ def test_insights_and_budget_links_name_the_work_at_their_destination(client):
     insights = Document(client.get("/insights?month=2026-03").text).root
     current, = insights.all("nav", **{"aria-label": "primary"})[0].all("a", **{"aria-current": "page"})
     assert current.text == "Insights" and "fn-nancy" in current.attrs["class"].split()
-    for label, href, role in [("Edit usual budget", "/categories", "nancy"),
+    assert insights.all("nav", **{"aria-label": "More destinations"})[0].all("a", href="/categories?month=2026-03")
+    for label, href, role in [("Edit usual budget", "/categories?month=2026-03", "nancy"),
                               ("View statement", "/statements?month=2026-03", "finn")]:
         link, = [a for a in insights.all("a", href=href) if a.text == label]
         assert f"fn-link-{role}" in link.attrs["class"].split()
@@ -121,11 +122,11 @@ def test_insights_and_budget_links_name_the_work_at_their_destination(client):
     current, = budget.all("nav", **{"aria-label": "More destinations"})[0].all("a", **{"aria-current": "page"})
     assert current.text == "Budget" and current.attrs["href"] == "/categories"
     assert "fn-nancy" in current.attrs["class"].split()
-    link, = [a for a in budget.all("a", href="/insights") if a.text == "View insights"]
+    link, = [a for a in budget.all("a", href="/insights?month=2026-03") if a.text == "View insights"]
     assert "fn-link-nancy" in link.attrs["class"].split()
-    threshold, = budget.all("form", action="/categories/settings/big-ticket")[0].all("button")
+    threshold, = budget.all("form", action="/categories/settings/big-ticket?month=2026-03")[0].all("button")
     assert threshold.text == "Save threshold" and "btn-nancy" in threshold.attrs["class"].split()
-    owner, = budget.all("form", action="/categories/members")[0].all("button")
+    owner, = budget.all("form", action="/categories/members?month=2026-03")[0].all("button")
     assert owner.text == "Add owner" and "btn-outline-secondary" in owner.attrs["class"].split()
 
 
@@ -137,7 +138,7 @@ def test_budget_forms_keep_external_form_ownership_and_round_trip(client, app_en
     doc = Document(page.text).root
     row = doc.all("tr", id="category-5")[0]
     form = row.all("form")[0]
-    assert form.attrs == {"id": "budget-5", "action": "/categories/5/budget", "method": "post"}
+    assert form.attrs == {"id": "budget-5", "action": "/categories/5/budget?month=2026-03", "method": "post"}
     assert {n.attrs["name"] for n in row.all("input") + row.all("select")} == {"owner_member_id", "amount", "is_leisure"}
     assert all(n.attrs["form"] == "budget-5" for n in row.all("input") + row.all("select") + row.all("button"))
     _post(client, form.attrs["action"], {"owner_member_id": owner, "amount": "150.01", "is_leisure": "1"})
@@ -180,18 +181,23 @@ def test_split_contributions_are_not_replaced_by_transaction_amount(client, app_
 def test_goal_create_edit_pause_and_allocation_sources(client, app_env):
     _post(client, "/categories/5/budget", {"amount": "150.00", "owner_member_id": "shared"})
     form = {"name": "Generated exact goal", "kind": "payoff", "target": "200.01", "monthly_contribution": "50.01", "start_month": "2026-03", "target_month": "2026-06", "linked_category_id": "5", "linked_transaction_id": "", "auto_fund": "1", "notes": "Generated notes", "priority": "1", "brand_owner": "nancy", "color": "#bc4700"}
-    _post(client, "/goals", form)
-    with engine.read_conn(app_env) as conn:
-        goal_id = conn.execute("SELECT id FROM goals WHERE name=?", (form["name"],)).fetchone()[0]
+    created = _post(client, "/goals", form)
+    goal_id = int(created.headers["location"].split("#goal-")[1])
     edit = client.get(f"/goals/{goal_id}/edit?month=2026-03")
     doc = Document(edit.text).root
     editor = doc.all("form", action=f"/goals/{goal_id}")[0]
-    assert {n.attrs["name"] for n in editor.all("input") + editor.all("select") + editor.all("textarea")} == set(form)
-    _post(client, f"/goals/{goal_id}", {**form, "notes": "Updated generated notes"})
-    _post(client, "/goals/close", {"month": "2026-03"})
+    hidden = {n.attrs["name"]: n.attrs["value"] for n in editor.all("input", type="hidden")}
+    assert set(hidden) == {"month", "revision", "auto_fund_present"}
+    assert hidden["month"] == "2026-03" and hidden["auto_fund_present"] == "1" and hidden["revision"]
+    assert {n.attrs["name"] for n in editor.all("input") + editor.all("select") + editor.all("textarea")} == set(form) | set(hidden)
+    saved = _post(client, f"/goals/{goal_id}", {**form, **hidden, "notes": "Updated generated notes"})
+    assert saved.headers["location"] == f"/goals?month=2026-03#goal-{goal_id}"
+    preview = Document(client.get("/goals/close?month=2026-03").text).root
+    apply, = preview.all("form", action="/goals/close", method="post")
+    _post(client, "/goals/close", {n.attrs["name"]: n.attrs["value"] for n in apply.all("input")})
     page = client.get("/goals/close?month=2026-03")
     doc = Document(page.text).root
-    row = next(n for n in doc.all("tr") if form["name"] in n.text)
+    row = next(n for n in doc.all("article") if form["name"] in n.text)
     assert "$50.01" in row.text and "Restaurants" in row.text
     with engine.read_conn(app_env) as conn:
         review = next(n for n in repo_goals.close_review_rows(conn, "2026-03") if n["id"] == goal_id)
@@ -199,7 +205,9 @@ def test_goal_create_edit_pause_and_allocation_sources(client, app_env):
         assert conn.execute("SELECT notes FROM goals WHERE id=?", (goal_id,)).fetchone()[0] == "Updated generated notes"
     _capture("goals-close-applied", page.text)
     _capture("goal-edit", edit.text)
-    _post(client, f"/goals/{goal_id}/status", {"status": "paused"})
+    action = f"/goals/{goal_id}/status"
+    pause, = Document(client.get("/goals?month=2026-03").text).root.all("form", action=action)
+    _post(client, action, {n.attrs["name"]: n.attrs["value"] for n in pause.all("input")})
     assert "Activate" in client.get("/goals?month=2026-03").text
     with engine.read_conn(app_env) as conn:
         assert conn.execute("SELECT status FROM goals WHERE id=?", (goal_id,)).fetchone()[0] == "paused"
@@ -212,9 +220,12 @@ def test_goals_and_activity_render_peer_actions_and_link_existing_evidence(clien
         conn.execute("""INSERT INTO goals(name,kind,target_cents,start_month)
                      VALUES ('Generated unlinked goal','savings_target',10000,'2026-03')""")
     goals = Document(client.get("/goals?month=2026-03").text).root
-    handoffs = goals.all("a", href="/txn/3/edit")
+    assert not goals.all("a", href="/txn/3/edit")
+    handoffs = [link for link in goals.all("a") if link.text == "Open linked transaction"]
     assert len(handoffs) == 1 and "fn-link-finn" in handoffs[0].attrs["class"].split()
-    assert client.get(handoffs[0].attrs["href"]).status_code == 200
+    detail = client.get(handoffs[0].attrs["href"])
+    assert detail.status_code == 200 and "Linked transaction" in detail.text
+    assert "/txn/3/edit?" in detail.text and "Save transaction" not in detail.text
     goal_actions = {button.text.strip(): button.attrs.get("class", "").split() for button in goals.all("button")}
     assert "btn-nancy" in goal_actions["Create goal"]
     activity = Document(client.get("/activity").text).root
@@ -337,7 +348,7 @@ def test_planning_evidence_links_keep_partial_scope_and_absent_lines(client, app
         for transaction in card["transaction_ids"]:
             assert article.all("a", href=f"/txn/{transaction}/edit")
         for category in card["category_ids"]:
-            assert article.all("a", href=f"/categories#category-{category}")
+            assert article.all("a", href=f"/categories?month=2026-06#category-{category}")
         if not card["statement_line_ids"]:
             assert "Statement lines" not in article.text
     _capture("insights-planning-evidence", page.text)

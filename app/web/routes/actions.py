@@ -6,10 +6,11 @@ import sqlite3
 from datetime import date
 from typing import TypedDict
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...actions import get_handler
+from ...actions.stubs import StubHandler
 from ...config import get_settings
 from ...db import (
     engine,
@@ -20,10 +21,17 @@ from ...db import (
     repo_labels,
     repo_ledger,
     repo_merchant_knowledge,
+    repo_period_policy,
 )
 from ..templating import templates
 
-router = APIRouter()
+
+def _require_writable_actions(request: Request) -> None:
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and get_settings().read_only:
+        raise HTTPException(403, "read_only")
+
+
+router = APIRouter(dependencies=[Depends(_require_writable_actions)])
 
 
 def _first_day_next_month(today: date | None = None) -> str:
@@ -168,28 +176,31 @@ def _record_recategorization_label(
 
 def _recategorization_transaction_id(proposal: dict, detail: dict | None = None) -> int | None:
     for payload in (detail or {}, proposal.get("revert") or {}, proposal.get("payload") or {}):
-        try:
-            return int(payload["transaction_id"])
-        except (KeyError, TypeError, ValueError):
-            continue
+        if isinstance(payload, dict) and "transaction_id" in payload:
+            return _read_reference_id(payload["transaction_id"])
     return None
 
 
-def _annotate_locked_month(conn: sqlite3.Connection, proposal: dict) -> None:
-    """Tag a recategorization proposal with the closed month it would edit, if any.
-
-    Drives the override affordance in the UI: a proposal whose transaction sits in a
-    closed month needs an explicit, audited override to apply or revert.
-    """
-    proposal["locked_month"] = None
+def _locked_month(conn: sqlite3.Connection, proposal: dict) -> str | None:
     if proposal.get("kind") != "recategorization":
-        return
+        return None
     transaction_id = _recategorization_transaction_id(proposal)
     if transaction_id is None:
-        return
+        return None
     month = repo_close.transaction_month(conn, transaction_id)
-    if month is not None and repo_close.is_month_locked(conn, month):
-        proposal["locked_month"] = month
+    return month if month and repo_close.is_month_locked(conn, month) else None
+
+
+def _annotate_locked_month(conn: sqlite3.Connection, proposal: dict) -> None:
+    month = _locked_month(conn, proposal)
+    proposal["locked_month"] = month
+    proposal["can_override"] = month is not None and repo_period_policy.get_state(conn, month) is not None
+
+
+def _require_open_proposal(conn: sqlite3.Connection, proposal: dict) -> None:
+    # Only applying the original or reverting it can reopen via the ledger guard.
+    if month := _locked_month(conn, proposal):
+        raise ValueError(f"{month} is closed. Reopen it before changing the proposal.")
 
 
 class RecategorizationConsequence(TypedDict):
@@ -269,19 +280,75 @@ def _recategorization_consequence(
     return consequence
 
 
+def annotate_approval(conn: sqlite3.Connection, proposal: dict) -> None:
+    """Share the observed split, target and lock between both queue readers."""
+    if proposal["kind"] == "recategorization":
+        proposal["consequence"] = _recategorization_consequence(conn, proposal["payload"])
+    _annotate_locked_month(conn, proposal)
+
+
+def approval_forms(conn: sqlite3.Connection, proposal: dict, *, include_edit: bool = True) -> dict[str, str]:
+    """Check the two approval submissions independently, without applying either."""
+    if proposal.get("consequence", {}).get("unavailable"):
+        return {}
+    if proposal["locked_month"] and not proposal["can_override"]:
+        return {}
+    kind = proposal["kind"]
+    try:
+        handler = get_handler(kind)
+        if isinstance(handler, StubHandler):
+            return {}
+        # The writer normalizes the original even for an edited approval.
+        current = repo_actions.normalize_payload(kind, proposal["payload"])
+    except (ValueError, OverflowError):
+        return {}
+
+    path = f"/actions/{proposal['id']}/approve"
+    forms = {}
+    try:
+        handler.validate(conn, current)
+        forms["approve"] = path
+    except (ValueError, OverflowError):
+        pass  # A replacement may still validate. Never expose validation details here.
+
+    if not include_edit or proposal["locked_month"]:
+        return forms
+    if kind == "recategorization":
+        # A single expense candidate covers even the expense-only flows. Preserve
+        # the exact split, digest and source checks; never pick a value for the user.
+        candidate = conn.execute(
+            "SELECT id FROM categories WHERE id<>? ORDER BY kind<>'expense', id LIMIT 1",
+            (proposal["consequence"]["target"]["id"],),
+        ).fetchone()
+        if not candidate:
+            return forms
+        edited = _edited_payload(proposal, to_category_id=candidate["id"], decision=None)
+    elif kind == "subscription_label":
+        choice = next((key for key in repo_budgets.SUBSCRIPTION_WATCHLIST_DECISIONS
+                       if key != current.get("decision")), None)
+        if not choice:
+            return forms
+        edited = _edited_payload(proposal, to_category_id=None, decision=choice)
+    else:
+        return forms
+    try:
+        handler.validate(conn, repo_actions.normalize_payload(kind, edited))
+        forms["edit-approve"] = path
+    except (ValueError, OverflowError):
+        pass
+    return forms
+
+
 @router.get("/actions", response_class=HTMLResponse)
 def actions_queue(request: Request):
     settings = get_settings()
     with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
+        conn.execute("BEGIN")
         proposals = repo_actions.list_proposals(conn)
         _payload_items(proposals)
         for proposal in proposals:
-            if proposal["kind"] == "recategorization":
-                proposal["consequence"] = _recategorization_consequence(conn, proposal["payload"])
-                if _read_reference_id(proposal["payload"].get("transaction_id")) is None:
-                    proposal["locked_month"] = None
-                    continue
-            _annotate_locked_month(conn, proposal)
+            annotate_approval(conn, proposal)
+            proposal["forms"] = {} if settings.read_only else approval_forms(conn, proposal)
         categories = conn.execute("SELECT * FROM categories ORDER BY kind, name").fetchall()
         line_months = _statement_line_months(conn, proposals)
     return templates.TemplateResponse(
@@ -289,6 +356,7 @@ def actions_queue(request: Request):
         "approvals.html",
         {
             "mode": "queue",
+            "read_only": settings.read_only,
             "proposals": proposals,
             "categories": categories,
             "line_months": line_months,
@@ -326,6 +394,7 @@ def approve_action(
             new_payload = repo_actions.normalize_payload(proposal["kind"], new_payload)
             edited = new_payload != current_payload
             if edited:
+                _require_open_proposal(conn, proposal)
                 repo_actions.edit_payload(conn, proposal_id, new_payload)
                 proposal = _proposal_or_404(conn, proposal_id)
                 payload = proposal["payload"]
@@ -362,6 +431,12 @@ def approve_action(
                 detail={"apply": result.get("detail", {}), "noop": bool(result.get("noop"))},
                 actor="user",
             )
+    except sqlite3.IntegrityError as exc:
+        # An edit updates the proposal before apply reaches the transaction guard.
+        if (exc.sqlite_errorname != "SQLITE_CONSTRAINT_TRIGGER"
+                or str(exc) != "period policy rejects write to closed period"):
+            raise
+        raise HTTPException(400, "Cannot edit a proposal in a closed period") from None
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
     except NotImplementedError as exc:
@@ -377,6 +452,7 @@ def reject_action(proposal_id: int, feedback: str = Form("")):
     try:
         with engine.write_tx(settings.db_path) as conn:
             proposal = _proposal_or_404(conn, proposal_id)
+            _require_open_proposal(conn, proposal)
             claim_id = _merchant_resolution_claim_id(proposal)
             repo_actions.reject(conn, proposal_id, feedback=feedback, actor="user")
             if claim_id is not None:
@@ -399,6 +475,7 @@ def request_evidence_action(proposal_id: int, feedback: str = Form("")):
     settings = get_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
+            _require_open_proposal(conn, _proposal_or_404(conn, proposal_id))
             repo_actions.request_evidence(conn, proposal_id, feedback=feedback, actor="user")
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
@@ -412,6 +489,7 @@ def snooze_action(proposal_id: int, snoozed_until: str = Form("")):
     settings = get_settings()
     try:
         with engine.write_tx(settings.db_path) as conn:
+            _require_open_proposal(conn, _proposal_or_404(conn, proposal_id))
             repo_actions.snooze(
                 conn,
                 proposal_id,
@@ -470,6 +548,7 @@ def action_audit(request: Request, proposal_id: int):
         "approvals.html",
         {
             "mode": "audit",
+            "read_only": settings.read_only,
             "proposal": proposal,
             "audit_rows": trail,
             "line_months": line_months,

@@ -36,6 +36,7 @@ from app.reconcile import apply as reconcile_apply
 from app.reconcile import positive_flows
 from app.reconcile.engine import reconcile_document
 from app.web.routes.review import router as review_router
+from tests.test_design_evidence import Forms
 
 
 PACK_PATH = Path(__file__).parent / "fixtures" / "accounting" / "golden_month.json"
@@ -604,9 +605,14 @@ def golden_ledger(empty_db, tmp_path, monkeypatch, make_jpeg):
     )
     assert needs_review["status"] == "needs_review"
     extraction_id = int(needs_review["extraction_id"])
-    response = _review_client().post(
-        f"/review/{extraction_id}/approve",
+    client = _review_client()
+    action = f"/review/{extraction_id}/approve"
+    forms = Forms(client.get("/review").raise_for_status().text)
+    assert forms.at(action)["fields"]["total"]["value"] == "20.00"
+    response = client.post(
+        action,
         data={
+            "receipt_token": forms.receipt_token(action),
             "merchant": "Synthetic Books",
             "purchased_on": "2026-06-18",
             "total": "23.00",

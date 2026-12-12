@@ -1,13 +1,17 @@
 """Review queue: approve, fix, or reject staged extractions awaiting human review."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from ...accounting.contract import currency_review_reason
+from ...api.authority import is_api_request
+from ...banking.receipts import ReceiptComparison, StaleReceiptCandidates, receipt_comparison
 from ...config import get_settings
 from ...db import (
     engine,
@@ -22,6 +26,7 @@ from ...db import (
     repo_statement_reviews,
     repo_statements,
     repo_structured_imports,
+    views,
 )
 from ...db.repo_merchant_knowledge import Evidence
 from ...ingest.extract.statement import checksum_ok
@@ -30,12 +35,19 @@ from ...ingest.schemas import ExtractedReceipt, ExtractedStatement
 from ...ingest.storage import blob_abspath
 from ...reconcile.descriptor_normalization import DescriptorNormalizationError
 from ..forms import dollars_to_cents
+from ..match_review import MatchReviewRequired
 from ..processing import ProcessingPage, file_key, review_target
 from ..templating import templates
 from .manage import ACCOUNT_KINDS
 from .structured_imports import render_import_detail
 
-router = APIRouter()
+
+def _require_writable_review(request: Request) -> None:
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and get_settings().read_only:
+        raise HTTPException(403, "read_only")
+
+
+router = APIRouter(dependencies=[Depends(_require_writable_review)])
 
 
 def _statement_redirect(doc_id: int, notice: str = "") -> RedirectResponse:
@@ -76,19 +88,31 @@ def _statement_reason(conn, parsed: ExtractedStatement) -> str:
     return "review_requested"
 
 
-def _queue_items(conn, docs=None) -> list[dict]:
+def _queue_items(conn, docs=None, *, preview: ReceiptComparison | None = None) -> list[dict]:
     if docs is None:
         docs = conn.execute(
             "SELECT * FROM source_documents WHERE status='needs_review' ORDER BY created_at DESC, id DESC"
         ).fetchall()
     items = []
     for doc in docs:
-        extraction = conn.execute(
-            """SELECT * FROM ingest_extractions
-               WHERE source_document_id=? AND review_status='pending'
-               ORDER BY id DESC LIMIT 1""",
-            (doc["id"],),
-        ).fetchone()
+        receipt_token = None
+        original_href = f"/review/doc/{doc['id']}/file"
+        if doc["kind"] == "receipt":
+            doc = repo_documents.processing_document(conn, doc["id"])
+            target = review_target(doc)
+            original_href = views.original_href(doc["id"], doc["sha256"])
+            extraction = None
+            if target and target.kind == "receipt" and original_href:
+                receipt_token = target.key
+                extraction = {"id": doc["extraction_id"], "doc_kind": doc["doc_kind"],
+                              "extracted_json": doc["extracted_json"]}
+        else:
+            extraction = conn.execute(
+                """SELECT * FROM ingest_extractions
+                   WHERE source_document_id=? AND review_status='pending'
+                   ORDER BY id DESC LIMIT 1""",
+                (doc["id"],),
+            ).fetchone()
         receipt = None
         statement = None
         statement_review = None
@@ -108,17 +132,13 @@ def _queue_items(conn, docs=None) -> list[dict]:
                     receipt = ExtractedReceipt.model_validate_json(extraction["extracted_json"])
             except ValueError:
                 pass
-        bank_receipt_candidates = []
-        if receipt is not None and receipt.currency == get_settings().home_currency:
-            from ...reconcile.feed import receipt_candidates
-            try:
-                bank_receipt_candidates = receipt_candidates(conn,
-                    amount_cents=-abs(receipt.total_cents), posted_on=receipt.purchased_on,
-                    home_currency=get_settings().home_currency)
-            except ValueError:
-                pass
+        comparison = preview or ReceiptComparison()
         similar_transactions = []
-        if receipt is not None:
+        if receipt is not None and preview is None:
+            settings = get_settings()
+            comparison = receipt_comparison(
+                conn, extraction["extracted_json"], settings.home_currency,
+                writable=bool(receipt_token) and not settings.read_only, receipt_token=receipt_token)
             query = " ".join(
                 part
                 for part in (
@@ -138,13 +158,18 @@ def _queue_items(conn, docs=None) -> list[dict]:
                 "doc": doc,
                 "extraction": extraction,
                 "receipt": receipt,
+                "receipt_token": receipt_token,
+                "original_href": original_href,
                 "statement": statement,
                 "statement_review": statement_review,
+                "locked_month": repo_statement_reviews.locked_review_month(conn, statement_review)
+                if statement_review is not None else None,
                 "structured_import": structured_import,
                 "reason": reason,
                 "triage": repo_documents.triage_note(doc),
                 "similar_transactions": similar_transactions,
-                "bank_receipt_candidates": bank_receipt_candidates,
+                "bank_receipt_candidates": comparison.candidates or [],
+                "candidate_revision": comparison.candidate_revision,
                 "capture_provenance": repo_captures.provenance_for_document(
                     conn, int(doc["id"])
                 ),
@@ -157,6 +182,7 @@ def _queue_items(conn, docs=None) -> list[dict]:
 def review_queue(request: Request):
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")  # Keep previews, form tokens and editable fields on the same snapshot.
         return _render_review(request, conn, _queue_items(conn))
 
 
@@ -168,6 +194,7 @@ def _render_review(request, conn, items, processing_back=None):
         "review.html",
         {
             "items": items,
+            "read_only": get_settings().read_only,
             "categories": categories,
             "accounts": accounts,
             "account_kinds": sorted(ACCOUNT_KINDS),
@@ -197,12 +224,13 @@ def processing_review(request: Request, doc_id: int, selection: str, page: Proce
             except (ValueError, OSError):
                 pass  # The selected preview or its original changed or disappeared.
     return templates.TemplateResponse(request, "review.html", {
+        "read_only": get_settings().read_only,
         "processing_back": back, "active": "more", "brand": "finn", "items": [],
     }, status_code=404 if doc is None else 409)
 
 
 @router.get("/review/doc/{doc_id}/file")
-def review_doc_file(doc_id: int):
+def review_doc_file(doc_id: int, original: Annotated[list[str] | None, Query()] = None):
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
         doc = repo_documents.get_document(conn, doc_id)
@@ -217,7 +245,19 @@ def review_doc_file(doc_id: int):
         raise HTTPException(status_code=404)
     if not resolved.is_file():
         raise HTTPException(status_code=404)
-    return FileResponse(resolved, media_type=doc["mime_type"] or "application/octet-stream")
+    media_type = doc["mime_type"] or "application/octet-stream"
+    if original is None:
+        return FileResponse(resolved, media_type=media_type)
+    if original != [views.original_pin(doc_id, doc["sha256"])]:
+        raise HTTPException(status_code=404)
+    # FileResponse would reopen the path after verification. Send only the bytes checked.
+    try:
+        data = resolved.read_bytes()
+    except OSError:
+        raise HTTPException(status_code=404) from None
+    if hashlib.sha256(data).hexdigest() != doc["sha256"]:
+        raise HTTPException(status_code=404)
+    return Response(data, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/review/statement/{doc_id}", response_class=HTMLResponse)
@@ -261,6 +301,8 @@ def _render_statement(request, conn, doc_id, *, notice="", processing_back=None)
         "statement_review.html",
         {
             "doc": doc,
+            "workspace_read_only": get_settings().read_only,
+            "locked_month": repo_statement_reviews.locked_review_month(conn, detail["review"]),
             "detail": detail,
             "review": detail["review"],
             "pages": detail["pages"],
@@ -278,19 +320,38 @@ def _render_statement(request, conn, doc_id, *, notice="", processing_back=None)
     )
 
 
+def _require_current_receipt(conn, extraction, receipt_token):
+    # SQLite can reuse both IDs. Processing's selection key also binds the
+    # original digest, storage reference and exact latest pending extraction.
+    doc = repo_documents.processing_document(conn, extraction["source_document_id"])
+    target = review_target(doc) if doc is not None else None
+    if (not target or target.kind != "receipt" or doc["extraction_id"] != extraction["id"]
+            or not views.original_pin(doc["id"], doc["sha256"]) or receipt_token != [target.key]):
+        raise HTTPException(409, "Receipt changed or missing review token. Review the original again.")
+    return doc, target.key
+
+
 @router.post("/review/{extraction_id}/attach")
 def attach_receipt_review(
     extraction_id: int,
     transaction_id: int = Form(...),
     reason: str = Form(...),
+    receipt_token: Annotated[list[str] | None, Form()] = None,
 ):
     from ...banking.client import BankingError
+    from ...banking.receipts import attachment_terms
     from ...db import repo_period_policy
     from ...reconcile.feed import attach_receipt
     settings = get_settings()
-    if settings.read_only:
-        raise HTTPException(403, 'read_only')
     with engine.write_tx(settings.db_path) as conn:
+        extraction = conn.execute(
+            "SELECT * FROM ingest_extractions WHERE id=?", (extraction_id,)
+        ).fetchone()
+        # For settled extractions the service can only replay an exact attachment or refuse.
+        if extraction is not None and extraction["review_status"] == "pending":
+            _require_current_receipt(conn, extraction, receipt_token)
+            if not attachment_terms(extraction["extracted_json"]):
+                raise HTTPException(409, "invalid_receipt_extraction")
         try:
             attach_receipt(conn, extraction_id=extraction_id, transaction_id=transaction_id,
                 operation_key=f'receipt:{extraction_id}:attach', reason=reason,
@@ -298,6 +359,51 @@ def attach_receipt_review(
         except (BankingError, repo_period_policy.PeriodPolicyError) as exc:
             raise HTTPException(409, str(exc)) from exc
     return RedirectResponse('/review', status_code=303)
+
+
+@router.post("/review/{extraction_id}/preview-purchases")
+def preview_receipt(
+    request: Request,
+    extraction_id: int,
+    purchased_on: str = Form(...),
+    total: str = Form(...),
+    receipt_token: Annotated[list[str] | None, Form()] = None,
+    merchant: str = Form(""),
+    category_name: str = Form(""),
+    account_id: str = Form(""),
+):
+    """Recheck edited terms without changing the extraction or carrying over consent."""
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
+        extraction = conn.execute(
+            "SELECT * FROM ingest_extractions WHERE id=?", (extraction_id,)
+        ).fetchone()
+        if extraction is None:
+            raise HTTPException(409, "Receipt no longer available for review.")
+        doc, selection = _require_current_receipt(conn, extraction, receipt_token)
+        base = ExtractedReceipt.model_validate_json(extraction["extracted_json"])
+        draft = base.model_copy(update={
+            "purchased_on": purchased_on, "total_cents": dollars_to_cents(total),
+            "merchant": merchant, "category_guess": category_name,
+        })
+        comparison = receipt_comparison(conn, draft.model_dump_json(), settings.home_currency,
+                                        writable=True, receipt_token=selection)
+        if comparison.candidates is None:
+            raise HTTPException(400, "Check the date, positive total and home currency.")
+        # Attachment still uses the immutable extraction, not these draft terms.
+        if is_api_request(request):
+            return JSONResponse({
+                "extraction_id": extraction_id, "receipt_token": selection,
+                "total_cents": draft.total_cents, "purchased_on": purchased_on, "currency": draft.currency,
+                "candidates": [dict(row, can_attach=False) for row in comparison.candidates],
+                "candidate_revision": comparison.candidate_revision,
+            }, headers={"Cache-Control": "no-store"})
+        item, = _queue_items(conn, [doc], preview=comparison)
+        item.update(draft=draft, draft_account=account_id)
+        response = _render_review(request, conn, [item])
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
 
 @router.post("/review/{extraction_id}/approve")
@@ -310,6 +416,8 @@ def approve(
     account_id: str = Form(""),
     acknowledge_separate_purchase: bool = Form(False),
     separate_purchase_reason: str = Form(""),
+    candidate_revision: Annotated[list[str] | None, Form()] = None,
+    receipt_token: Annotated[list[str] | None, Form()] = None,
 ):
     settings = get_settings()
 
@@ -323,10 +431,17 @@ def approve(
             return RedirectResponse("/review", status_code=303)
         if extraction["doc_kind"] != "receipt":
             raise HTTPException(400, "extraction is not a receipt")
-        doc = repo_documents.get_document(conn, extraction["source_document_id"])
-        if doc is None:
-            return RedirectResponse("/review", status_code=303)
+        doc, selection = _require_current_receipt(conn, extraction, receipt_token)
 
+        def check_matches(detail: str) -> MatchReviewRequired:
+            return MatchReviewRequired(
+                409, detail, href=f"/processing/{doc['id']}/review/{selection}",
+                label="Review receipt",
+                message="No purchase was added. Re-enter any corrections and check for matching purchases before approving.",
+            )
+
+        if candidate_revision is not None and len(candidate_revision) != 1:
+            raise check_matches("Review possible matches again. Send only one candidate revision.")
         total_cents = dollars_to_cents(total)
         acct_id = int(account_id) if account_id.strip() else None
         base = ExtractedReceipt.model_validate_json(extraction["extracted_json"])
@@ -374,14 +489,23 @@ def approve(
                 human_review=True,
                 acknowledge_separate_purchase=acknowledge_separate_purchase,
                 separate_purchase_reason=separate_purchase_reason,
+                candidate_revision=candidate_revision[0] if candidate_revision else None,
             )
+        except StaleReceiptCandidates as exc:
+            raise check_matches(str(exc)) from exc
         except repo_close.MonthLockedError as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         if result['status'] == 'needs_review':
+            if total_cents != base.total_cents or purchased_on != base.purchased_on:
+                raise check_matches(
+                    "The corrected total or date matches a possible existing purchase. "
+                    "Check possible matches again. Attachments use the original extraction. If the purchase is not listed, "
+                    "leave this receipt in review. No new purchase was recorded."
+                )
             # Do not approve an unbooked late receipt or assert its guessed category.
-            raise HTTPException(409, 'Possible existing purchase. Attach the receipt, or explicitly review it as a separate purchase with an account and reason.')
+            raise check_matches('Possible existing purchase. Attach the receipt, or explicitly review it as a separate purchase with an account and reason.')
         if result["status"] == "inserted":
             transaction_id = int(result["transaction_id"])
             split_id = int(result["split_id"])
@@ -812,7 +936,7 @@ def archive_statement_review(
 
 
 @router.post("/review/{extraction_id}/reject")
-def reject(extraction_id: int):
+def reject(extraction_id: int, receipt_token: Annotated[list[str] | None, Form()] = None):
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
         extraction = conn.execute(
@@ -820,6 +944,8 @@ def reject(extraction_id: int):
         ).fetchone()
         if extraction is None or extraction["review_status"] != "pending":
             return RedirectResponse("/review", status_code=303)
+        if extraction["doc_kind"] == "receipt" or receipt_token is not None:
+            _require_current_receipt(conn, extraction, receipt_token)
         if extraction["doc_kind"] == "statement":
             try:
                 repo_statement_reviews.archive_source(

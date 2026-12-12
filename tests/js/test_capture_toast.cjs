@@ -96,7 +96,7 @@ test('queued toast appears only after device storage accepts the whole batch', a
   assert.equal(await h.enqueueFiles([{ name: 'synthetic.jpg' }], {}), true);
   assert.equal(h.records[0].state, 'pending');
   assert.equal(h.records[0].file.name, 'synthetic.jpg');
-  assert.equal(h.toast.children[0].children[0].textContent, '1 file queued · View processing');
+  assert.equal(h.toast.children[0].children[0].textContent, '1 file queued on this device · View processing');
   assert.doesNotMatch(h.toast.children[0].children[0].textContent, /Saved/);
 });
 

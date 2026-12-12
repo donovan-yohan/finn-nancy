@@ -14,30 +14,40 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import date
+from typing import Annotated
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...close import checklist, period_exceptions
+from ...api.finance_schemas import HttpId
 from ...config import get_settings
 from ...db import (
     engine,
+    repo_assertions,
     repo_budgets,
     repo_close,
     repo_close_inbox,
     repo_period_policy,
     repo_statement_expectations,
 )
-from ...reconcile import adjust
+from ...reconcile import adjust, assertions
 from ...reporting.period_statements import (
     build_period_statement,
     period_statement_snapshot_payload,
 )
 from ..templating import templates
+from .recon import adjustment_fields
 
-router = APIRouter()
+
+def _require_writable_close(request: Request) -> None:
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and get_settings().read_only:
+        raise HTTPException(403, "read_only")
+
+
+router = APIRouter(dependencies=[Depends(_require_writable_close)])
 
 _CLOSED_STATES = frozenset({"clean_closed", "closed_with_exceptions"})
 
@@ -47,11 +57,10 @@ def _today_month() -> str:
 
 
 def _valid_month(raw: str | None) -> str | None:
-    raw = (raw or "").strip()
-    if len(raw) == 7 and raw[4] == "-" and raw[:4].isdigit() and raw[5:].isdigit():
-        if 1 <= int(raw[5:]) <= 12:  # reject 00 / 13+ before repo_goals raises ValueError
-            return raw
-    return None
+    try:
+        return repo_statement_expectations.normalize_month(raw or "")
+    except ValueError:
+        return None
 
 
 def _month_choices(conn: sqlite3.Connection, selected: str | None) -> list[str]:
@@ -69,14 +78,6 @@ def _month_choices(conn: sqlite3.Connection, selected: str | None) -> list[str]:
     return sorted(choices, reverse=True)
 
 
-def _selected_month(conn: sqlite3.Connection, raw: str | None) -> tuple[str, list[str]]:
-    month = _valid_month(raw)
-    if month and month > _today_month():
-        month = None
-    months = _month_choices(conn, month)
-    return (month or months[0], months)
-
-
 def _json_mapping(raw: object) -> dict:
     if isinstance(raw, dict):
         return raw
@@ -87,83 +88,107 @@ def _json_mapping(raw: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _legacy_state(period: sqlite3.Row | None) -> str:
-    """Conservatively expose legacy rows created after migration in old tests/tools."""
-    if period is None:
-        return "open"
-    status = str(period["status"])
-    if status == "closed":
-        return "closed_with_exceptions"
-    if status == "reopened":
-        return "reopened"
-    return "open"
+def _statement_fallbacks(
+    conn: sqlite3.Connection, month: str, exceptions: list[dict]
+) -> dict[int, sqlite3.Row]:
+    """Find evidence when Reconcile cannot render the saved line anchor.
 
-
-def _state_copy(
-    *,
-    month: str,
-    state: str,
-    snapshot_id: int | None,
-    exception_count: int,
-    acknowledgement_count: int,
-) -> dict[str, str]:
-    if state == "clean_closed":
-        return {
-            "title": f"{month} closed cleanly",
-            "eyebrow": "clean close · 0 unresolved",
-            "detail": (
-                f"Snapshot #{snapshot_id} is immutable and current. "
-                "The month is locked against edits."
-                if snapshot_id is not None
-                else "This legacy close has no verified FN-147 snapshot."
-            ),
-        }
-    if state == "closed_with_exceptions":
-        return {
-            "title": f"{month} closed with exceptions",
-            "eyebrow": (
-                f"exception close · {acknowledgement_count} of "
-                f"{exception_count} acknowledged"
-            ),
-            "detail": (
-                f"Snapshot #{snapshot_id} is immutable and current. "
-                "Acknowledged items remain unresolved."
-                if snapshot_id is not None
-                else "This legacy close remains unverified and cannot be called clean."
-            ),
-        }
-    if state == "reopened":
-        return {
-            "title": f"Finish reopened {month}",
-            "eyebrow": f"reopened · {exception_count} unresolved",
-            "detail": (
-                "The prior snapshot is historical. Resolve live issues or "
-                "create a new, independently numbered close snapshot."
-            ),
-        }
-    close_kind = "clean close" if exception_count == 0 else "exception close"
-    return {
-        "title": f"Close {month}",
-        "eyebrow": f"{close_kind} · {exception_count} unresolved",
-        "detail": (
-            "Review the live evidence below. Closing freezes exactly what is "
-            "known now; it never hides an unresolved item."
-        ),
-    }
-
-
-def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
-    month, months = _selected_month(conn, raw_month)
-    check = checklist.build_checklist(conn, month)
-    # GET remains read-only.  A missing state row means open; it must not be
-    # materialized merely because somebody viewed the close workspace.
-    state_row = repo_period_policy.get_state(conn, month)
-    period = repo_close.get_period(conn, month)  # compatibility projection only
-    state = (
-        str(state_row["state"])
-        if state_row is not None
-        else _legacy_state(period)
+    The decision queue uses statement month. Planning evidence also requires
+    the posted line to be in that month's cards and its document to be linked.
+    """
+    line_ids = [
+        item["affected_ids"]["statement_line_id"] for item in exceptions
+        if "statement_line_id" in item["affected_ids"]
+    ]
+    if not line_ids:
+        return {}
+    rows = conn.execute(
+        """SELECT line.id, COALESCE(exp.period_month, line.statement_period) AS statement_period,
+                  exp.period_month AS linked_month, review.source_document_id AS review_doc,
+                  CASE WHEN line.review_disposition='active' THEN doc.id END AS summary_doc
+           FROM statement_lines line
+           LEFT JOIN source_documents doc ON doc.id=line.source_document_id AND doc.kind='statement'
+           LEFT JOIN statement_reviews review ON review.source_document_id=doc.id
+           LEFT JOIN statement_expectation_documents link
+             ON link.source_document_id=line.source_document_id AND link.status='active'
+           LEFT JOIN account_statement_expectations exp ON exp.id=link.expectation_id
+           WHERE line.id IN (SELECT value FROM json_each(?))
+             AND (COALESCE(exp.period_month, line.statement_period, '')<>?
+                  OR line.review_disposition<>'active' OR line.match_status<>'needs_review')""",
+        (json.dumps(line_ids), month),
     )
+    fallbacks = {row["id"]: row for row in rows}
+    linked = {key for key, row in fallbacks.items() if row["linked_month"] == month}
+    if linked:
+        for line in repo_budgets.planning_statement_evidence_lines(conn, month):
+            if line["line_id"] in linked:
+                del fallbacks[line["line_id"]]
+    return fallbacks
+
+
+def _exception_actions(item: dict, *, locked: bool, prepared: bool) -> dict[str, str]:
+    if locked:
+        if not item.get("id"):
+            return {}
+        base = f"/close/exception/{item['id']}"
+        if item["is_acknowledged"]:
+            return {"withdraw": f"{base}/acknowledgement/{item['acknowledgement_id']}/withdraw"}
+        return {"acknowledge": f"{base}/acknowledge"}
+    if item["is_acknowledged"]:
+        return {"withdraw": f"/close/preclose-acknowledgement/{item['acknowledgement_id']}/withdraw"}
+    if prepared and item.get("exception_token"):
+        return {"acknowledge": f"/close/preclose-exception/{item['exception_token']}/acknowledge"}
+    return {}
+
+
+def _statement_actions(row: dict) -> dict[str, str]:
+    if not row["materialized"]:
+        return {}
+    if row["requirement_state"] == "waived":
+        return {"restore": f"/close/statement/{row['id']}/restore"}
+    if (row["requirement_state"] == "required" and row["lifecycle_state"] == "expected"
+            and not row["document_count"]):
+        return {"waive": f"/close/statement/{row['id']}/waive"}
+    return {}
+
+
+def _policy_href(account_id: int, month: str) -> str:
+    return f"/manage/accounts/{account_id}/statement-policy?month={month}#policy-review"
+
+
+def _evidence_link(item: dict, month: str, fallback: sqlite3.Row | None) -> tuple[str | None, str | None]:
+    href = item.get("resolution_href") or None
+    if fallback is None:
+        if item["exception_type"] == "unresolved_line" and item["evidence"].get("match_status") == "unmatched":
+            return href, "View statement row"
+        return href, None
+    if doc := fallback["review_doc"]:
+        if not fallback["statement_period"]:
+            return f"/review/statement/{doc}#statement-metadata-title", "Review statement metadata"
+        return f"/review/statement/{doc}#statement-line-{fallback['id']}", "Review statement row"
+    if fallback["summary_doc"] and fallback["statement_period"] == month:
+        return f"/recon?month={month}#statement-doc-{fallback['summary_doc']}", "View statement summary"
+    return None, None
+
+
+def read_close(raw_month: str | None, *, exact: bool = False) -> dict:
+    """Read one consistent workspace. Only the page may default its selection."""
+    month = _valid_month(raw_month)
+    if month and month > _today_month():
+        month = None
+    if exact and (month is None or month != raw_month):
+        raise HTTPException(400, "Supply a non-future month in YYYY-MM format.")
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
+        months = _month_choices(conn, month)
+        return _context(conn, month or months[0], months, read_only=settings.read_only)
+
+
+def _context(conn: sqlite3.Connection, month: str, months: list[str], *, read_only: bool) -> dict:
+    check = checklist.build_checklist(conn, month)
+    state = repo_period_policy.current_state(conn, month)
+    period = repo_close.get_period(conn, month)  # compatibility projection only
     locked = state in _CLOSED_STATES
     statement_matrix = repo_statement_expectations.period_matrix(conn, month)
     statement_setup_required = any(
@@ -181,7 +206,14 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
     latest_snapshot = history[0] if history else None
     inbox = repo_close_inbox.build_inbox(conn, month)
 
-    if locked and state_row is not None:
+    exceptions: list[dict]
+    locked_assertions = []
+    if locked and current_snapshot is not None:
+        for item in inbox:
+            if item.source == "assertion":
+                row = repo_assertions.get_assertion_by_account_date(conn, item.account_id, item.posted_on)
+                balance = assertions.check_assertion(conn, row)
+                locked_assertions.append((item, adjust.review_adjustment(conn, balance)))
         exceptions = repo_period_policy.list_current_exceptions(conn, month)
     elif locked:
         # A post-migration legacy writer cannot prove clean criteria.  Surface
@@ -192,7 +224,7 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
                 "exception_type": "evidence_gap",
                 "subject_kind": "legacy_close",
                 "subject_id": month,
-                "reason": "legacy close lacks a verified FN-147 evidence snapshot",
+                "reason": "No verified report for this older close",
                 "resolution_href": f"/close?month={month}",
                 "amount_cents": 0,
                 "affected_ids": {"period_month": month},
@@ -206,18 +238,6 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
             month,
             period_exceptions.collect_period_exceptions(conn, month),
         )
-    inbox_by_ident = {item.ident: item for item in inbox}
-    for item in exceptions:
-        if (
-            str(item.get("exception_type")) == "unclassified_positive_flow"
-            and str(item.get("subject_kind")) == "statement_line"
-        ):
-            inbox_item = inbox_by_ident.get(
-                f"positive-flow-{item.get('subject_id')}"
-            )
-            if inbox_item is not None:
-                item["display_title"] = inbox_item.title
-
     exception_count = len(exceptions)
     acknowledgement_count = sum(
         bool(item.get("is_acknowledged")) for item in exceptions
@@ -235,15 +255,41 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
         if current_snapshot is not None
         else None
     )
-    state_copy = _state_copy(
-        month=month,
-        state=state,
-        snapshot_id=snapshot_id,
-        exception_count=exception_count,
-        acknowledgement_count=acknowledgement_count,
-    )
-
     statement_blockers = [row for row in statement_matrix if row["blocking"]]
+    # Presentation only. Neither links nor offered forms change the evidence token.
+    inbox_by_ident = {item.ident: item for item in inbox}
+    fallbacks = _statement_fallbacks(conn, month, exceptions)
+    policy_blockers = {}
+    for item in exceptions:
+        fallback = fallbacks.get(item["affected_ids"].get("statement_line_id"))
+        item["missing_period"] = fallback is not None and not fallback["statement_period"]
+        item["evidence_href"], item["evidence_label"] = _evidence_link(item, month, fallback)
+        if item["exception_type"] == "unclassified_positive_flow" and item["subject_kind"] == "statement_line":
+            # The live inbox follows the statement credit from intake to its
+            # booked transaction. The saved resolution_href belongs to the token.
+            credit = inbox_by_ident.get(f"positive-flow-{item['subject_id']}")
+            if credit is not None:
+                item["display_title"] = credit.title
+                item["evidence_href"], item["evidence_label"] = credit.href, None
+        if (item["exception_type"] == "missing_statement" and item["subject_kind"] == "account_period"
+                and item["evidence"].get("requirement_state") == "unconfigured"):
+            account_id = item["affected_ids"]["account_id"]
+            policy_blockers[item["subject_id"]] = account_id
+            item["evidence_href"] = _policy_href(account_id, month)
+        item["allowed_actions"] = {} if read_only else _exception_actions(
+            item, locked=locked, prepared=not statement_setup_required,
+        )
+    for row in statement_matrix:
+        row["policy_href"] = _policy_href(row["account_id"], month)
+        row["allowed_actions"] = {} if read_only or locked else _statement_actions(row)
+    actions = {}
+    if not read_only:
+        if locked:
+            actions["reopen"] = "/close/reopen"
+        elif statement_setup_required:
+            actions["prepare"] = "/close/prepare"
+        elif not unacknowledged_exception_count and not check["has_blocking_bank_feed"]:
+            actions["signoff"] = "/close/signoff"
     return {
         "active": "more",
         "brand": "finn",
@@ -252,8 +298,9 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
         "checklist": check,
         "period": period,
         "close_state": state,
-        "state_copy": state_copy,
         "locked": locked,
+        "read_only": read_only,
+        "allowed_actions": actions,
         "summary": snapshot_preview,
         "current_snapshot": current_snapshot,
         "current_snapshot_id": snapshot_id,
@@ -264,34 +311,17 @@ def _context(conn: sqlite3.Connection, raw_month: str | None) -> dict:
         ),
         "snapshot_history": history,
         "snapshot_current": current_snapshot is not None,
-        # Presentation only: keep the stored resolution path and exception token unchanged.
-        "policy_blockers": {
-            item["subject_id"]: item["affected_ids"]["account_id"] for item in exceptions
-            if item["exception_type"] == "missing_statement" and item["subject_kind"] == "account_period"
-            and item["evidence"].get("requirement_state") == "unconfigured"
-        },
+        "policy_blockers": policy_blockers,
         "exceptions": exceptions,
         "exception_count": exception_count,
         "acknowledgement_count": acknowledgement_count,
         "unacknowledged_exception_count": unacknowledged_exception_count,
-        "exception_close_ready": unacknowledged_exception_count == 0,
         "statement_setup_required": statement_setup_required,
-        "preclose_review_ready": not statement_setup_required,
-        "close_action_label": (
-            "Clean close · 0 unresolved"
-            if exception_count == 0
-            else f"Exception close · {acknowledgement_count} of "
-            f"{exception_count} acknowledged"
-        ),
         "operation_nonce": uuid4().hex,
         "audit": repo_close.list_audit(conn, month),
         "inbox": inbox,
         "inbox_count": len(inbox),
-        "locked_assertions": (
-            [item for item in inbox if item.source == "assertion"]
-            if locked
-            else []
-        ),
+        "locked_assertions": locked_assertions,
         "statement_matrix": statement_matrix,
         "statement_blockers": statement_blockers,
         "statement_blocker_count": len(statement_blockers),
@@ -321,9 +351,7 @@ def _web_operation_key(raw: str, *, action: str, month: str) -> str:
 
 @router.get("/close", response_class=HTMLResponse)
 def close_page(request: Request, month: str | None = None, notice: str | None = None):
-    settings = get_settings()
-    with engine.read_conn(settings.db_path, read_only=settings.read_only) as conn:
-        ctx = _context(conn, month)
+    ctx = read_close(month)
     # Inline notice from a POST-redirect-GET (e.g. a refused/failed reconciliation
     # adjustment); rendered as a warn banner, autoescaped by Jinja.
     ctx["notice"] = notice
@@ -488,8 +516,9 @@ def prepare_statement_matrix(
 
 @router.post("/close/assertion/adjust")
 def adjust_locked_balance_assertion(
+    account_id: Annotated[HttpId, Form()],
+    review: dict = Depends(adjustment_fields(on_close=True)),
     month: str = Form(...),
-    account_id: int = Form(...),
     asof_date: str = Form(...),
     actor: str = Form(""),
     reason: str = Form(""),
@@ -504,6 +533,8 @@ def adjust_locked_balance_assertion(
         assertion_date = date.fromisoformat(asof_date.strip())
     except ValueError as exc:
         raise HTTPException(400, "invalid assertion date") from exc
+    if review and (asof_date != assertion_date.isoformat() or selected != month):
+        raise HTTPException(422, "send the reviewed month and date unchanged")
     if assertion_date.strftime("%Y-%m") != selected:
         raise HTTPException(
             400,
@@ -527,11 +558,16 @@ def adjust_locked_balance_assertion(
                     409,
                     "month is no longer closed; review live evidence before adjusting",
                 )
+            if repo_period_policy.get_state(conn, selected) is None:
+                raise HTTPException(409, "reopen this older close before adjusting the balance")
+            if not review:
+                adjust.require_standalone_assertion(conn, account_id, assertion_date.isoformat())
             result = adjust.create_adjustment(
                 conn,
                 account_id=int(account_id),
                 asof_date=assertion_date.isoformat(),
                 override=True,
+                **review,
                 actor=actor,
                 override_reason=reason,
                 operation_key=operation_key,

@@ -197,7 +197,10 @@ def test_plaid_is_peer_not_prerequisite_or_override(banking, monkeypatch, tmp_pa
     assert {row["contribution_reason"] for row in response["rows"]} == {"purchase_marker", "unresolved_flow", "pending", "unsupported_currency"}
     assert "private ORIGINAL" not in str(response)
     assert "generated-txn" not in str(response)
-    assert "private ORIGINAL" not in client.get("/activity").text
+    feed_only = client.get("/activity").text
+    assert "private ORIGINAL" not in feed_only
+    assert "View Plaid source" in feed_only and 'class="tx-shortcuts"' not in feed_only
+    assert all("original_href" not in ref for row in response["rows"] for ref in row["source_refs"])
     plaid = next(row for row in response["rows"] if row["contribution_cents"] == 1234)
     assert plaid["description"] == "Generated Cafe"
     with engine.write_tx(service.db_path) as conn:

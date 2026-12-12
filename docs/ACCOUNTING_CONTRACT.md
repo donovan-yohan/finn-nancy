@@ -62,11 +62,22 @@ which reopens every affected old/new month. Relationship writes evaluate both
 legs. Database triggers cover direct SQL and cascades, while
 `BEGIN IMMEDIATE` linearizes close decisions against queued writers.
 
-A clean close is derived only with zero active typed exceptions. Manual
-adjustments force an exception close. Every exception requires an exact,
-durable acknowledgement before the exception-close event is written; changing
-its class, affected IDs, reason, or evidence invalidates the prior pre-close
-acknowledgement. Acknowledgement never resolves an exception or upgrades the
+A zero balance delta proves only that the amounts match. Reconcile and Close
+check the same evidence as the exact assertion read. A tie with a changed
+statement, a conflicting adjustment, or an unproven card sign stays in the
+queue. Close records an `evidence_gap`, not a monetary difference. A nonzero
+card balance needs a signed match from splits through the closing date,
+excluding `source='adjustment'` even in earlier months.
+
+A clean close requires zero active typed exceptions. Manual adjustments force
+an exception close. When late activity replaces a forced adjustment in full,
+the writer retains the transaction and its single split at zero. Close treats
+that row as history only when the reconciliation key and latest audit confirm
+the retirement. Other zero entries still need review.
+
+Every exception requires an exact, durable acknowledgement before signoff.
+Changing its class, affected IDs, reason, or evidence invalidates the prior
+pre-close acknowledgement. Acknowledgement never resolves an exception or upgrades the
 historical snapshot. See
 `docs/delivery/fn-147-period-policy.md`.
 

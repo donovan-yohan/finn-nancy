@@ -4,7 +4,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.db import engine, repo_close
+from tests.test_design_nancy import Document
+from tests.test_namako_finance import _ledger_snapshot, editor, expense  # noqa: F401 - fixture reuse
 
 
 def _client():
@@ -40,6 +43,63 @@ def test_edit_form_renders(app_env):
     r = _client().get("/txn/3/edit")
     assert r.status_code == 200
     assert "weekly groceries" in r.text.lower()
+
+
+@pytest.mark.parametrize("keyed", [False, True], ids=["web", "keyed"])
+@pytest.mark.parametrize("route", ["/txn/new", "/txn/3/edit"])
+def test_read_only_transactions_are_inspection_only(app_env, editor, monkeypatch, keyed, route):
+    client, auth = editor
+    headers = auth if keyed else {}
+    detail = "/api/finance/transactions/3"
+    held = client.get(detail, headers=auth).raise_for_status().json()["edit"]["href"]
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    before = _ledger_snapshot(app_env)
+    assert client.get(detail, headers=auth).json()["edit"] == {
+        "href": None, "fields": [], "blocked_by": "read_only",
+    }
+    for url in ([route, held] if route.endswith("/edit") else [route]):
+        page = client.get(url, headers=headers)
+        assert page.status_code == 200
+        doc = Document(page.text).root
+        main, = doc.all("main")
+        assert not [n.tag for n in main.all() if n.tag in {"form", "input", "select", "textarea", "button"}]
+        assert "read-only" in main.text.lower() and main.all("a", href="/activity")
+        for label in ("Add transaction", "Edit transaction", "Save transaction", "Delete transaction"):
+            assert label not in main.text and label not in doc.all("title")[0].text
+        if route.endswith("/edit"):
+            for value in ("weekly groceries", "2026-01-05", "Synthetic Market", "-$162.43 CAD", "Groceries", "purchase"):
+                assert value in main.text
+    assert client.get(held + "&txn_pin=stale", headers=headers).status_code == 409
+    assert _ledger_snapshot(app_env) == before
+
+
+def test_read_only_transaction_shows_each_split_and_notes(app_env, editor, expense, monkeypatch):
+    client, _ = editor
+    txn, *_ = expense
+    with engine.write_tx(app_env) as conn:
+        conn.execute("UPDATE transactions SET notes='A & B <check>' WHERE id=?", (txn,))
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    main, = Document(client.get(f"/txn/{txn}/edit").raise_for_status().text).root.all("main")
+    assert "A & B <check>" in main.text and "-$12.00 CAD" in main.text
+    assert "-$8.00" in main.text and "-$4.00" in main.text
+    assert not main.all("form") and "can be changed" not in main.text
+
+
+@pytest.mark.parametrize("route", ["/activity?month=2026-01", "/transactions?q=weekly", "/?month=2026-01"])
+def test_transaction_links_follow_ledger_mode(editor, monkeypatch, route):
+    client, _ = editor
+    for read_only in (False, True):
+        monkeypatch.setenv("READ_ONLY", str(read_only))
+        get_settings.cache_clear()
+        page = Document(client.get(route).raise_for_status().text).root
+        row, = page.all("details", id="transaction-3")
+        link, = row.all("a", href="/txn/3/edit")
+        assert link.text == ("View transaction" if read_only else "Edit transaction")
+        assert row.all("a", href="/chat?why=3")
+        if route.startswith("/activity"):
+            assert bool(page.all("a", href="/txn/new")) == (not read_only)
 
 
 def test_delete_form_requires_confirm_naming_txn(app_env):
@@ -153,6 +213,61 @@ def test_edit_single_split_rewrites_amount_and_category(app_env):
     assert len(splits) == 1
     assert splits[0]["amount_cents"] == -9999
     assert splits[0]["category_id"] == 5
+
+
+def test_browser_signed_edit_then_held_form_read_only(app_env, tmp_path, monkeypatch):
+    from app.config import Settings
+    from app.db import repo_ledger
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("READ_ONLY", "false")
+    get_settings.cache_clear()
+    with engine.write_tx(app_env) as conn:
+        txn = repo_ledger.insert_transaction(
+            conn, account_id=1, posted_on="2026-06-10", description="Generated credit", counterparty="",
+            amount_cents=2000, source="generated", external_id="browser-positive", source_document_id=None,
+            source_confidence=1.0, flow_kind="unknown")
+        assert txn is not None
+        repo_ledger.insert_split(conn, transaction_id=txn, category_id=4, amount_cents=2000)
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call("Network.setBypassServiceWorker", bypass=True)
+        url = f"{origin}/txn/{txn}/edit"
+        tab.call("Page.navigate", url=url)
+        tab.until("document.querySelector('#txn-amount')?.value === '20.00'")
+        tab.evaluate("document.querySelector('#txn-amount').select()")
+        tab.call("Input.insertText", text="21.00")
+        tab.click("document.querySelector('.transaction-form button')")
+        tab.until("location.pathname === '/activity'")
+        tab.call("Page.navigate", url=url)
+        tab.until("document.querySelector('#txn-amount')?.value === '21.00'")
+        tab.evaluate("document.querySelector('#txn-description').select()")
+        tab.call("Input.insertText", text="Refused")
+        monkeypatch.setenv("READ_ONLY", "true")
+        get_settings.cache_clear()
+        tab.click("document.querySelector('.transaction-form button')")
+        tab.until("document.body?.innerText.includes('transactions are read-only')")
+
+        tab.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        tab.call("Page.navigate", url=f"{origin}/activity?month=2026-06")
+        row = f"#transaction-{txn}"
+        tab.click(f"document.querySelector('{row} summary')")
+        link = f'''document.querySelector('{row} a[href="/txn/{txn}/edit"]')'''
+        assert tab.evaluate(f"{link}.innerText") == "View transaction"
+        tab.click(link)
+        tab.until(f"location.href === '{url}' && document.querySelector('main')?.innerText.includes('$21.00 CAD')")
+        assert tab.evaluate("document.querySelector('main h2').innerText") == "Generated credit"
+        assert not tab.evaluate("!!document.querySelector('main :is(form, input, select, textarea, button)')")
+        tab.sample("ledger-read-only-390")
+        tab.evaluate("history.back()")
+        tab.until(f"location.search === '?month=2026-06' && document.querySelector('{row}')?.open")
+    with engine.read_conn(app_env) as conn:
+        row = conn.execute(
+            "SELECT t.description, t.flow_kind, t.amount_cents, s.amount_cents FROM transactions t "
+            "JOIN transaction_splits s ON s.transaction_id=t.id WHERE t.id=?", (txn,)
+        ).fetchone()
+        assert tuple(row) == ("Generated credit", "unknown", 2100, 2100)
 
 
 def test_edit_opening_txn_amount_category_rejected(app_env):

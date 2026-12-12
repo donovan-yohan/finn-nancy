@@ -149,6 +149,235 @@ def finance_client():
     return TestClient(create_app(), raise_server_exceptions=False)
 
 
+@pytest.fixture
+def editor(app_env, monkeypatch):
+    from app.config import Settings, get_settings
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.setenv("API_TOKEN", "synthetic-only")
+    monkeypatch.setenv("READ_ONLY", "false")
+    get_settings.cache_clear()
+    client = finance_client()
+    headers = {"Authorization": "Bearer synthetic-only"}
+    operations = client.get("/api/help", headers=headers).raise_for_status().json()["workflows"]["transactions"]["operations"]
+    assert "edit.href" in operations["GET /api/finance/transactions/{transaction_id}"]
+    return client, headers
+
+
+def _editor_form(client, path, action="edit"):
+    from tests.test_design_nancy import Document
+
+    page = Document(client.get(path).raise_for_status().text).root
+    form, = page.all("form", **{"class": "transaction-form" if action == "edit" else "transaction-delete"})
+    fields = {n.attrs["name"]: n.attrs["value"] for n in form.all("input") if n.attrs.get("type") != "checkbox"}
+    fields.update({n.attrs["name"]: n.text for n in form.all("textarea")})
+    for select in form.all("select"):
+        selected, = [o for o in select.all("option") if "selected" in o.attrs]
+        fields[select.attrs["name"]] = selected.attrs["value"]
+    return form.attrs["action"], fields
+
+
+@pytest.mark.parametrize("via_goal", [False, True])
+@pytest.mark.parametrize("keyed", [False, True])
+def test_signed_unknown_edit_preserves_direction(app_env, editor, via_goal, keyed):
+    from app.db import repo_ledger
+    from tests.test_goals import _insert_goal
+
+    client, headers = editor
+    with engine.write_tx(app_env) as conn:
+        txn = repo_ledger.insert_transaction(
+            conn, account_id=1, posted_on="2026-06-10", description="Generated credit", counterparty="",
+            amount_cents=2000, source="generated", external_id="positive", source_document_id=None,
+            source_confidence=1.0, flow_kind="unknown")
+        assert txn is not None
+        split = repo_ledger.insert_split(conn, transaction_id=txn, category_id=4, amount_cents=2000)
+        goal = _insert_goal(conn, linked_transaction_id=txn)
+    path = f"/api/finance/transactions/{txn}"
+    before = client.get(path, headers=headers).raise_for_status().json()
+    edit = before["edit"]["href"] if keyed else f"/txn/{txn}/edit"
+    target = "/activity"
+    if via_goal:
+        goals = client.get("/api/goals?month=2026-07", headers=headers).raise_for_status().json()["goals"]
+        link, = [g["transaction_href"] for g in goals if g["goal_id"] == goal]
+        edit = client.get(link, headers=headers).raise_for_status().json()["edit_href"]
+        target = link.removeprefix("/api")
+    if keyed:
+        fields = {k: before[k] or "" for k in ("posted_on", "description", "counterparty", "notes")}
+        fields["category_id"] = before["splits"][0]["category_id"]
+    else:
+        edit, fields = _editor_form(client, edit)
+        assert fields["amount"] == "20.00" and fields["flow_kind"] == "unknown"
+    fields["amount"] = "21.00"
+    response = client.post(edit, data=fields, headers=headers if keyed else {"Origin": str(client.base_url).rstrip("/")},
+                           follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == target
+    assert response.headers["X-FN-Caller"] == ("api" if keyed else "web_ui")
+    after = client.get(path, headers=headers).raise_for_status().json()
+    assert (after["amount_cents"], after["flow_kind"]) == (2100, "unknown")
+    assert [(s["id"], s["category_id"], s["amount_cents"]) for s in after["splits"]] == [(split, 4, 2100)]
+
+
+@pytest.mark.parametrize("flow,amount", [("purchase", "+21.00"), ("refund", "-21.00")])
+def test_signed_edit_rejects_conflicting_flow(app_env, editor, flow, amount):
+    client, headers = editor
+    path = "/api/finance/transactions/3"
+    before = client.get(path, headers=headers).raise_for_status().json()
+    data = {"posted_on": before["posted_on"], "description": "Rejected", "amount": amount,
+            "category_id": 4, "flow_kind": flow}
+    result = client.post(before["edit"]["href"], data=data, headers=headers, follow_redirects=False)
+    assert result.status_code == 400
+    assert client.get(path, headers=headers).json() == before
+
+
+def _ledger_snapshot(db):
+    with engine.read_conn(db) as conn:
+        return tuple(conn.iterdump())
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_held_ledger_writes_refused_after_read_only_toggle(app_env, editor, monkeypatch, keyed):
+    from app.config import get_settings
+
+    client, headers = editor
+    path = "/api/finance/transactions/3"
+    edit = client.get(path, headers=headers).json()["edit"]["href"]
+    if keyed:
+        update = edit, {"posted_on": "2026-06-01", "description": "Rejected"}
+        delete = edit.replace("/edit", "/delete"), {}
+    else:
+        update = _editor_form(client, "/txn/3/edit")
+        update[1]["description"] = "Rejected"
+        delete = _editor_form(client, "/txn/3/edit", "delete")
+    create = "/txn/new", {"posted_on": "2026-06-01", "description": "Rejected", "amount": "21.00",
+                          "category_id": 4, "account_id": 1}
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    before = _ledger_snapshot(app_env)
+    assert client.get("/txn/3/edit").status_code == client.get("/txn/new").status_code == 200
+    assert client.get(path, headers=headers).json()["edit"]["blocked_by"] == "read_only"
+    replies = [client.post(url, headers=headers if keyed else {"Origin": str(client.base_url).rstrip("/")},
+                           data=fields, follow_redirects=False) for url, fields in (create, update, delete)]
+    assert [r.status_code for r in replies] == [403, 403, 403]
+    assert _ledger_snapshot(app_env) == before
+
+
+@pytest.mark.parametrize("change", ["replace", "notes", "split"])
+@pytest.mark.parametrize("keyed", [False, True])
+def test_held_transaction_identity_rejects_stale_edit_and_delete(app_env, editor, change, keyed):
+    client, headers = editor
+
+    def create():
+        return service.record_transaction(
+            amount_cents=-1200, posted_on="2026-06-15", description="Generated purchase",
+            category="Groceries", flow_kind="purchase", external_id="generated-lifetime",
+        )["transaction_id"]
+
+    txn = create()
+    path = f"/api/finance/transactions/{txn}"
+    detail = client.get(path, headers=headers).raise_for_status().json()
+    edit = detail["edit"]["href"]
+    if keyed:
+        fields = {"posted_on": detail["posted_on"]}
+        delete, delete_fields = edit.replace("/edit", "/delete"), {}
+        submit = headers
+    else:
+        edit, fields = _editor_form(client, f"/txn/{txn}/edit")
+        delete, delete_fields = _editor_form(client, f"/txn/{txn}/edit", "delete")
+        submit = {"Origin": str(client.base_url).rstrip("/")}
+    fields["description"] = "Stale edit"
+    if change == "replace":
+        assert client.post(delete, headers=submit, data=delete_fields, follow_redirects=False).status_code == 303
+        assert client.get(path, headers=headers).status_code == 404
+        assert create() == txn
+    else:
+        with engine.write_tx(app_env) as conn:
+            if change == "notes":
+                conn.execute("UPDATE transactions SET notes='Concurrent edit' WHERE id=?", (txn,))
+            else:
+                conn.execute("UPDATE transaction_splits SET category_id=5 WHERE transaction_id=?", (txn,))
+    current = client.get(path, headers=headers).raise_for_status().json()
+    before = _ledger_snapshot(app_env)
+    update = client.post(edit, headers=submit, data=fields, follow_redirects=False)
+    remove = client.post(delete, headers=submit, data=delete_fields, follow_redirects=False)
+    assert (update.status_code, remove.status_code) == (409, 409)
+    assert client.get(detail["edit"]["href"], headers=headers).status_code == 409
+    assert _ledger_snapshot(app_env) == before
+    assert client.get(path, headers=headers).json() == current
+    assert current["edit"]["href"] != detail["edit"]["href"]
+    fresh, data = _editor_form(client, current["edit"]["href"])
+    assert fresh == current["edit"]["href"]
+    data["description"] = "Fresh edit"
+    assert client.post(fresh, data=data, follow_redirects=False).status_code == 303
+    assert client.get(path, headers=headers).json()["description"] == "Fresh edit"
+
+
+def test_held_finance_editor_cannot_override_closed_month(app_env, editor):
+    from app.db import repo_close
+
+    client, headers = editor
+    before = client.get("/api/finance/transactions/3", headers=headers).json()
+    edit = before["edit"]["href"]
+    with engine.write_tx(app_env) as conn:
+        repo_close.mark_closed(conn, before["posted_on"][:7])
+    snapshot = _ledger_snapshot(app_env)
+    data = {"posted_on": before["posted_on"], "description": "Rejected", "override": "1"}
+    assert client.post(edit, data=data, headers=headers, follow_redirects=False).status_code == 409
+    assert client.post(edit.replace("/edit", "/delete"), data={"override": "1"}, headers=headers,
+                       follow_redirects=False).status_code == 409
+    assert _ledger_snapshot(app_env) == snapshot
+
+
+def test_invalid_editor_pins_cannot_fall_back_to_id_only(app_env, editor):
+    client, headers = editor
+    href = client.get("/api/finance/transactions/3", headers=headers).json()["edit"]["href"]
+    edit, data = _editor_form(client, "/txn/3/edit")
+    pin = data["txn_pin"]
+    before = _ledger_snapshot(app_env)
+    for url, supplied in ((edit, ""), (href, "stale"), (edit, ["stale", pin]), (href + "&txn_pin=" + pin, pin)):
+        result = client.post(url, data={**data, "description": "Rejected", "txn_pin": supplied},
+                             headers=headers, follow_redirects=False)
+        assert result.status_code == 409
+    assert _ledger_snapshot(app_env) == before
+
+
+def test_keyed_edit_fields_follow_the_transaction_and_posting_month(app_env, expense, monkeypatch, editor):
+    from app.config import get_settings
+    from app.db import repo_close
+
+    client, headers = editor
+
+    def read(txn):
+        response = client.get(f"/api/finance/transactions/{txn}", headers=headers)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        return response.json()
+
+    with engine.write_tx(app_env) as conn:
+        opening = conn.execute(
+            "INSERT INTO transactions(account_id, posted_on, description, amount_cents, source, external_id, flow_kind) "
+            "VALUES (1, '2026-01-01', 'Generated opening', 10000, 'opening', 'open:generated', 'unknown')"
+        ).lastrowid
+        conn.execute("INSERT INTO transaction_splits(transaction_id, category_id, amount_cents) VALUES (?, 1, 10000)",
+                     (opening,))
+    basic = {"posted_on", "description", "counterparty", "notes"}
+    assert set(read(opening)["edit"]["fields"]) == basic
+    assert set(read(3)["edit"]["fields"]) == basic | {"amount", "category_id", "flow_kind"}
+    before = read(expense[0])
+    assert set(before["edit"]["fields"]) == basic
+    data = {name: before[name] or "" for name in before["edit"]["fields"]}
+    data["description"] = "Generated corrected description"
+    saved = client.post(before["edit"]["href"], headers=headers, data=data, follow_redirects=False)
+    assert saved.status_code == 303
+    after = read(expense[0])
+    assert after["description"] == data["description"] and after["splits"] == before["splits"]
+    with engine.write_tx(app_env) as conn:
+        repo_close.mark_closed(conn, "2026-06")
+    assert read(expense[0])["edit"] == {"href": None, "fields": [], "blocked_by": "closed_period"}
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    assert read(3)["edit"] == {"href": None, "fields": [], "blocked_by": "read_only"}
+
+
 def test_authenticated_json_proposal_human_html_approve_report_and_undo(app_env, expense, monkeypatch):
     from app.config import get_settings
 

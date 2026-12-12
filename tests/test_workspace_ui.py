@@ -96,7 +96,7 @@ def test_category_resolution_is_visible_when_no_accepted_categories(app_env):
     from app.web.templating import templates
     from starlette.requests import Request
 
-    context = dict(request=Request({'type': 'http', 'path': '/', 'headers': []}),
+    context = dict(request=Request({'type': 'http', 'path': '/', 'headers': [], 'query_string': b''}),
                    stats={'money_in_cents': 0, 'money_out_cents': 500,
                           'net_cents': -500, 'net_class': 'negative'},
                    category_resolution={'excluded_expense_cents': 500,

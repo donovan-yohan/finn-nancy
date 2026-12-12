@@ -8,7 +8,7 @@
 <header class="fn-page-head evidence-page-head">
   <div>
     <h1>Reconciliation</h1>
-    <p class="fn-muted">{{ review_items | length }} line{{ 's' if review_items | length != 1 else '' }} waiting on a match.</p>
+    <p class="fn-muted">{{ review_items | length }} line{{ 's' if review_items | length != 1 else '' }} in match review{% if unmatched_count %} · {{ unmatched_count }} unmatched line{{ 's' if unmatched_count != 1 else '' }}{% endif %}.</p>
     <p class="fn-actions fn-muted">
       <a class="evidence-link" href="/actions">Approval queue{% if active_proposal_count %} · {{ active_proposal_count }}{% endif %}</a>
       {% if selected_month %}
@@ -34,14 +34,45 @@
 {% endif %}
 
 <div class="evidence-stack">
+  {% if balance_discrepancies %}
+  <section class="evidence-section" id="balance-assertions" aria-labelledby="balance-title">
+    <h2 id="balance-title">Balances to review</h2>
+    {% for review in balance_discrepancies %}
+    {% set check = review.check %}
+    {% set currency = (review.currency or '') | trim | upper %}
+    <article class="evidence-section" data-assertion-id="{{ check.assertion_id }}"
+             data-assertion-account-id="{{ check.account_id }}" data-assertion-asof-date="{{ check.asof_date }}"
+             data-blocked-by="{{ review.blocked_by or '' }}">
+      <h3>{{ check.account_name }}</h3>
+      <p class="evidence-context">{{ check.asof_date }} · {{ currency or 'Currency unknown' }}</p>
+      {% if review.blocked_by %}
+      <p>{{ balance_reasons.get(review.blocked_by, 'Check the balance evidence.') }}</p>
+      {% endif %}
+      <dl class="statement-source-facts mb-0">
+        {% for label, cents in [('Asserted balance', check.asserted_cents),
+                                ('Ledger balance', check.ledger_cents), ('Difference', check.delta_cents)] %}
+        {% set amount = cents | money %}
+        <dt>{{ label }}</dt><dd>{{ amount if currency in ('CAD', 'USD') else amount | replace('$', '') }}</dd>
+        {% endfor %}
+      </dl>
+      {% if review.statement_evidence %}
+      <a class="evidence-link" href="/review/statement/{{ check.source_document_id }}">View statement</a>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </section>
+  {% endif %}
+
   {% if unresolved_docs %}
   <section class="evidence-section">
     <div class="evidence-head">
       <div><h2>Statements needing an account</h2></div>
     </div>
     {% for doc in unresolved_docs %}
+    {% if doc.assignment_revision is not none %}
     <form class="evidence-assign-form" method="post" action="/recon/doc/{{ doc.id }}/assign-account">
       <input type="hidden" name="month" value="{{ selected_month }}">
+      <input type="hidden" name="expected_revision" value="{{ doc.assignment_revision }}">
       <span class="evidence-assign-name">{{ doc.original_name }}</span>
       <label class="form-label">Account
       <select class="form-select" name="account_id" required>
@@ -52,6 +83,9 @@
       </label>
       <button class="btn btn-outline-secondary" type="submit">Assign account</button>
     </form>
+    {% else %}
+    <p class="fn-muted">{{ doc.original_name }} · Account assignment unavailable. Check statement review.</p>
+    {% endif %}
     {% endfor %}
   </section>
   {% endif %}
@@ -315,7 +349,7 @@
       <div><h2>Statement lines</h2></div>
     </div>
     {% if not review_items %}
-    <p class="fn-muted">No lines need reconciliation.</p>
+    <p class="fn-muted">{{ 'No lines in match review.' if unmatched_count else 'No lines need reconciliation.' }}</p>
     {% endif %}
     {% for item in review_items %}
     {% set line = item.line %}
@@ -328,6 +362,9 @@
         <span class="evidence-money {{ 'negative' if line.amount_cents < 0 else 'positive' }}">{{ line.amount_cents | money }}</span>
       </div>
       <p class="fn-muted">{{ line.posted_on }} · {{ line.currency or 'Currency unknown' }}{% if line.match_rationale %} · {{ line.match_rationale }}{% endif %}</p>
+      {% if line.is_pending %}
+      <p class="fn-muted">Pending at the bank. Wait for this line to post before matching or creating a transaction.</p>
+      {% endif %}
 
       {% if item.candidates %}
       <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Match candidates">
@@ -352,11 +389,14 @@
               <td>{{ c.score }}%</td>
               <td class="evidence-money {{ 'negative' if c.txn.amount_cents < 0 else 'positive' }}">{{ c.txn.amount_cents | money }}</td>
               <td>
+                {% if c.confirm_fields %}
                 <form method="post" action="/recon/line/{{ line.id }}/confirm">
-                  <input type="hidden" name="transaction_id" value="{{ c.txn.id }}">
-                  <input type="hidden" name="month" value="{{ selected_month }}">
+                  {% for name, value in c.confirm_fields.items() %}
+                  <input type="hidden" name="{{ name }}" value="{{ value }}">
+                  {% endfor %}
                   <button class="btn btn-primary" type="submit">Confirm match</button>
                 </form>
+                {% endif %}
               </td>
             </tr>
             {% endfor %}
@@ -368,8 +408,10 @@
       {% endif %}
 
       <div class="fn-actions evidence-line-actions">
+        {% if item.flow_kinds %}
         <form method="post" action="/recon/line/{{ line.id }}/promote">
           <input type="hidden" name="month" value="{{ selected_month }}">
+          <input type="hidden" name="expected_revision" value="{{ line.review_revision }}">
           {% if line.amount_cents > 0 %}
           <input type="hidden" name="flow_kind" value="unknown">
           <p class="fn-muted">This credit will stay excluded from income until you explain it in the queue above.</p>
@@ -377,9 +419,9 @@
           {% else %}
           <label class="form-label">Accounting flow
             <select class="form-select" name="flow_kind" aria-label="accounting flow for {{ line.raw_description }}">
-              {% for flow in flow_kinds %}
-              <option value="{{ flow.value }}" {{ 'selected' if line.flow_kind == flow.value else '' }}>
-                {{ flow.value | replace('_', ' ') }}
+              {% for flow in item.flow_kinds %}
+              <option value="{{ flow }}" {{ 'selected' if line.flow_kind == flow else '' }}>
+                {{ flow | replace('_', ' ') }}
               </option>
               {% endfor %}
             </select>
@@ -388,10 +430,12 @@
           <button class="btn btn-outline-secondary" type="submit">Create transaction</button>
           {% endif %}
         </form>
-        {% if line.amount_cents <= 0 %}
+        {% endif %}
+        {% if item.can_ignore %}
         <form method="post" action="/recon/line/{{ line.id }}/ignore"
               onsubmit='return confirm({{ ("Ignore this statement line? " ~ line.raw_description) | tojson }})'>
           <input type="hidden" name="month" value="{{ selected_month }}">
+          <input type="hidden" name="expected_revision" value="{{ line.review_revision }}">
           <button class="btn btn-outline-secondary" type="submit">Ignore line</button>
         </form>
         {% endif %}
@@ -607,7 +651,7 @@
               <strong>{{ line.raw_description }}</strong>
               <span class="fn-muted d-block">{{ line.document_name }} · {{ line.account_name }}</span>
             </td>
-            <td>{{ line.match_status }}</td>
+            <td>{{ line.match_status | replace('_', ' ') }}</td>
             <td>{{ line.attention_reason or 'planning evidence' }}</td>
             <td class="evidence-money {{ 'negative' if line.amount_cents < 0 else 'positive' }}">{{ line.amount_cents | money }}</td>
           </tr>
@@ -623,15 +667,15 @@
   {% macro documents() %}
   <section class="evidence-section">
     <div class="evidence-head">
-      <div><h2>Reconciled statements</h2></div>
+      <div><h2>Statement files</h2></div>
     </div>
     {% if not doc_summaries %}
-    <p class="fn-muted">No reconciled statements.</p>
+    <p class="fn-muted">No statement files with active lines.</p>
     {% endif %}
     {% if doc_summaries %}
-    <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Reconciled statements">
+    <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Statement files">
               <table class="table align-middle">
-                <caption class="caption-top">Reconciled statements</caption>
+                <caption class="visually-hidden">Statement files</caption>
         <thead>
           <tr>
             <th>Document</th>
@@ -648,7 +692,7 @@
           {% for doc in doc_summaries %}
           <tr id="statement-doc-{{ doc.id }}">
             <td>{{ doc.original_name }}</td>
-            <td>{{ doc.status }}</td>
+            <td>{{ doc.status | replace('_', ' ') | capitalize }}</td>
             <td>{{ doc.counts.matched or 0 }}</td>
             <td>{{ doc.counts.promoted or 0 }}</td>
             <td>{{ doc.counts.needs_review or 0 }}</td>

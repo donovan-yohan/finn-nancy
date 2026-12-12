@@ -6,9 +6,12 @@
   <div>
     <h1>Confirm expense categories</h1>
     <p class="fn-muted">
-      {{ rows | length }} unresolved expense split{{ '' if rows | length == 1 else 's' }}
-      shown · {{ metrics.uncategorized_count }} of {{ metrics.total }} expense splits
-      are still Uncategorized
+      {{ rows | length }} expense split{{ '' if rows | length == 1 else 's' }} shown for confirmation in open months.
+      A category can be assigned but not yet confirmed.
+    </p>
+    <p class="fn-muted">
+      All months, including closed months: {{ metrics.uncategorized_count }} of {{ metrics.total }}
+      expense split{{ '' if metrics.total == 1 else 's' }} in reports labeled Uncategorized.
     </p>
   </div>
   <div class="fn-actions">
@@ -24,22 +27,21 @@
         <h2>Suggest categories</h2>
       </div>
     </div>
+    {% if read_only %}
+    <p class="fn-muted">This workspace is read-only.</p>
+    {% else %}
+    <p class="fn-muted">Suggestions cover open months only. Categories change when you approve a suggestion.</p>
     <div class="fn-actions">
       <form class="fn-editor manage-editor" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML">
         <div class="fn-field"><label class="form-label" for="suggestion-limit">Suggestion limit</label><input class="form-control" id="suggestion-limit" type="number" name="limit" min="1" max="100000" value="{{ default_limit }}" aria-label="suggestion limit"></div>
-        <label class="fn-check" for="suggestion-closed"><input class="form-check-input" id="suggestion-closed" type="checkbox" name="include_closed" value="1"> Include closed months</label>
         <button class="btn btn-outline-secondary" type="submit">Queue suggestions</button>
       </form>
       <form class="fn-editor manage-editor" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML">
         <input type="hidden" name="limit" value="all">
-        <label class="fn-check" for="suggestion-all-closed"><input class="form-check-input" id="suggestion-all-closed" type="checkbox" name="include_closed" value="1"> Include closed months</label>
         <button class="btn btn-outline-secondary" type="submit">Queue all suggestions</button>
       </form>
     </div>
-    <p class="fn-muted">
-      Proposal sweeps stay conservative around reconciled and closed periods.
-      Reconciliation settles the amount, not its category evidence.
-    </p>
+    {% endif %}
     <div id="backlog-job" role="status" aria-live="polite">
       {% include "_backlog_job.html" %}
     </div>
@@ -50,14 +52,13 @@
       <div>
         <h2>Unresolved expense categories</h2>
         <p class="fn-muted">
-          Showing up to {{ list_limit }} expense splits · cleared reconciled rows
-          remain visible until their active category evidence is accepted
+          Up to {{ list_limit }} splits from open months, including matched purchases and fees.
         </p>
       </div>
     </div>
 
     {% if not rows %}
-    <p class="fn-muted">No purchase or fee transactions need category evidence.</p>
+    <p class="fn-muted">No purchases or fees need category confirmation in open months.</p>
     {% else %}
     <div class="table-responsive manage-table-wrap" role="region" tabindex="0" aria-label="Unresolved expense categories">
       <table class="table manage-table manage-backlog-table">
@@ -136,8 +137,8 @@
                 aria-label="Batch approval unavailable for multi-split transaction {{ row.id }}"
               >Batch unavailable</button>
               <a class="manage-block" href="/txn/{{ row.id }}/edit">Review splits</a>
-              {% elif proposal %}
-              <form method="post" action="/actions/{{ proposal.id }}/approve">
+              {% elif proposal and not read_only and proposal.forms.approve %}
+              <form method="post" action="{{ proposal.forms.approve }}">
                 <button class="btn btn-outline-secondary" type="submit">Approve</button>
               </form>
               {% endif %}
