@@ -20,6 +20,7 @@
 ## Harness and acceptance
 
 - [ ] Focused tests cover the changed contract.
+- [ ] For each changed household action, `/api/help` documents the agent path and a keyed HTTP test verifies the same outcome and refusal cases. Identify any required human or device handoff.
 - [ ] `scripts/agentic-harness`
 - [ ] `scripts/lint`
 - [ ] `scripts/test`
