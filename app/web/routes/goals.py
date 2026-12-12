@@ -208,10 +208,20 @@ def _funding_page(request: Request, month: str | None, *, notice: str = "", stat
     with engine.read_conn(settings.db_path) as conn:
         conn.execute("BEGIN")  # Show and fingerprint one consistent read snapshot.
         selected, months = _selected_month(conn, month)
+        preview = repo_goals.funding_preview(conn, selected)
+        locked = repo_period_policy.is_month_locked(conn, selected)
+        participants = {row["id"] for row in preview["rows"] if row["participates"]}
+        pace_forms = {}
+        if participants and not locked and not settings.read_only:
+            pace_forms = {
+                goal["goal_id"]: {action: fields for action, fields in goal["plan_forms"].items()
+                                  if action in ("catch-up", "extend")}
+                for goal in repo_goals.goal_progress_rows(conn, selected, include_forms=True)
+                if goal["goal_id"] in participants
+            }
         ctx = {
             "active": "goals", "brand": "nancy", "selected_month": selected, "months": months,
-            "preview": repo_goals.funding_preview(conn, selected),
-            "locked": repo_period_policy.is_month_locked(conn, selected),
+            "preview": preview, "locked": locked, "pace_forms": pace_forms,
             "read_only": settings.read_only, "notice": notice,
         }
     return templates.TemplateResponse(request, "goals_close.html", ctx, status_code=status_code)

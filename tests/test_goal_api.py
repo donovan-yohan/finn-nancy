@@ -16,7 +16,7 @@ from tests.test_activity_sources import _document, _linked_pair
 from tests.test_design_nancy import Document
 from tests.test_goal_preview_browser import _server
 from tests.test_goals import (
-    _account, _apply_form, _budget, _category, _expense, _insert_goal, _ledger_rows,
+    _account, _apply_current, _apply_form, _budget, _category, _expense, _insert_goal, _ledger_rows,
     _seed_month, _snapshot,
 )
 
@@ -93,7 +93,7 @@ def test_keyed_funding_guards_and_detail_edit_eligibility(empty_db, http, monkey
     _seed_month(empty_db, MONTH, [("Books", 6500, 1500)])
     with engine.write_tx(empty_db) as conn:
         txn = conn.execute("SELECT id FROM transactions").fetchone()[0]
-        _insert_goal(conn, start_month=MONTH, linked_transaction_id=txn)
+        _insert_goal(conn, start_month="2024-04", target_month="2024-08", linked_transaction_id=txn)
     body = {"month": MONTH, "fingerprint": client.get(PREVIEW, headers=headers).json()["fingerprint"]}
     link = client.get(f"/api/goals?month={MONTH}", headers=headers).json()["goals"][0]["transaction_href"]
     edit = next(a.attrs["href"] for a in Document(client.get(link[4:]).text).root.all("a") if a.text == "Edit transaction")
@@ -107,6 +107,9 @@ def test_keyed_funding_guards_and_detail_edit_eligibility(empty_db, http, monkey
         get_settings.cache_clear()
     before = _snapshot(empty_db)
     assert not client.get(PREVIEW, headers=headers).json()["can_apply"]
+    page = client.get(f"/goals/close?month={MONTH}").raise_for_status()
+    card, = Document(page.text).root.all("article")
+    assert "behind" in card.text and not card.all("form")
     detail = client.get(link, headers=headers).json()
     assert not detail["can_edit"] and detail["edit_href"] is None
     page = client.get(link[4:])
@@ -492,6 +495,27 @@ def _definition(**changes):
             "brand_owner": "shared", "color": "#ab4567", "notes": "Generated note", **changes}
 
 
+def test_preview_goal_pace_only_offers_available_replans(http, empty_db):
+    client, headers = http
+    with engine.write_tx(empty_db) as conn:
+        history = _insert_goal(conn, start_month="2024-04", target_month="2024-08")
+        paused = _insert_goal(conn, start_month="2024-04", target_month="2024-08")
+        _apply_current(conn, MONTH)
+        conn.execute("UPDATE goals SET auto_fund=0 WHERE id=?", (history,))
+        conn.execute("UPDATE goals SET status='paused' WHERE id=?", (paused,))
+        _insert_goal(conn, start_month=MONTH, target_month="2024-08")
+        zero = _insert_goal(conn, start_month="2024-04", target_month="2024-08", monthly_contribution_cents=0)
+    goals = client.get(f"/api/goals?month={MONTH}", headers=headers).raise_for_status().json()["goals"]
+    row, = [g for g in goals if g["goal_id"] == zero]
+    assert row["payoff"]["state"] == "behind" and row["payoff"]["projected_target_month"] is None
+    page = client.get(f"/goals/close?month={MONTH}").raise_for_status()
+    cards = Document(page.text).root.all("article")
+    assert len(cards) == 4
+    path = f"/goals/{zero}/catch-up"
+    assert [form.attrs["action"] for card in cards for form in card.all("form")] == [path]
+    assert _apply_form(page, path) == row["plan_forms"]["catch-up"]
+
+
 @pytest.mark.parametrize('action', ['status', 'catch-up', 'extend'])
 def test_goal_plan_action_from_help_and_exact_readback(http, action):
     client, headers = http
@@ -601,6 +625,9 @@ def test_reactivation_does_not_restore_held_goal_authority(http, empty_db, held_
         return goal
 
     held = current()
+    if held_action in ('catch-up', 'extend'):
+        pace = _apply_form(client.get(f'/goals/close?month={MONTH}'), prefix + held_action)
+        assert pace == held['plan_forms'][held_action]
     preview = client.get(PREVIEW, headers=headers).raise_for_status().json()
     assert preview['can_apply']
     path = prefix + 'status'
@@ -613,6 +640,9 @@ def test_reactivation_does_not_restore_held_goal_authority(http, empty_db, held_
     active = current()
     assert active['status'] == 'active' and active['payoff'] == held['payoff']
     before = _snapshot(empty_db)
+    if held_action in ('catch-up', 'extend'):
+        assert client.post(prefix + held_action, data=pace).status_code == 409
+        assert _snapshot(empty_db) == before
     if held_action == 'edit':
         response = client.post(held['definition_href'], headers=headers,
                                json={**saved['definition'], 'name': 'Stale edit', 'revision': saved['revision']})

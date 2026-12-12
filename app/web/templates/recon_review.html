@@ -389,11 +389,11 @@
               <td>{{ c.score }}%</td>
               <td class="evidence-money {{ 'negative' if c.txn.amount_cents < 0 else 'positive' }}">{{ c.txn.amount_cents | money }}</td>
               <td>
-                {% if c.can_confirm %}
+                {% if c.confirm_fields %}
                 <form method="post" action="/recon/line/{{ line.id }}/confirm">
-                  <input type="hidden" name="transaction_id" value="{{ c.txn.id }}">
-                  <input type="hidden" name="month" value="{{ selected_month }}">
-                  <input type="hidden" name="expected_revision" value="{{ line.review_revision }}">
+                  {% for name, value in c.confirm_fields.items() %}
+                  <input type="hidden" name="{{ name }}" value="{{ value }}">
+                  {% endfor %}
                   <button class="btn btn-primary" type="submit">Confirm match</button>
                 </form>
                 {% endif %}

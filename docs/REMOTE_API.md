@@ -168,11 +168,22 @@ is ambiguous. Do not infer flow from the sign.
 
 Send JSON to `POST /api/transactions` with `posted_on`, `description`,
 `account_id`, signed `amount_cents`, `flow_kind`, and a stable `external_id`.
-Send the category name as `category`. Unknown fields, including the form
-field `category_id`, return `422`. Missing or unmatched names still fall back
-to Uncategorized. Check `category_fallback`, then verify the account, category,
-and signed split at `GET /api/finance/transactions/{transaction_id}`. Never
-repeat an uncertain request with a new `external_id`.
+Use the category name as `category`. With `flow_kind=unknown`, an expense
+category requires negative cents and an income category requires positive
+cents. If the sign conflicts, JSON returns `422` without booking. Review the
+flow and category rather than changing the sign or switching to `/txn/new`.
+That browser form can treat the amount as a magnitude. For example, `12.34`
+with `unknown` and an expense category records a debit in the browser.
+
+A keyed form rejects a conflicting sign (`422`) when the flow is unknown
+or the amount starts with `+` or `-`. A bare `12.34` with `purchase` still
+means a debit. Use JSON for signed cents.
+
+Unknown JSON fields, including `category_id`, return `422`. Missing or
+unmatched names still fall back to Uncategorized. Check `category_fallback`,
+then verify the account, category, flow, and signed split at
+`GET /api/finance/transactions/{transaction_id}`. Never repeat an uncertain
+request with a new `external_id`.
 
 With `READ_ONLY=true`, `POST /api/transactions` and `POST /api/ingest` return
 `403`. The MCP server omits write tools, and the shared writers refuse held

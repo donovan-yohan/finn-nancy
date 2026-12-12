@@ -251,6 +251,7 @@ def test_review_can_record_an_explicit_separate_equal_purchase_with_audit(bankin
         assert ordinary.status_code == 409
         assert 'Possible existing purchase' in ordinary.json()['detail']
         decision = {**form, 'acknowledge_separate_purchase': 'true',
+                    'candidate_revision': forms.at(action)['fields']['candidate_revision']['value'],
                     'separate_purchase_reason': 'Generated review: two independently verified purchases'}
         response = client.post(action, data=decision, follow_redirects=False)
         assert response.status_code == 303, response.text

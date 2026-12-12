@@ -17,6 +17,8 @@ from rapidfuzz import fuzz
 
 from ...accounting.contract import FlowKind, currency_review_reason
 from ...accounting.flows import validate_flow_amount
+from ...actions.category_state import state_digest
+from ...api.finance import transaction_edit_pin
 from ...api.finance_schemas import HttpId
 from ...config import get_settings
 from ...db import (
@@ -34,6 +36,7 @@ from ...db import (
 )
 from ...ingest.normalize import norm_merchant
 from ...reconcile import adjust, positive_flows
+from ..match_review import MatchReviewRequired
 from ..templating import templates
 
 try:
@@ -69,6 +72,22 @@ def match_candidates(conn: sqlite3.Connection, line: sqlite3.Row) -> list[dict]:
     return out
 
 
+def _confirmation_fields(
+    conn: sqlite3.Connection, line: sqlite3.Row, month: str, txn: sqlite3.Row,
+) -> dict | None:
+    """Bind this line's decision to one ledger lifetime, revision and ordered splits."""
+    splits = conn.execute(
+        "SELECT * FROM transaction_splits WHERE transaction_id=? ORDER BY id", (txn["id"],)
+    )
+    try:
+        ledger_pin = transaction_edit_pin(conn, txn, splits)
+    except LookupError:
+        return None  # No lifetime identity, no confirm action.
+    fields = {"month": month, "expected_revision": line["review_revision"], "transaction_id": txn["id"]}
+    pin = state_digest({"line_id": line["id"], **fields, "ledger_pin": ledger_pin})
+    return {**fields, "candidate_pin": pin}
+
+
 class DecisionScope:
     """Project the same eligible decisions into the page and keyed reads."""
 
@@ -95,7 +114,11 @@ class DecisionScope:
         bookable = writable and _bookable(line, account_currency)
         candidates = match_candidates(self.conn, line) if line["match_status"] == "needs_review" else []
         for candidate in candidates:
-            candidate["can_confirm"] = bookable and self.writable(candidate["txn"]["posted_on"][:7])
+            txn = candidate["txn"]
+            candidate["confirm_fields"] = (
+                _confirmation_fields(self.conn, line, self.month, txn)
+                if bookable and self.writable(txn["posted_on"][:7]) else None
+            )
         return {
             "line": line, "candidates": candidates,
             "can_ignore": writable and line["amount_cents"] <= 0,
@@ -216,8 +239,8 @@ _INITIAL_REVISION = 1
 
 
 def _decision_line(
-    conn: sqlite3.Connection, line_id: int, month: str, expected_revision: int,
-    *, booking: bool, transaction_id: int | None = None,
+    conn: sqlite3.Connection, line_id: int, month: str, expected_revision: int | None,
+    *, booking: bool, transaction_id: int | None = None, candidate_pin: str | None = None,
 ) -> sqlite3.Row:
     line = scoped_line(conn, line_id, month)
     if not line_available(line, month) or line["review_revision"] != expected_revision:
@@ -227,10 +250,19 @@ def _decision_line(
     months = {month, line["posted_on"][:7]}
 
     if transaction_id is not None:
+        def review_line(status: int, detail: str) -> MatchReviewRequired:
+            return MatchReviewRequired(
+                status, detail, href=f"/recon?month={month}#line-{line_id}", label="Review statement line",
+                message="The selected purchase changed or is no longer available. No match was made.",
+            )
+
         candidate = next((c["txn"] for c in match_candidates(conn, line)
                           if c["txn"]["id"] == transaction_id), None)
         if candidate is None:
-            raise HTTPException(400, "transaction is not a current candidate")
+            raise review_line(400, "transaction is not a current candidate")
+        current = _confirmation_fields(conn, line, month, candidate)
+        if current is None or current["candidate_pin"] != candidate_pin:
+            raise review_line(409, "Match candidate changed. Reload Reconcile and review again.")
         months.add(candidate["posted_on"][:7])
     _guard_months(conn, months)
     return line
@@ -432,18 +464,26 @@ def recon_review(
     )
 
 
-@router.post("/recon/line/{line_id}/confirm")
+async def _unique_confirmation(request: Request) -> None:
+    form = await request.form()
+    allowed = {"month", "expected_revision", "transaction_id", "candidate_pin"}
+    if request.query_params or len(form.multi_items()) != len(form) or set(form) - allowed:
+        raise HTTPException(422, "unexpected or repeated confirmation fields")
+
+
+@router.post("/recon/line/{line_id}/confirm", dependencies=[Depends(_unique_confirmation)])
 def confirm_line(
-    line_id: int,
-    transaction_id: int = Form(...),
-    expected_revision: int = Form(_INITIAL_REVISION),
+    line_id: HttpId,
+    transaction_id: Annotated[HttpId, Form()],
+    expected_revision: Annotated[HttpId | None, Form()] = None,
+    candidate_pin: str | None = Form(None),
     month: str = Form(...),
 ):
     selected_month = _required_form_month(month)
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
         line = _decision_line(conn, line_id, selected_month, expected_revision,
-                              booking=True, transaction_id=transaction_id)
+                              booking=True, transaction_id=transaction_id, candidate_pin=candidate_pin)
         try:
             apply.confirm_match(conn, line_id, transaction_id)
         except ValueError as exc:

@@ -113,7 +113,10 @@ def test_confirm_match_exposes_both_originals_without_second_expense(app_env):
         staged = _shortcuts(pending, line, "statement")
         assert _links(staged) == [f"/review/doc/{statement}/file"]
         assert "Statement original" in staged
-        result = client.post(f"/recon/line/{line}/confirm", data={"month": "2026-01", "transaction_id": "3"}, follow_redirects=False)
+        from tools.sandbox.runner import reviewed_match_fields
+        path = f"/recon/line/{line}/confirm"
+        fields = reviewed_match_fields(client, path, "2026-01", 3)
+        result = client.post(path, data=fields, follow_redirects=False)
         assert result.status_code == 303, result.text
         with engine.read_conn(app_env) as conn:
             assert conn.execute("SELECT matched_transaction_id FROM statement_lines WHERE id=?", (line,)).fetchone()[0] == 3

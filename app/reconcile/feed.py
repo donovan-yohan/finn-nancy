@@ -137,8 +137,9 @@ def receipt_candidates(conn, *, amount_cents: int, posted_on: str,
     historical feed associations remain eligible for explicit receipt review.
     """
     center = date.fromisoformat(posted_on)
-    return [dict(r) for r in conn.execute('''SELECT t.* FROM transactions t
+    return [dict(r) for r in conn.execute('''SELECT t.*, life.incarnation, life.revision FROM transactions t
         JOIN accounts a ON a.id=t.account_id
+        LEFT JOIN activity_subject_incarnations life ON life.transaction_id=t.id
         WHERE (t.source IN ('bank_feed','statement') OR EXISTS (
             SELECT 1 FROM bank_associations ba WHERE ba.transaction_id=t.id))
         AND a.currency GLOB '[A-Z][A-Z][A-Z]'

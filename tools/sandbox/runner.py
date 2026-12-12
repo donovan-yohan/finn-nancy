@@ -337,6 +337,36 @@ def _child():
         loop.close()
 
 
+def reviewed_match_fields(client, path: str, month: str, transaction_id: int) -> dict[str, str]:
+    """Take the fixed sandbox decision from its rendered form, never mint review fields."""
+    from html.parser import HTMLParser
+
+    matches = []
+
+    class ConfirmForms(HTMLParser):
+        fields = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "form" and attrs.get("method") == "post" and attrs.get("action") == path:
+                self.fields = {}
+            elif tag == "input" and self.fields is not None and attrs.get("type") == "hidden":
+                self.fields[attrs["name"]] = attrs["value"]
+
+        def handle_endtag(self, tag):
+            if tag == "form" and self.fields is not None:
+                if self.fields.get("transaction_id") == str(transaction_id):
+                    matches.append(self.fields)
+                self.fields = None
+
+    page = client.get("/recon", params={"month": month})
+    assert page.status_code == 200
+    ConfirmForms().feed(page.text)
+    fields, = matches
+    assert fields["month"] == month
+    return fields
+
+
 def replay(name: ScenarioName, journey: str) -> dict:
     """Drive only the fixed match action over HTTP, then read durable state."""
     if name not in ("showcase-v1", "household-v1") or journey != "match-receipt-v1":
@@ -364,10 +394,9 @@ def replay(name: ScenarioName, journey: str) -> dict:
                     ("income", "net_money_out", "transfer_neutrality_control")} == {
                 "income": expected.income_cents, "net_money_out": expected.money_out_cents,
                 "transfer_neutrality_control": expected.transfer_net_cents}
-            assert client.get(f"/recon?month={fixture.month}").status_code == 200
             path = f"/recon/line/{ids.statement_lines['market']}/confirm"
-            response = client.post(path, data={"month": fixture.month,
-                                              "transaction_id": ids.transactions["market"]})
+            fields = reviewed_match_fields(client, path, fixture.month, ids.transactions["market"])
+            response = client.post(path, data=fields)
             assert response.status_code == 303, response.text
             assert client.get(response.headers["location"]).status_code == 200
             exported = client.get("/statements/export", params={"month": fixture.month, "format": "csv"})

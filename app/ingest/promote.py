@@ -36,7 +36,8 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
                     account_id: int | None = None,
                     human_review: bool = False,
                     acknowledge_separate_purchase: bool = False,
-                    separate_purchase_reason: str = '') -> dict:
+                    separate_purchase_reason: str = '',
+                    candidate_revision: str | None = None) -> dict:
     settings = get_settings()
     currency_reason = currency_review_reason(receipt.currency, settings.home_currency)
     if currency_reason is not None:
@@ -45,10 +46,7 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
     amount = -abs(int(receipt.total_cents or 0))  # expense -> negative
     # Receipt account hints are not bank-account identity. Across-account equal
     # amounts stay in review even when the default account would hide a match.
-    from ..reconcile.feed import receipt_candidates
-    candidates = receipt_candidates(conn, amount_cents=amount,
-                                    posted_on=_valid_date(receipt.purchased_on),
-                                    home_currency=settings.home_currency)
+    posted_on = _valid_date(receipt.purchased_on)
     original_extraction = None
     if acknowledge_separate_purchase is not False:
         if (acknowledge_separate_purchase is not True or human_review is not True
@@ -68,6 +66,17 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
             repo_period_policy.month_for_date(original_receipt.purchased_on),
             repo_period_policy.month_for_date(receipt.purchased_on),
         ])
+        from ..banking.receipts import StaleReceiptCandidates, receipt_comparison, receipt_selection
+        selection = receipt_selection(conn, original_extraction, for_attachment=False)
+        comparison = receipt_comparison(conn, receipt.model_dump_json(), settings.home_currency,
+                                        writable=True, receipt_token=selection[0] if selection else None)
+        if not comparison.candidate_revision or comparison.candidate_revision != candidate_revision:
+            raise StaleReceiptCandidates('Check possible matches again for this total and date before confirming a separate purchase.')
+        candidates = comparison.candidates
+    else:
+        from ..reconcile.feed import receipt_candidates
+        candidates = receipt_candidates(conn, amount_cents=amount, posted_on=posted_on,
+                                        home_currency=settings.home_currency)
     if candidates and acknowledge_separate_purchase is not True:
         conn.execute("UPDATE ingest_extractions SET review_status='pending' WHERE id=?",
                      (extraction_id,))
@@ -92,7 +101,7 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
     txn_id = repo_ledger.insert_transaction(
         conn,
         account_id=account_id,
-        posted_on=_valid_date(receipt.purchased_on),
+        posted_on=posted_on,
         description=(receipt.merchant or "receipt"),
         counterparty=(receipt.merchant or ""),
         amount_cents=amount,

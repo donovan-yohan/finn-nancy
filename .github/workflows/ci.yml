@@ -48,8 +48,25 @@ jobs:
         run: ./scripts/lint
 
       - name: Test
+        shell: bash
         run: |
-          ./scripts/test --ignore=tests/test_ui_theme_browser.py --ignore=tests/test_design_banking.py --ignore=tests/test_design_shell.py --ignore=tests/test_budget_phone_browser.py --ignore=tests/test_account_groups_browser.py
+          # Keep both phases in sync, including API modules that use the shared _browser helper.
+          browser_modules=(
+            tests/test_ui_theme_browser.py
+            tests/test_design_banking.py
+            tests/test_design_shell.py
+            tests/test_budget_phone_browser.py
+            tests/test_account_groups_browser.py
+            tests/test_close_statement_navigation.py
+            tests/test_feed_review_api.py
+            tests/test_goal_api.py
+            tests/test_goal_preview_browser.py
+            tests/test_ledger_ui.py
+            tests/test_manage_api.py
+            tests/test_recon_ui.py
+            tests/test_upload_ack_browser.py
+          )
+          ./scripts/test "${browser_modules[@]/#/--ignore=}"
           # Scope packaged Chrome to mandatory browser modules; retain other browser opt-ins.
           # Its installed path has Ubuntu's sandbox policy, unlike the unpacked Chromium snapshot.
           export CHROMIUM_BIN=/usr/bin/google-chrome
@@ -65,7 +82,7 @@ jobs:
           policy = pathlib.Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
           print("AppArmor unprivileged-userns restriction:", policy.read_text().strip() if policy.exists() else "unavailable", flush=True)
           PY
-          ./scripts/test tests/test_ui_theme_browser.py tests/test_design_banking.py tests/test_design_shell.py tests/test_budget_phone_browser.py tests/test_account_groups_browser.py
+          ./scripts/test "${browser_modules[@]}"
 
       - name: FN-149 deterministic precision contract
         run: ./scripts/reconciliation-eval

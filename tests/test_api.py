@@ -311,6 +311,79 @@ def test_json_transaction_rejects_form_category_instead_of_booking_fallback(app_
         assert list(conn.iterdump()) == before
 
 
+@pytest.mark.parametrize(('kind', 'amount', 'cents', 'flow'), [
+    ('expense', '12.34', 1234, 'unknown'),
+    ('income', '-12.34', -1234, 'unknown'),
+    ('expense', '+12.34', 1234, 'purchase'),
+    ('expense', '-12.34', -1234, 'refund'),
+    ('expense', '-12.34', -1234, 'reversal'),
+])
+def test_held_keyed_create_refuses_unknown_or_explicit_sign_conflict(app_env, api_token, kind, amount, cents, flow):
+    client = _client()
+    client.headers.update(_auth(api_token))
+    task = client.get('/api/help').raise_for_status().json()['workflows']['transactions']
+    assert {'POST /txn/new', 'POST /api/transactions'} <= task['operations'].keys()
+    account = next(a for a in client.get('/api/manage').json()['accounts'] if a['is_active'])
+    categories = client.get('/api/finance/categories').json()['rows']
+    category = next(c for c in categories if c['kind'] == kind and c['name'] != 'Uncategorized')
+    assert flow in client.get('/api/activity/views').json()['flow_kinds']
+    fields = {'posted_on': '2026-01-12', 'description': 'Generated sign conflict',
+              'account_id': account['id'], 'flow_kind': flow}
+    form = dict(fields, category_id=category['id'], amount=amount)
+    payload = dict(fields, category=category['name'], amount_cents=cents, external_id='generated-sign')
+    with engine.read_conn(app_env) as conn:
+        before = list(conn.iterdump())
+    assert client.post('/api/transactions', json=payload).status_code == 422
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+    held = client.post('/txn/new', data=form, follow_redirects=False)
+    with engine.read_conn(app_env) as conn:
+        booked = conn.execute('SELECT t.amount_cents, s.amount_cents FROM transactions t '
+                              'JOIN transaction_splits s ON t.id=s.transaction_id WHERE t.description=?',
+                              (fields['description'],))
+        assert [tuple(row) for row in booked] == []
+        assert list(conn.iterdump()) == before
+    assert held.status_code == 422
+
+
+def test_signed_create_from_help_and_browser_magnitude(app_env, api_token):
+    client = _client()
+    auth = _auth(api_token)
+    task = client.get('/api/help', headers=auth).raise_for_status().json()['workflows']['transactions']
+    ops = task['operations']
+    assert task['start'] == 'GET /api/finance/transactions' and task['interface'] == 'json'
+    assert 'POST /api/transactions' in ops['POST /txn/new'] and 'magnitude' in ops['POST /txn/new']
+    for term in ('signed', 'amount_cents', 'category', 'name', 'flow_kind', 'unknown', '422', 'external_id'):
+        assert term in ops['POST /api/transactions']
+    path = task['start'].split()[1]
+    day = '2026-01-12'
+    filters = {'date_from': day, 'date_to': day}
+    before = client.get(path, headers=auth, params=filters).raise_for_status().json()
+    assert not before['next_cursor']
+    manage = client.get('/api/manage', headers=auth).json()
+    assert not manage['read_only']
+    account = next(a for a in manage['accounts'] if a['is_active'])
+    categories = client.get('/api/finance/categories', headers=auth).json()['rows']
+    category = next(c for c in categories if c['kind'] == 'expense' and c['name'] != 'Uncategorized')
+    assert {'unknown', 'refund'} <= set(client.get('/api/activity/views', headers=auth).json()['flow_kinds'])
+    fields = {'posted_on': day, 'description': 'Generated browser debit', 'account_id': account['id']}
+    form = dict(fields, category_id=category['id'], amount='12.34', flow_kind='unknown')
+    assert client.get('/txn/new').status_code == 200
+    assert client.post('/txn/new', data=form, follow_redirects=False).status_code == 303
+    rows = client.get(path, headers=auth, params=filters).raise_for_status().json()['rows']
+    prior_ids = {old['id'] for old in before['rows']}
+    browser, = [r for r in rows if r['id'] not in prior_ids]
+    payload = dict(fields, description='Generated refund', category=category['name'], amount_cents=1234,
+                   flow_kind='refund', external_id='generated-refund')
+    receipt = client.post('/api/transactions', headers=auth, json=payload).raise_for_status().json()
+    assert receipt['created'] and not receipt['category_fallback'] and receipt['category_id'] == category['id']
+    for txn_id, flow, cents in [(browser['id'], 'unknown', -1234), (receipt['transaction_id'], 'refund', 1234)]:
+        detail = client.get(f'{path}/{txn_id}', headers=auth).raise_for_status().json()
+        assert detail['account_id'] == account['id'] and detail['flow_kind'] == flow
+        assert detail['amount_cents'] == cents
+        assert [(s['category_id'], s['amount_cents']) for s in detail['splits']] == [(category['id'], cents)]
+
+
 def test_keyed_transaction_from_discovered_choices_through_pinned_correction(app_env, api_token):
     client = _client()
     client.follow_redirects = False

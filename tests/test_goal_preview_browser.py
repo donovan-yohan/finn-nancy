@@ -237,6 +237,35 @@ def goal_editor(empty_db, tmp_path, monkeypatch):
         get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("action,label,monthly,target", [
+    ("catch-up", "Catch up", 20000, "2024-08"),
+    ("extend", "Extend", 10000, "2024-11"),
+])
+def test_preview_goal_pace_replans_without_applying_funding(empty_db, goal_editor, action, label, monthly, target):
+    origin, tab = goal_editor
+    month = "2024-06"
+    with engine.write_tx(empty_db) as conn:
+        goal = _insert_goal(conn, start_month="2024-04", target_month="2024-08", target_cents=60000,
+                            monthly_contribution_cents=10000)
+    tab.call("Page.navigate", url=f"{origin}/goals?month={month}")
+    tab.click(f"""document.querySelector('a[href="/goals/close?month={month}"]')""")
+    tab.until("location.pathname === '/goals/close' && document.querySelector('#nancy-month')?.value === '2024-06'")
+    tab.click("document.querySelector('article .nancy-summary > summary')")
+    button = f"""document.querySelector('article details[open] form[action="/goals/{goal}/{action}"] button')"""
+    assert tab.evaluate(f"{button}?.innerText") == label
+    tab.click(button)
+    tab.until("location.pathname !== '/goals/close' && document.readyState === 'complete'")
+    assert tab.evaluate("performance.getEntriesByType('navigation')[0].responseStatus") == 200
+    assert tab.evaluate("location.href") == f"{origin}/goals?month={month}#goal-{goal}"
+    assert tab.evaluate("document.querySelector('#nancy-month').value") == month
+    card = tab.evaluate(f"document.querySelector('#goal-{goal}').innerText")
+    assert f"${monthly / 100:.2f}/mo" in card and f"target {target}" in card
+    with engine.read_conn(empty_db) as conn:
+        row = conn.execute("SELECT monthly_contribution_cents, target_month FROM goals WHERE id=?", (goal,)).fetchone()
+        assert tuple(row) == (monthly, target)
+        assert _ledger_rows(conn, goal) == []
+
+
 @pytest.mark.parametrize("editing", [False, True], ids=["create", "edit"])
 def test_browser_refuses_reused_transaction_choice(empty_db, goal_editor, editing):
     origin, tab = goal_editor

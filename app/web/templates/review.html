@@ -205,6 +205,15 @@
           </ul>
           {% endif %}
         {% else %}
+        {% set draft = item.draft or item.receipt %}
+        {% if item.draft %}
+        <p class="evidence-context">Possible matches for {{ draft.purchased_on }} · {{ draft.total_cents|money }} {{ draft.currency }}</p>
+        <p class="fn-muted">Nothing saved. <a href="/review">Return to the original review</a> to attach a matching purchase. If it isn’t listed there, leave this receipt in review.</p>
+        <ul class="evidence-neighbors fn-muted">
+          {% for t in item.bank_receipt_candidates %}<li>{{ candidate(t) }}{% if t.period_locked %} · Closed period{% endif %}</li>
+          {% else %}<li>No equal amounts found in this date range.</li>{% endfor %}
+        </ul>
+        {% else %}
         {% for t in item.bank_receipt_candidates if not t.can_attach %}
         <p class="fn-muted">{{ candidate(t) }} · Closed period</p>
         {% endfor %}
@@ -228,6 +237,7 @@
           </fieldset>
         </form>
         {% endif %}
+        {% endif %}
         <form class="resolution-review-form" method="post" action="/review/{{ item.extraction.id }}/approve">
           <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
           <fieldset class="resolution-decision-panel" data-resolution-kind="canonical_merchant">
@@ -237,15 +247,15 @@
               from the expense category.
             </p>
             <label class="form-label">Merchant
-              <input class="form-control" type="text" name="merchant" value="{{ item.receipt.merchant }}" required>
+              <input class="form-control" type="text" name="merchant" value="{{ draft.merchant }}" required>
             </label>
           </fieldset>
           <label class="form-label">Date
-            <input class="form-control" type="date" name="purchased_on" value="{{ item.receipt.purchased_on }}" required>
+            <input class="form-control" type="date" name="purchased_on" value="{{ draft.purchased_on }}" required>
           </label>
           <label class="form-label">Total · {{ item.receipt.currency or 'Currency unknown' }}
             <input class="form-control" type="text" name="total" inputmode="decimal"
-                   value="{{ item.receipt.total_cents // 100 }}.{{ '%02d'|format(item.receipt.total_cents % 100) }}" required>
+                   value="{{ draft.total_cents // 100 }}.{{ '%02d'|format(draft.total_cents % 100) }}" required>
           </label>
           <fieldset class="resolution-decision-panel evidence-category" data-resolution-kind="expense_category">
             <legend>Expense category</legend>
@@ -256,7 +266,7 @@
             <label class="form-label">Category
               <select class="form-select" name="category_name" required>
                 {% for c in categories %}
-                <option value="{{ c.name }}" {% if c.name == item.receipt.category_guess %}selected{% endif %}>{{ c.name }}</option>
+                <option value="{{ c.name }}" {% if c.name == draft.category_guess %}selected{% endif %}>{{ c.name }}</option>
                 {% endfor %}
               </select>
             </label>
@@ -265,11 +275,14 @@
             <select class="form-select" name="account_id">
               <option value="">Automatic</option>
               {% for a in accounts %}
-              <option value="{{ a.id }}">{{ a.name }}</option>
+              <option value="{{ a.id }}" {% if item.draft_account == a.id|string %}selected{% endif %}>{{ a.name }}</option>
               {% endfor %}
             </select>
           </label>
-          {% if item.bank_receipt_candidates %}
+          <button class="btn btn-outline-secondary" type="submit" formaction="/review/{{ item.extraction.id }}/preview-purchases">Check possible matches</button>
+          <p class="fn-muted">Check again after changing the total or date. This won’t save the receipt.</p>
+          {% if item.candidate_revision %}
+          <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
           <fieldset class="resolution-decision-panel">
             <legend>Record a separate purchase instead</legend>
             <label class="form-label"><input class="form-check-input" type="checkbox" name="acknowledge_separate_purchase" value="true">I reviewed the equal-amount candidates. This receipt is a separate purchase.</label>

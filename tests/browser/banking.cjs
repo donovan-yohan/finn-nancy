@@ -20,7 +20,8 @@ async function main(){
  const chrome=spawn(process.env.CHROMIUM_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking',`--remote-debugging-port=${debug}`,`--user-data-dir=${path.join(root,'chrome')}`,'about:blank'],{stdio:'ignore'});
  let c,hostedCdp;const cases=[],external=[],errors=[],httpErrors=[],interceptionErrors=[],interceptions=new Set();
  function intercept(client,method,params){const work=client.call(method,params).catch(e=>interceptionErrors.push({method,error:e.message})).finally(()=>interceptions.delete(work));interceptions.add(work);}
- async function drain(client){await client.call('Fetch.disable');await Promise.all([...interceptions]);}
+ async function settleInterceptions(){while(interceptions.size)await Promise.all([...interceptions]);}
+ async function drain(client){await settleInterceptions();await client.call('Fetch.disable');await Promise.all([...interceptions]);}
  try{
   let targets;
   for(let i=0;i<150;i++){try{targets=await(await fetch(`http://127.0.0.1:${debug}/json/list`)).json();await fetch(base+'/__banking_fixture').then(r=>r.json());break;}catch{}if(server.exitCode!==null)throw Error(stderr);await pause(100);}
@@ -28,7 +29,7 @@ async function main(){
   await c.call('Page.enable');await c.call('Runtime.enable');await c.call('Network.enable');await c.call('Network.setBypassServiceWorker',{bypass:true});
   c.listeners.push(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);if(m.method==='Network.responseReceived'&&m.params.response.status>=400)httpErrors.push({requestId:m.params.requestId,status:m.params.response.status,url:m.params.response.url});if(m.method==='Fetch.requestPaused'){const q=m.params,url=q.request.url;if(/^https?:/.test(url)&&!url.startsWith(base+'/')){external.push(url);intercept(c,'Fetch.failRequest',{requestId:q.requestId,errorReason:'BlockedByClient'});}else intercept(c,'Fetch.continueRequest',{requestId:q.requestId});}});
   await c.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
-  async function visit(route){await c.call('Page.navigate',{url:base+route});await c.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&document.readyState==='complete'&&!!document.querySelector('h1')`);}
+  async function visit(route){await settleInterceptions();await c.call('Page.navigate',{url:base+route});await c.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&document.readyState==='complete'&&!!document.querySelector('h1')`);}
   async function click(selector){
    await c.eval(`new Promise(resolve=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing control');e.scrollIntoView({block:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(resolve));})`);
    const box=await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const r=e.getBoundingClientRect();if(r.width===0||r.height===0)throw Error('Hidden control');const x=r.x+r.width/2,y=r.y+r.height/2;const hit=document.elementFromPoint(x,y);if(!e.contains(hit))throw Error('Control covered');return{x,y};})()`);
@@ -66,9 +67,12 @@ async function main(){
    await hostedCdp.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
    await hostedCdp.call('Page.navigate',{url:hosted});await hostedCdp.until("document.querySelector('#authorize')!==null");
    await hostedCdp.eval("document.querySelector('#authorize').click()");await hostedCdp.until("document.body.dataset.completed==='1'");
-   await drain(hostedCdp);hostedCdp.close();hostedCdp=null;await c.call('Target.closeTarget',{targetId:hostedTarget.targetId});
+   // Finish the generated authorization before focus returns. Let the real
+   // Connections tab finish its automatic read before testing a reload.
    await fetch(base+`/__banking_fixture/hosted/${ordinal}`,{method:'POST'});
-   // Returning to Connections must finish the link with no click.
+   await drain(hostedCdp);hostedCdp.close();hostedCdp=null;await c.call('Target.closeTarget',{targetId:hostedTarget.targetId});
+   await c.until(`!!document.querySelector('[data-onboarding-ready="true"] [data-connection="${ordinal}"]')`);
+   await settled();
    await visit('/connections');
    await c.until(`!!document.querySelector('[data-onboarding-ready="true"] [data-connection="${ordinal}"]')`);
    const form=`form[data-form="binding"][data-connection-id="${ordinal}"]`;

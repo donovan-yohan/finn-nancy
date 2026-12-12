@@ -85,10 +85,10 @@ def test_showcase_parallel_real_match_and_restart():
             original_hashes[blob] = digest
         untouched = readback(second)
         with httpx.Client(base_url=first.origin, trust_env=False) as client:
-            assert client.get("/recon?month=2026-06").status_code == 200
-            response = client.post(f"/recon/line/{first.fixture.ids.statement_lines['market']}/confirm",
-                                   data={"transaction_id": first.fixture.ids.transactions["market"],
-                                         "month": first.fixture.month})
+            from tools.sandbox.runner import reviewed_match_fields
+            path = f"/recon/line/{first.fixture.ids.statement_lines['market']}/confirm"
+            fields = reviewed_match_fields(client, path, first.fixture.month, first.fixture.ids.transactions["market"])
+            response = client.post(path, data=fields)
             assert response.status_code == 303, response.text
             assert client.get(response.headers["location"]).status_code == 200
         after = readback(first)

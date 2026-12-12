@@ -1,6 +1,8 @@
 """Keep all possible duplicates visible, even when attachment is unavailable."""
 from datetime import date, timedelta
+from typing import NamedTuple
 
+from ..actions.category_state import state_digest
 from ..api.command_json import decode_command
 from ..db import repo_period_policy
 from ..reconcile.feed import receipt_candidates
@@ -21,7 +23,7 @@ def attachment_terms(raw: str) -> tuple[int, str, str] | None:
     return -cents, day, currency
 
 
-def receipt_selection(conn, extraction) -> tuple[str, str] | None:
+def receipt_selection(conn, extraction, *, for_attachment: bool = True) -> tuple[str, str] | None:
     """Use the same current extraction and pinned original as document review."""
     from ..db import repo_documents, views
     from ..web.processing import review_target
@@ -31,19 +33,33 @@ def receipt_selection(conn, extraction) -> tuple[str, str] | None:
         return None
     target = review_target(doc)
     original = views.original_href(doc['id'], doc['sha256'])
-    if not target or target.kind != 'receipt' or not original or not attachment_terms(doc['extracted_json']):
+    if not target or target.kind != 'receipt' or not original:
+        return None
+    if for_attachment and not attachment_terms(doc['extracted_json']):
         return None
     return target.key, original
 
 
+class ReceiptComparison(NamedTuple):
+    candidates: list[dict] | None = None
+    candidate_revision: str | None = None
+
+
+class StaleReceiptCandidates(ValueError):
+    pass
+
+
 def receipt_choices(conn, raw: str, home_currency: str, *, writable: bool) -> list[dict] | None:
+    return receipt_comparison(conn, raw, home_currency, writable=writable).candidates
+
+
+def receipt_comparison(conn, raw: str, home_currency: str, *, writable: bool,
+                       receipt_token: str | None = None) -> ReceiptComparison:
     # None means comparison unavailable. An empty list means the comparison ran.
     terms = attachment_terms(raw)
-    if not terms:
-        return None
+    if not terms or terms[2] != home_currency:
+        return ReceiptComparison()
     amount, day, currency = terms
-    if currency != home_currency:
-        return None
     candidates = receipt_candidates(conn, amount_cents=amount, posted_on=day, home_currency=home_currency)
     choices = []
     for row in candidates:
@@ -56,4 +72,12 @@ def receipt_choices(conn, raw: str, home_currency: str, *, writable: bool) -> li
         choice = {key: row[key] for key in ('id', 'account_id', 'posted_on', 'amount_cents', 'description',
                                             'counterparty', 'source', 'recon_status', 'flow_kind')}
         choices.append({**choice, 'period_locked': locked, 'can_attach': writable and not locked})
-    return choices
+    # Bind the exact cross-account comparison, including locked rows. Never drop a
+    # candidate just because its transaction lifetime cannot be verified.
+    revision = None
+    if writable and receipt_token and choices and all(row['incarnation'] for row in candidates):
+        revision = state_digest({
+            'receipt_token': receipt_token, 'amount_cents': amount, 'day': day, 'currency': currency,
+            'choices': choices, 'lifetimes': [(row['incarnation'], row['revision']) for row in candidates],
+        })
+    return ReceiptComparison(choices, revision)

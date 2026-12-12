@@ -89,8 +89,8 @@ class _Review(recon.DecisionScope):
         for candidate in item['candidates']:
             txn = candidate['txn']
             confirm = None
-            if candidate['can_confirm']:
-                confirm = _form(f'{path}/confirm', **fields, transaction_id=txn['id'])
+            if confirmation := candidate['confirm_fields']:
+                confirm = _form(f'{path}/confirm', **confirmation)
             matches.append({**_transaction(txn), 'score': candidate['score'], 'confirm': confirm})
         return {
             'line': _pick(line, 'id source_document_id original_name statement_period posted_on '

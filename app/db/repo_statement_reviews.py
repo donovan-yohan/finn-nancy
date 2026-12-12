@@ -707,21 +707,31 @@ def update_metadata(
         raise ValueError("statement period start must not follow period end")
     normalized["period_month"] = str(end)[:7] if end else review["period_month"]
     _guard_review_months(conn, review, start, end)
-    _assert_document_unresolved(conn, int(review["source_document_id"]))
+    document_id = int(review["source_document_id"])
+    _assert_document_unresolved(conn, document_id)
+    account_changed = normalized.get("account_id", review["account_id"]) != review["account_id"]
+    # The full metadata form repeats the account even for a date-only edit.
+    # Never move or rehash queued lines as a side effect of that correction.
+    resolve_account = "account_id" in normalized
+    if resolve_account and conn.execute(
+        """SELECT 1 FROM statement_lines WHERE source_document_id=?
+           AND review_disposition='active' AND match_status='needs_review' LIMIT 1""",
+        (document_id,),
+    ).fetchone():
+        if account_changed or conn.execute(
+            """SELECT 1 FROM statement_lines WHERE source_document_id=?
+               AND review_disposition='active' AND account_id IS NOT ? LIMIT 1""",
+            (document_id, normalized["account_id"]),
+        ).fetchone():
+            raise ValueError("unreconcile the statement before changing its account")
+        resolve_account = False
     review = _reopen_projection_if_needed(
         conn, review, actor=actor, reason=reason
     )
-    identity_changed = (
-        (
-            "account_id" in normalized
-            and normalized["account_id"] != review["account_id"]
-        )
-        or normalized["period_month"] != review["period_month"]
-    )
-    if identity_changed:
+    if account_changed or normalized["period_month"] != review["period_month"]:
         repo_statement_expectations.detach_document_source(
             conn,
-            int(review["source_document_id"]),
+            document_id,
             actor=actor,
             reason="statement account or closing period was corrected",
         )
@@ -730,9 +740,7 @@ def update_metadata(
     key = _audit(
         conn,
         review_id=int(review["id"]),
-        event_kind=(
-            "account_resolved" if "account_id" in normalized else "metadata_corrected"
-        ),
+        event_kind="account_resolved" if resolve_account else "metadata_corrected",
         actor=actor,
         reason=reason,
         old=old_values,
@@ -748,10 +756,10 @@ def update_metadata(
     )
     updated = get_review(conn, int(review["id"]))
 
-    if "account_id" in normalized:
+    if resolve_account:
         repo_statements.resolve_document_account(
             conn,
-            source_document_id=int(updated["source_document_id"]),
+            source_document_id=document_id,
             account_id=int(normalized["account_id"]),
             enqueue_reconciliation=False,
         )

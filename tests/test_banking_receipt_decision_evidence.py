@@ -1,10 +1,12 @@
 """Separate-purchase review is canonical machine evidence, not hidden audit."""
 import json
+from functools import partial
 
 import pytest
 
 from app.actions.recategorization import RecategorizationHandler
 from app.api import finance
+from app.banking.receipts import receipt_comparison, receipt_selection
 from app.config import Settings, get_settings
 from app.db import engine, repo_documents
 from app.ingest.promote import promote_receipt
@@ -26,10 +28,17 @@ def test_reviewed_separate_receipt_is_visible_to_machine_apply_and_undo(banking,
     _, existing = book(service)
     with engine.write_tx(service.db_path) as conn:
         receipt, doc, extraction = receipt_fixture(conn)
-        result = promote_receipt(conn, source_document_id=doc, sha256='e'*64,
+        token, _ = receipt_selection(conn, {'id': extraction, 'source_document_id': doc})
+        comparison = receipt_comparison(conn, receipt.model_dump_json(), 'CAD', writable=True, receipt_token=token)
+        decision = partial(
+            promote_receipt, conn, source_document_id=doc, sha256='e'*64,
             receipt=receipt, extraction_id=extraction, account_id=account,
             human_review=True, acknowledge_separate_purchase=True,
-            separate_purchase_reason='Generated independently verified second purchase')
+            separate_purchase_reason='Generated independently verified second purchase',
+        )
+        with pytest.raises(ValueError, match='Check possible matches'):
+            decision()
+        result = decision(candidate_revision=comparison.candidate_revision)
         tid = result['transaction_id']
         repo_documents.link_extraction_txn(conn, extraction, tid, review_status='approved')
         repo_documents.set_status(conn, doc, 'processed')

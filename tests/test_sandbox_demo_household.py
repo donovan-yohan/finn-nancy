@@ -140,8 +140,10 @@ def test_household_real_reports_both_people_accepted_categories_match_and_cleanu
             for key in ("opening-liquid-position", "closing-liquid-position"):
                 panel = statement.split(f'id="evidence-{key}"', 1)[1].split("</article>", 1)[0]
                 assert "Missing balances aren’t counted as zero." in panel and 'href="#liquid-policy"' in panel
-            response = client.post(f"/recon/line/{fixture.ids.statement_lines['market']}/confirm",
-                                   data={"month": fixture.month, "transaction_id": fixture.ids.transactions["market"]})
+            from tools.sandbox.runner import reviewed_match_fields
+            path = f"/recon/line/{fixture.ids.statement_lines['market']}/confirm"
+            fields = reviewed_match_fields(client, path, fixture.month, fixture.ids.transactions["market"])
+            response = client.post(path, data=fields)
             assert response.status_code == 303
             assert client.get(response.headers["location"]).status_code == 200
             _csv(client, fixture)

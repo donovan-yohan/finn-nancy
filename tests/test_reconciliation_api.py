@@ -327,6 +327,79 @@ def _refused(client, path, fields, state):
     assert (response.status_code, _snapshot(state.path) == before) == (409, True)
 
 
+@pytest.mark.parametrize('change', ['edit', 'round_trip', 'reuse', 'split'])
+def test_held_confirmation_follows_reviewed_purchase(agent, browser, real_recon, change):
+    client, queue = agent
+    line = real_recon.lines['negative']
+    with engine.write_tx(real_recon.path) as conn:
+        txn, _ = _manual_purchase(conn, real_recon.account, amount=-2500)
+    item = next(i for i in _get(client, queue)['review_items'] if i['line']['id'] == line)
+    candidate, = item['candidates']
+    action = candidate['confirm']
+    path = action['path']
+    held = _browser_forms(browser)[path]
+    assert held == {k: str(v) for k, v in action['fields'].items()}
+    with engine.write_tx(real_recon.path) as conn:
+        if change == 'reuse':
+            # Reinsert identical bytes under the same IDs, including timestamps.
+            row = conn.execute('SELECT * FROM transactions WHERE id=?', (txn,)).fetchone()
+            split = conn.execute('SELECT * FROM transaction_splits WHERE transaction_id=?', (txn,)).fetchone()
+            conn.execute('DELETE FROM transactions WHERE id=?', (txn,))
+            for table, values in [('transactions', row), ('transaction_splits', split)]:
+                conn.execute(f"INSERT INTO {table} VALUES ({','.join('?' for _ in values)})", tuple(values))
+        elif change == 'split':
+            conn.execute("UPDATE transaction_splits SET memo='Different split' WHERE transaction_id=?", (txn,))
+        else:
+            conn.execute("UPDATE transactions SET counterparty='Other shop', description='Different purchase' "
+                         "WHERE id=?", (txn,))
+            if change == 'round_trip':
+                conn.execute('UPDATE transactions SET counterparty=?, description=? WHERE id=?',
+                             (candidate['counterparty'], candidate['description'], txn))
+    current = _get(client, item['readback'])
+    assert current['line'] == item['line']
+    fresh, = current['candidates']
+    assert fresh['transaction_id'] == txn and fresh['confirm']
+    _refused(client, path, action['fields'], real_recon)
+    _refused(browser, path, held, real_recon)
+    assert fresh['confirm']['fields']['candidate_pin'] != held['candidate_pin']
+    _post(client, fresh['confirm'])
+    saved = _get(client, item['readback'])
+    assert saved['line']['matched_transaction_id'] == txn
+    assert saved['transaction']['recon_status'] == 'cleared'
+    assert saved['transaction']['counterparty'] == fresh['counterparty']
+    with engine.read_conn(real_recon.path) as conn:
+        assert conn.execute("SELECT count(*) FROM merchant_resolution_events WHERE provenance_kind='manual_match' "
+                            "AND statement_line_id=? AND transaction_id=?", (line, txn)).fetchone()[0] == 1
+
+
+def test_confirm_requires_one_complete_selected_candidate(agent, browser, real_recon):
+    client, _ = agent
+    line = real_recon.lines['negative']
+    url = f'/api/reconcile/lines/{line}?month={MONTH}'
+    with engine.write_tx(real_recon.path) as conn:
+        first, _ = _manual_purchase(conn, real_recon.account, amount=-2500)
+        conn.execute("UPDATE transactions SET external_id='other' WHERE id=?", (first,))
+        second, _ = _manual_purchase(conn, real_recon.account, amount=-2500)
+    offers = {c['transaction_id']: c['confirm'] for c in _get(client, url)['candidates']}
+    path, fields = offers[first]['path'], offers[first]['fields']
+    for caller in (client, browser):
+        _refused(caller, path, {'month': MONTH, 'transaction_id': first}, real_recon)
+        for key in ('expected_revision', 'candidate_pin'):
+            _refused(caller, path, {k: v for k, v in fields.items() if k != key}, real_recon)
+        _refused(caller, path, {**fields, 'transaction_id': second}, real_recon)
+        _refused(caller, path, {**fields, 'candidate_pin': ''}, real_recon)
+        for key in fields:
+            before = _snapshot(real_recon.path)
+            repeated = {**fields, key: ['wrong', fields[key]]}
+            assert caller.post(path, data=repeated).status_code == 422
+            assert _snapshot(real_recon.path) == before
+    # Editing another possible match must not retire the reviewed selection.
+    with engine.write_tx(real_recon.path) as conn:
+        conn.execute("UPDATE transactions SET description='Another purchase' WHERE id=?", (first,))
+    _post(client, offers[second])
+    assert _get(client, url)['line']['matched_transaction_id'] == second
+
+
 @pytest.mark.parametrize('operation', ['promote', 'confirm'])
 def test_pending_debit_is_evidence_not_booking(agent, browser, real_recon, operation):
     client, queue = agent

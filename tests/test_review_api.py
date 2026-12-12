@@ -133,7 +133,8 @@ def test_possible_duplicate_requires_a_decision(keyed, app_env, make_jpeg, fake_
     assert keyed.post(approve, data=form).status_code == 409
     if separate:
         reason = 'Verified second generated purchase'
-        decision = {**form, 'acknowledge_separate_purchase': 'true', 'separate_purchase_reason': reason}
+        decision = {**form, 'acknowledge_separate_purchase': 'true', 'separate_purchase_reason': reason,
+                    'candidate_revision': detail['candidate_revision']}
         assert keyed.post(approve, data=decision).status_code == 303
         settled = _get(keyed, href)
         new_id = settled['extraction']['transaction_id']
@@ -216,6 +217,47 @@ def test_statement_detail_correction_and_guards(keyed, app_env, monkeypatch):
     refused = keyed.post(command, data={**current, 'description': 'Forbidden change'})
     assert refused.status_code == 409 and 'closed' in refused.text
     assert _snapshot(app_env) == before
+
+
+@pytest.mark.parametrize('change_account', [False, True])
+def test_statement_metadata_preserves_queued_rows_but_cannot_move_them(keyed, app_env, change_account):
+    from app.db import repo_statements
+
+    doc, _ = _seed_statement_review(app_env, staged_account_id=1)
+    with engine.write_tx(app_env) as conn:
+        line, = repo_statements.lines_for_document(conn, doc)
+        repo_statements.set_match(conn, line['id'], status='needs_review')
+        queued, = repo_statements.lines_for_document(conn, doc)
+    flow = keyed.get('/api/help').json()['workflows']['correct_statement']
+    path = _path(flow, flow['start'], doc_id=doc)
+    command = _path(flow, 'POST /review/statement/{doc_id}/metadata', doc_id=doc)
+    statement = _get(keyed, path)
+    review = statement['review']
+    other = next(a['id'] for a in statement['accounts'] if a['id'] != review['account_id'])
+    form = {k: review[k] for k in ('account_id', 'period_start_on', 'period_end_on', 'currency',
+                                   'activity_kind', 'declared_page_count', 'declared_row_count')}
+    form.update(expected_revision=review['revision'], source_page=statement['pages'][0]['page_number'],
+                statement_issued_on='2026-07-02', opening_balance='100.00', closing_balance='87.50',
+                reason='Correct issue date from the first page')
+    if change_account:
+        before = _snapshot(app_env)
+        refused = keyed.post(command, data={**form, 'account_id': other})
+        assert refused.status_code == 409 and 'unreconcile' in refused.text.lower()
+        assert _snapshot(app_env) == before
+        return
+
+    assert keyed.post(command, data=form).status_code == 303
+    saved = _get(keyed, path)
+    assert saved['review']['statement_issued_on'] == form['statement_issued_on']
+    assert saved['review']['revision'] == review['revision'] + 1
+    assert saved['audit'][0]['event_kind'] == 'metadata_corrected'
+    assert saved['audit'][0]['reason'] == form['reason']
+    assert saved['lines'] == statement['lines']
+    with engine.read_conn(app_env) as conn:
+        assert repo_statements.lines_for_document(conn, doc) == [queued]
+    after = _snapshot(app_env)
+    assert keyed.post(command, data=form).status_code == 409
+    assert _snapshot(app_env) == after
 
 
 def test_statement_approval_checks_the_account_period(keyed, app_env):

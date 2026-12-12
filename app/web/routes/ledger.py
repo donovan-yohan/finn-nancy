@@ -202,6 +202,7 @@ def new_txn_form(request: Request):
 
 @router.post("/txn/new")
 def create_txn(
+    request: Request,
     posted_on: str = Form(...),
     description: str = Form(...),
     counterparty: str = Form(""),
@@ -216,7 +217,13 @@ def create_txn(
     with engine.write_tx(settings.db_path) as conn:
         _get_account(conn, account_id)
         category = _get_category(conn, category_id)
-        cents = _signed_cents(category["kind"], dollars_to_cents(amount), flow_kind)
+        entered = dollars_to_cents(amount)
+        cents = _signed_cents(category["kind"], entered, flow_kind)
+        # Legacy keyed forms can send a magnitude for a known flow, not an
+        # explicit contrary sign or an unknown flow that would flip by category.
+        if (is_api_request(request) and cents != entered
+                and (flow_kind == FlowKind.UNKNOWN or amount.strip().startswith(("+", "-")))):
+            raise HTTPException(422, "Conflicting amount sign. Review the flow and use POST /api/transactions.")
         try:
             txn_id = repo_ledger.insert_transaction(
                 conn,
@@ -234,6 +241,8 @@ def create_txn(
             )
         except repo_close.MonthLockedError as exc:
             raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         if txn_id is not None:
             repo_ledger.insert_split(conn, transaction_id=txn_id, category_id=category_id, amount_cents=cents)
             repo_embeddings.enqueue_embed_transactions(conn)

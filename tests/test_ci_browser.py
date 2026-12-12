@@ -18,6 +18,14 @@ BROWSER_MODULES = [
     "tests/test_design_shell.py",
     "tests/test_budget_phone_browser.py",
     "tests/test_account_groups_browser.py",
+    "tests/test_close_statement_navigation.py",
+    "tests/test_feed_review_api.py",
+    "tests/test_goal_api.py",
+    "tests/test_goal_preview_browser.py",
+    "tests/test_ledger_ui.py",
+    "tests/test_manage_api.py",
+    "tests/test_recon_ui.py",
+    "tests/test_upload_ack_browser.py",
 ]
 
 

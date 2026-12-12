@@ -16,9 +16,11 @@ Use the returned `readback` URL in place of the example line. Both reads require
 3. Stop if `read_only`, `locked`, the relevant action is absent, or the evidence is ambiguous. A returned action does not authorize a write. Obtain approval for the specific effect.
 4. Use the action's `path` on the configured origin. Send its scalar `fields` unchanged as a URL-encoded form, plus the explicit choices below. For example, after reviewing a match, send the chosen `candidate.confirm.fields` object on stdin to `fn api POST /recon/line/17/confirm --form --data -`. Do not send the surrounding action or the whole queue.
 
-For a match, `candidate.confirm` identifies the existing transaction. For a distinct event, `actions.promote` needs one `flow_kind` from `flow_kinds`. A credit starts as `unknown`, not income. Never classify from sign alone. Use `actions.ignore` only after confirming the row should not be recorded. Send `month` and `expected_revision` from the action. The line must still be in match review (`needs_review`). A pending debit can offer Ignore, but never Confirm or Promote. Booking also needs an active account and home currency on both the line and account.
+For a match, send `month`, `expected_revision`, `transaction_id` and `candidate_pin` together from the selected `candidate.confirm.fields`. The opaque pin binds this line to the reviewed transaction and its splits. Editing the merchant and changing it back, or replacing a transaction under the same ID, invalidates the old decision. Never swap a transaction ID or copy a new pin into an old form.
 
-A correction or a reset to `unmatched` invalidates the old line revision, even if a rerun returns the line to match review. Refresh the evidence and obtain a new decision. The revision does not pin every change to a candidate.
+For a distinct event, `actions.promote` needs one `flow_kind` from `flow_kinds`. A credit starts as `unknown`, not income. Never classify from sign alone. Use `actions.ignore` only after confirming the row should not be recorded. Send `month` and `expected_revision` from the action. The line must still be in match review (`needs_review`). A pending debit can offer Ignore, but never Confirm or Promote. Booking also needs an active account and home currency on both the line and account.
+
+A correction or a reset to `unmatched` invalidates the old line revision, even if a rerun returns the line to match review. On a conflict, reread the line and candidate and obtain a new decision.
 
 ## Explain a credit
 
@@ -33,7 +35,7 @@ A correction or a reset to `unmatched` invalidates the old line revision, even i
 
 For `assign-account`, keep the action’s `month` and `expected_revision` and add the verified `account_id` from `accounts`. This revision belongs to the statement review, not a line. Reconcile only fills a missing account on an unassigned statement with unmatched active rows. It cannot change an existing assignment. Review the statement metadata separately if the account needs correction.
 
-For compatibility, omitting `expected_revision` on these line or assignment forms means revision 1, never the latest revision. Always send the returned value. A 409 means stop and read again, not substitute a newer revision into the old form.
+Confirm rejects older forms without a `candidate_pin` or `expected_revision`, even on revision 1. For Promote, Ignore and Assign account, omitting `expected_revision` means revision 1, never the latest revision. Always send the returned value. A 409 means stop and read again, not substitute a newer revision into the old form.
 
 `rerun` queues work, not a completed match. `unreconcile` can reset matches, delete disposable promotions or detach audited transactions. It is not single-line undo.
 

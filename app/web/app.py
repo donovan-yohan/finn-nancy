@@ -36,6 +36,7 @@ from ..config import get_settings
 from ..db import engine, repo_embeddings
 from ..llm.warm import warm
 from ..workers.runner import run_worker
+from .match_review import MatchReviewRequired, match_review_response
 from .routes.account_groups import router as account_groups_router
 from .routes.actions import router as actions_router
 from .routes.activity_review import router as activity_review_router
@@ -163,6 +164,7 @@ def create_app() -> FastAPI:
     app.state.rogers_mailbox = RogersMailbox()
     app.add_middleware(ApiGuardMiddleware)
     app.add_middleware(RequestAuthorityMiddleware)
+    app.add_exception_handler(MatchReviewRequired, match_review_response)
     app.add_exception_handler(Exception, unhandled_error_response)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(account_groups_router)

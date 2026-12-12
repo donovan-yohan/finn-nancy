@@ -6,7 +6,7 @@ from math import isfinite
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..banking.receipts import receipt_choices
+from ..banking.receipts import ReceiptComparison, receipt_comparison
 from ..config import get_settings
 from ..db import engine, repo_documents, repo_statement_expectations, repo_statement_reviews, views
 from ..ingest.schemas import ExtractedReceipt
@@ -50,11 +50,11 @@ def pending_reviews(before_doc_id: HttpId | None = None, limit: int = Query(50, 
     }
 
 
-def _receipt(conn, extraction, pending, home_currency, *, writable):
+def _receipt(conn, extraction, pending, home_currency, *, writable, receipt_token):
     try:
         receipt = ExtractedReceipt.model_validate_json(extraction['extracted_json'])
     except ValueError:
-        return None, None
+        return None, ReceiptComparison()
     evidence = {
         'merchant': receipt.merchant, 'purchased_on': receipt.purchased_on,
         'total_cents': receipt.total_cents, 'currency': receipt.currency,
@@ -62,8 +62,9 @@ def _receipt(conn, extraction, pending, home_currency, *, writable):
         'confidence': receipt.confidence if isfinite(receipt.confidence) else None,
     }
     if not pending:
-        return evidence, None
-    return evidence, receipt_choices(conn, extraction['extracted_json'], home_currency, writable=writable)
+        return evidence, ReceiptComparison()
+    return evidence, receipt_comparison(conn, extraction['extracted_json'], home_currency,
+                                        writable=writable, receipt_token=receipt_token)
 
 
 @router.get('/documents/{doc_id}')
@@ -79,11 +80,13 @@ def review_document(doc_id: HttpId):
         extraction = conn.execute('''SELECT id, doc_kind, review_status, transaction_id, extracted_json,
                 proposed_account_id, proposed_category_id FROM ingest_extractions
             WHERE source_document_id=? ORDER BY id DESC LIMIT 1''', (doc_id,)).fetchone()
-        receipt = candidates = attachment = separate_purchase = None
+        receipt = attachment = separate_purchase = None
+        receipt_token = target.key if target and target.kind == 'receipt' and original else None
+        comparison = ReceiptComparison()
         if extraction and extraction['doc_kind'] == doc['kind'] == 'receipt':
-            receipt, candidates = _receipt(
+            receipt, comparison = _receipt(
                 conn, extraction, target and target.kind == 'receipt', settings.home_currency,
-                writable=not settings.read_only and bool(original))
+                writable=not settings.read_only and bool(original), receipt_token=receipt_token)
             if extraction['review_status'] == 'approved' and extraction['transaction_id'] is not None:
                 link = (extraction['id'], doc_id, extraction['transaction_id'])
                 attachment = conn.execute('''SELECT transaction_id, reason FROM bank_receipt_evidence
@@ -98,8 +101,8 @@ def review_document(doc_id: HttpId):
             'review_kind': target.kind if target else None,
             'extraction': _fields(extraction, 'id', 'doc_kind', 'review_status', 'transaction_id',
                                   'proposed_account_id', 'proposed_category_id') if extraction else None,
-            'receipt_token': target.key if target and target.kind == 'receipt' and original else None,
-            'receipt': receipt, 'candidates': candidates,
+            'receipt_token': receipt_token, 'receipt': receipt,
+            'candidates': comparison.candidates, 'candidate_revision': comparison.candidate_revision,
             'attachment': dict(attachment) if attachment else None,
             'separate_purchase': dict(separate_purchase) if separate_purchase else None,
             'accounts': _accounts(conn), 'account_kinds': sorted(ACCOUNT_KINDS),

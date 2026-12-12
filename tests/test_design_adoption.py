@@ -23,7 +23,7 @@ STATIC = ROOT / "app/web/static"
 PAGE_STYLES = {
     "activity.css": {"dashboard.html", "activity.html", "activity_view.html", "txn_form.html", "goal_transaction.html"},
     "capture.css": {"upload.html", "processing.html", "structured_import.html", "import_run.html"},
-    "evidence.css": {"review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
+    "evidence.css": {"review.html", "match_review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
     "close-report.css": {"account_groups.html", "close.html", "period_statement.html", "month_comparison.html"},
     "nancy.css": {"category_target.html", "insights.html", "categories.html", "goals.html", "goals_close.html", "chat.html"},
     "manage.css": {"manage.html", "backlog.html", "approvals.html", "statement_policy.html"},
@@ -77,7 +77,7 @@ class Markup(HTMLParser):
 
 def test_all_templates_have_explicit_foundation_or_fragment_ownership():
     actual = {path.name for path in TEMPLATES.glob("*.html")}
-    assert len(INVENTORY) == 49
+    assert len(INVENTORY) == 50
     assert actual == INVENTORY, "Assign new templates to their foundation page or fragment host"
     assert len(PAGES) + len(FRAGMENT_HOSTS) + len(SHARED) == len(INVENTORY)
     for name in PAGES | {"base.html"}:
@@ -116,6 +116,7 @@ def test_each_page_inherits_shared_assets_and_its_composition_sheet():
     # Every route-rendered literal template is inventoried, including HTMX
     # fragments and the isolated Sandbox app. This does not execute every state.
     route_files = [*(ROOT / "app/web/routes").glob("*.py"),
+                   ROOT / "app/web/match_review.py",
                    ROOT / "app/banking/web.py", ROOT / "app/plaid_sandbox/web.py"]
     used = {node.value for path in route_files for node in ast.walk(ast.parse(path.read_text()))
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".html")}

@@ -85,6 +85,7 @@ New Plaid connections request up to 730 days of transaction history. Do not infe
 | `GET /api/structured-imports/{import_id}` | Check the preview revision, signed rows and staging result. Staging does not book transactions. |
 | `GET /api/review` | List pending [document reviews](../../docs/REVIEW_API.md). Follow each `detail_href`. |
 | `GET /api/review/documents/{doc_id}` | Check the original and duplicate candidates. Send the returned `receipt_token` once on receipt approval, attachment or rejection. Stop if it is missing. |
+| `POST /review/{extraction_id}/preview-purchases` | Check an edited date or total without booking. Send `receipt_token`, `purchased_on` and `total` as a form. For a separate purchase despite matches, review every candidate and send `candidate_revision` from this preview (or the detail for unchanged terms) once on approval. On 409, review again. |
 | `GET /api/review/statements/{doc_id}` | Inspect the statement revision, rows, and blockers before a correction. |
 | `GET /api/reconcile` | Inspect statement coverage, not the match/promotion queue. |
 | `GET /api/reconcile/decisions` | Pass `month=YYYY-MM` for [decisions and candidates](../../docs/RECONCILIATION_API.md). A rerun affects the entire document, not just the selected month. |
@@ -149,8 +150,13 @@ Check `GET /api/finance/transactions` for a prior booking. Read `GET /api/manage
 for `read_only` and active accounts, `GET /api/finance/categories` for category
 names and IDs, and `GET /api/activity/views` for `flow_kinds`.
 
-For a new authorized entry, send JSON to `POST /api/transactions`. Include
-`account_id`, `posted_on`, `description`, signed `amount_cents`, `flow_kind`,
+For a new authorized entry, send JSON to `POST /api/transactions`. Do not use
+`/txn/new` for signed amounts. The browser form can treat the amount as a
+magnitude and set the sign from the flow or category. With `unknown`, JSON
+requires negative cents for an expense category and positive cents for income.
+On `422`, review the entry. Never flip the sign to make the request pass.
+
+Include `account_id`, `posted_on`, `description`, signed `amount_cents`, `flow_kind`,
 and the category **name** as `category`. Choose a stable `external_id` before
 sending. A missing or unmatched name falls back to Uncategorized. Check
 `category_fallback` and `category_id`, then inspect the returned `transaction_id`

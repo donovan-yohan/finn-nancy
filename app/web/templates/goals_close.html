@@ -78,11 +78,19 @@
         </details>{% endif %}
         <details class="fn-disclosure nancy-summary"><summary>Goal pace</summary>
           <p>{{ row.payoff.state | replace('_',' ') }} · Ahead/behind {{ amount(row.payoff.ahead_behind_cents) }} · Required {{ amount(row.payoff.required_monthly_cents) }}/mo</p>
-          {% if row.participates and row.status == 'active' and row.payoff.state == 'behind' and not read_only and not locked %}
-          <div class="fn-actions">{% for path, label in [('catch-up','Catch up'),('extend','Extend')] %}
-            <form method="post" action="/goals/{{ row.id }}/{{ path }}"><input type="hidden" name="month" value="{{ selected_month }}">
-              <button class="btn btn-outline-secondary" type="submit">{{ label }}</button></form>
-          {% endfor %}</div>{% endif %}
+          {% if pace_forms.get(row.id) %}
+          <div class="fn-actions">
+            {% set labels = {'catch-up': 'Catch up', 'extend': 'Extend'} %}
+            {% for action, fields in pace_forms[row.id].items() %}
+            <form method="post" action="/goals/{{ row.id }}/{{ action }}">
+              {% for name, value in fields.items() %}
+              <input type="hidden" name="{{ name }}" value="{{ value }}">
+              {% endfor %}
+              <button class="btn btn-outline-secondary" type="submit">{{ labels[action] }}</button>
+            </form>
+            {% endfor %}
+          </div>
+          {% endif %}
         </details>
       </article>
       {% endfor %}
