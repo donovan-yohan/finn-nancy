@@ -55,35 +55,64 @@ def _browser(tmp_path):
                      proxy=None, open_timeout=5, max_size=8 * 1024 * 1024) as socket:
             yield _Tab(socket)
     finally:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(process.pid, sig)
-            except ProcessLookupError:
-                break
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                continue
-            break
-        assert process.poll() is not None, 'Owned Chromium did not exit'
+        _stop_browser(process)
         if profile.exists():
             shutil.rmtree(profile)
 
 
-def test_browser_stops_signalling_after_chrome_exits(tmp_path, monkeypatch):
-    killpg = os.killpg
-    signals = []
+def _stop_browser(process):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if process.poll() is not None:
+            break
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+        break
+    assert process.poll() is not None, 'Owned Chromium did not exit'
 
-    def signal_group(pid, sig):
-        signals.append(sig)
-        if len(signals) > 1:
-            raise PermissionError('Cannot signal the retired browser group')
-        killpg(pid, sig)
 
-    monkeypatch.setattr(os, 'killpg', signal_group)
+def test_browser_stops_signalling_after_chrome_exits(tmp_path):
     with _browser(tmp_path) as tab:
         assert tab.call('Browser.getVersion')['product']
-    assert signals == [signal.SIGTERM]
+    assert not (tmp_path / 'chrome').exists()
+
+
+@pytest.mark.parametrize('outcome', ['exited', 'graceful', 'late', 'stuck'])
+def test_browser_escalates_only_for_a_live_leader(monkeypatch, outcome):
+    signals = []
+
+    class Browser:
+        pid = 42
+        returncode = 0 if outcome == 'exited' else None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout):
+            assert timeout == 5
+            if len(signals) == 1 and outcome in ('late', 'stuck'):
+                if outcome == 'late':
+                    self.returncode = 0
+                raise subprocess.TimeoutExpired('chrome', timeout)
+            self.returncode = 0
+
+    browser = Browser()
+
+    def signal_group(pid, sig):
+        assert pid == browser.pid and browser.returncode is None
+        signals.append(sig)
+
+    monkeypatch.setattr(os, 'killpg', signal_group)
+    _stop_browser(browser)
+    expected = [] if outcome == 'exited' else [signal.SIGTERM]
+    if outcome == 'stuck':
+        expected.append(signal.SIGKILL)
+    assert signals == expected and browser.returncode == 0
 
 
 class _Tab:

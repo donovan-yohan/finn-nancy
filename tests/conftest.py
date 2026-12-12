@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 
@@ -11,6 +12,7 @@ from app.ingest.schemas import ExtractedReceipt
 
 
 def pytest_addoption(parser):
+    parser.addoption("--ci-shard", help="Run one zero-based INDEX/COUNT of test modules")
     parser.addoption(
         "--run-llm",
         action="store_true",
@@ -24,6 +26,23 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    shard = config.getoption("--ci-shard")
+    if shard is not None:
+        try:
+            index, count = map(int, shard.split("/"))
+        except ValueError as exc:
+            raise pytest.UsageError("Expected --ci-shard=INDEX/COUNT") from exc
+        if not 0 <= index < count:
+            raise pytest.UsageError("Shard index must be in [0, count)")
+        # Keep module fixtures together regardless of collection order or runner path.
+        selected, deselected = [], []
+        for item in items:
+            path = item.path.relative_to(config.rootpath).as_posix()
+            owner = int(hashlib.sha256(path.encode()).hexdigest(), 16) % count
+            (selected if owner == index else deselected).append(item)
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
+
     run_llm = config.getoption("--run-llm") or os.getenv("RUN_LLM_EVALS") == "1"
     if run_llm:
         return
