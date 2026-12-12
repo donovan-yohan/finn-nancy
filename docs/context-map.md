@@ -6,6 +6,7 @@ This map points contributors to the executable contracts before they change beha
 
 - `app/cli.py` — the `fn` command-line interface.
 - `docs/REMOTE_API.md` and `app/api/remote.py` — remote shared-key HTTP/form CLI without local ledger access.
+- `app/api/workflows.py` — task instructions served by `/api/help`. `tests/test_agent_help.py` checks coverage against mounted routes and OpenAPI. Feature tests must prove the keyed workflow itself, including actions added to existing routes.
 - `docs/FINANCIAL_SQL.md` and `app/api/analysis.py` — bounded read-only financial SQL over explicit projections, without raw settings/provider/filesystem access.
 - `docs/INITIAL_RECONCILIATION.md` and `tests/test_remote_reconciliation.py` — first-import overlap, new activity, retained legacy history and category apply/undo through the installed remote CLI.
 - `app/web/app.py` and `app/web/routes/` — FastAPI application assembly and HTTP/UI routes.

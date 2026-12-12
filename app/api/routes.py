@@ -4,16 +4,21 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 
+from ..config import get_settings
 from ..reporting.exports import UnsupportedPdfGlyphError
 from ..reporting.period_statements import (
     FrozenPeriodStatementIntegrityError,
     FrozenPeriodStatementUnavailable,
+    FrozenStatementView,
     PeriodStatementError,
     UnsupportedReportCurrency,
+    adjacent_frozen_statements,
+    read_pinned_statement,
 )
 from . import service
 from .auth import require_api_token
-from .schemas import FinanceAgentHelp, TransactionIn
+from .schemas import ComparisonMonth, FinanceAgentHelp, MonthComparison, PinnedEvidence, TransactionIn
+from .workflows import WORKFLOWS
 
 router = APIRouter(prefix="/api", tags=["api"], dependencies=[Depends(require_api_token)])
 _AGENT_GUIDE = Path(__file__).with_name("finance_agent_guide.md").read_text(encoding="utf-8")
@@ -24,7 +29,8 @@ def finance_agent_help(request: Request, response: Response) -> FinanceAgentHelp
     """Discover the daily bookkeeping guide and the current build's HTTP schema."""
     response.headers["Cache-Control"] = "no-store"
     return FinanceAgentHelp(
-        guide_version=2,
+        guide_version=3,
+        workflows=WORKFLOWS,
         guide_markdown=_AGENT_GUIDE,
         openapi_path=request.app.openapi_url,
     )
@@ -97,6 +103,53 @@ def export_period_statement(month: str, format: str):
         content=content,
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/period-statements/frozen/{month}/{snapshot_id}/{digest}")
+def frozen_evidence(month: str, snapshot_id: int, digest: str, response: Response) -> PinnedEvidence:
+    """Read the exact compared statement. A reopened or replaced close returns 409."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        view = read_pinned_statement(get_settings().db_path, month, snapshot_id, digest)
+    except (FrozenPeriodStatementIntegrityError, FrozenPeriodStatementUnavailable) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PeriodStatementError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return PinnedEvidence(
+        statement=view.statement, exceptions=view.exceptions, snapshot={"id": snapshot_id, **view.snapshot},
+    )
+
+
+def _comparison_month(request: Request, view: FrozenStatementView) -> ComparisonMonth:
+    report = view.statement
+    pin = request.app.url_path_for(
+        "frozen_evidence", month=report.month,
+        snapshot_id=str(report.close.snapshot_id), digest=report.close.snapshot_digest,
+    )
+    return ComparisonMonth(
+        month=report.month, close=report.close, exceptions=view.exceptions,
+        income_cents=report.household.income.cents,
+        net_money_out_cents=report.household.net_money_out.cents, evidence_path=pin,
+    )
+
+
+@router.get("/period-statements/{month}/compare")
+def compare_months(month: str, request: Request, response: Response) -> MonthComparison:
+    """Compare adjacent frozen months in one read. Changes equal selected minus previous."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        prior, anchor = adjacent_frozen_statements(get_settings().db_path, month)
+    except (FrozenPeriodStatementUnavailable, UnsupportedReportCurrency) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PeriodStatementError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    previous = _comparison_month(request, prior)
+    selected = _comparison_month(request, anchor)
+    return MonthComparison(
+        currency=anchor.statement.home_currency, previous=previous, selected=selected,
+        income_change_cents=selected.income_cents - previous.income_cents,
+        net_money_out_change_cents=selected.net_money_out_cents - previous.net_money_out_cents,
     )
 
 

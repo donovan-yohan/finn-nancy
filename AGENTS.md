@@ -104,6 +104,12 @@ scripts/test tests/test_reconcile.py
 - Stage only the files owned by the current work packet.
 - Add tests at the interface where the invariant can fail. An instruction in a
   document is not enforcement.
+- Ship every new or changed household action with a documented agent path in
+  `app/api/workflows.py` and a keyed HTTP test of the same outcome. Reuse the
+  UI's domain service and guards. Show how to inspect inputs, act, verify the
+  result, and handle stale or uncertain responses. Keep real device choices
+  and institution consent explicit. Register product routes through FastAPI
+  routers, not separate mounts or Starlette routes. See `docs/REMOTE_API.md`.
 - Run targeted tests while iterating, then the complete canonical gate set.
 - Use `scripts/smoke-capture-browser` for isolated Chromium evidence; it never
   targets a caller-supplied database or production service.
