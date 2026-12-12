@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import close_reason %}
 {% block title %}Period statement · Finn Nancy{% endblock %}
 {% block styles %}
 {{ super() }}
@@ -12,20 +13,28 @@
     {{- formatted -}}
   {%- endif -%}
 {%- endmacro %}
+{% macro metric_value(metric, with_currency=false) -%}
+  {%- if metric.key in ('opening-liquid-position', 'closing-liquid-position')
+         and not statement.accounts | selectattr('liquid_position_included') | list -%}
+    No verified cash total
+  {%- else -%}
+    {{ exact_money(metric.amount.cents) }}{% if with_currency %} {{ metric.amount.currency }}{% endif %}
+  {%- endif -%}
+{%- endmacro %}
 {% macro liquid_warning() -%}
 <p class="close-report-notice period-scope-warning">
-  {{ statement.liquid_position_exclusions | length }} account{{ '' if statement.liquid_position_exclusions | length == 1 else 's' }} excluded from liquid position.
+  {{ statement.liquid_position_exclusions | length }} account{{ '' if statement.liquid_position_exclusions | length == 1 else 's' }} excluded from the cash total.
   {% if statement.liquid_position_exclusions | selectattr('reason', 'equalto', 'missing_stated_as_of_balance') | list %}
-  Accounts without a stated as-of balance are excluded, not verified at zero.
+  Missing balances aren’t counted as zero.
   {% endif %}
-  <a class="close-report-link" href="#liquid-policy">Review excluded accounts and policy</a>
+  <a class="close-report-link" href="#liquid-policy">See excluded accounts</a>
 </p>
 {%- endmacro %}
 {% macro close_items(items) -%}
   {% for item in items %}
   <article class="close-exception" id="close-exception-{{ item.id }}" tabindex="-1">
     <p class="close-report-label">{{ item.exception_type | replace('_', ' ') }} · exception #{{ item.id }}</p>
-    <h3>{{ item.reason }}</h3>
+    <h3>{{ close_reason(item) }}</h3>
     <p>{{ item.subject_kind | replace('_', ' ') }}{% if item.subject_id %} · {{ item.subject_id }}{% endif %}{% if item.amount_cents %} · {{ exact_money(item.amount_cents) }}{% endif %}
       · {{ 'Evidence attached' if item.has_evidence else 'No evidence attached' }}</p>
     {% if item.acknowledgement_id %}
@@ -45,14 +54,21 @@
     {% if statement %}
     <p class="fn-muted">
       {% if report_origin == "frozen_snapshot" %}
-      Frozen canonical report · {{ 'Current' if statement.close.snapshot_is_current else 'Historical' }} · Snapshot #{{ statement.close.snapshot_id }}
+      {{ 'Closed report' if statement.close.snapshot_is_current else 'Previous close report' }}
+      {% if statement.close.state == 'closed_with_exceptions' %}with exceptions{% elif statement.close.state == 'clean_closed' %} · no exceptions{% endif %}
       {% else %}
-      Live working report · not yet frozen
+      {{ 'Reopened' if statement.close.state == 'reopened' else 'Open report' }} · totals may change
       {% endif %}
-      · {% if pinned_evidence %}{{ statement.close.state | replace('_', ' ') }}{% else %}<a class="close-report-link" href="/close?month={{ selected_month }}">Close state: {{ statement.close.state | replace('_', ' ') }}</a>{% endif %}
+      {% if not pinned_evidence %}· <a class="close-report-link" href="/close?month={{ selected_month }}">Review close</a>{% endif %}
     </p>
     {% if selected_account %}
-    <p class="fn-muted">{{ selected_account.name }} · Reconciliation: {{ selected_account.reconciliation_state | replace('_', ' ') }}.
+    <p class="fn-muted">{{ selected_account.name }} · {{ {
+        'missing_assertion': 'Balance not verified',
+        'assertion_exception': 'Balances don’t match',
+        'semantic_review': 'Transactions need review',
+        'unreconciled': 'Not reconciled',
+        'reconciled': 'Reconciled'
+      }.get(selected_account.reconciliation_state, selected_account.reconciliation_state | replace('_', ' ')) }}.
       {% if selected_account.asserted_statement_closing_balance is none %}No stated closing balance.{% endif %}
     </p>
     {% endif %}
@@ -108,39 +124,31 @@
 >
   {% if not statement %}
   <section class="close-report-section period-report-blocked" role="alert">
-    {% if error_kind != "pinned_snapshot_unavailable" %}<p class="close-report-label">Report unavailable · fail closed</p>{% endif %}
     {% if error_kind == "unsupported_currency" %}
-    <h2>Currency evidence cannot be combined truthfully</h2>
-    <p class="fn-muted">
-      The whole report is blocked because at least one contributing account,
-      statement, or ledger row is blank, malformed, or not {{ home_currency }}.
-      No totals or exports have been produced.
-    </p>
+    <h2>Can’t total these currencies</h2>
+    <p class="fn-muted">Some records have a missing or invalid currency, or use a currency other than {{ home_currency }}.</p>
     {% elif error_kind == "pinned_snapshot_unavailable" %}
     <h2>This frozen evidence is unavailable</h2>
     {% elif error_kind == "legacy_snapshot_unavailable" %}
-    <h2>This legacy close has no frozen canonical report</h2>
-    <p class="fn-muted">
-      Finn Nancy will not rebuild a historical close from today’s live ledger,
-      category, merchant, or account labels. No totals or exports have been produced.
-    </p>
+    <h2>No saved report for this older close</h2>
+    <p class="fn-muted">Today’s records can’t replace the original report.</p>
     {% elif error_kind == "snapshot_integrity_error" %}
-    <h2>The frozen report failed its digest check</h2>
-    <p class="fn-muted">
-      Snapshot bytes no longer match the canonical report digest. Finn Nancy
-      refuses to render or export altered historical totals.
-    </p>
+    <h2>Saved report could not be verified</h2>
     {% else %}
-    <h2>The period statement could not be represented safely</h2>
-    <p class="fn-muted">No totals or exports have been produced.</p>
+    <h2>Period statement unavailable</h2>
     {% endif %}
+    <p class="fn-muted">No totals or exports have been produced.</p>
+    {% if error_kind in ('snapshot_integrity_error', 'legacy_snapshot_unavailable') %}
+    <details class="fn-disclosure"><summary>Report details</summary><p>{{ report_error }}</p></details>
+    {% else %}
     <p class="close-report-notice period-error-detail">{{ report_error }}</p>
+    {% endif %}
     {% if error_kind != "pinned_snapshot_unavailable" %}
     <div class="fn-actions">
       <a class="close-report-link" href="/review/import">Import final statement</a>
       <a class="close-report-link" href="/review?month={{ selected_month }}">Review source evidence</a>
       <a class="close-report-link" href="/recon?month={{ selected_month }}">Review reconciliation</a>
-      <a class="close-report-link" href="/close?month={{ selected_month }}">Inspect close state</a>
+      <a class="close-report-link" href="/close?month={{ selected_month }}">Review close</a>
     </div>
     {% endif %}
   </section>
@@ -150,7 +158,7 @@
     {{ statement.close.exception_ids | length }} unresolved close exception{{ '' if statement.close.exception_ids | length == 1 else 's' }}
     · {{ statement.close.acknowledgement_ids | length }} acknowledgement{{ '' if statement.close.acknowledgement_ids | length == 1 else 's' }}.
     <a class="close-report-link" href="#close-evidence">Review close evidence</a>.
-    Acknowledgement proves review; it does not resolve an exception or make a close clean.
+    Acknowledging an item records the review but leaves it unresolved.
   </p>
   {% endif %}
 
@@ -166,9 +174,7 @@
       data-line-key="{{ metric.line_key }}"
     >
       <span class="close-report-label">{{ metric.label }}</span>
-      <strong class="close-report-number">
-        {{ exact_money(metric.amount.cents) }}
-      </strong>
+      <strong class="close-report-number">{{ metric_value(metric) }}</strong>
       <span class="fn-muted">{{ metric.amount.currency }} · view exact evidence</span>
     </a>
     {% endfor %}
@@ -176,7 +182,7 @@
 
   <nav class="close-report-jump" aria-label="Statement sections">
     <a href="#period-totals">Totals</a>
-    <a href="#liquid-policy">Account policy</a>
+    <a href="#liquid-policy">Cash total</a>
     <a href="#exact-evidence">Exact evidence</a>
     <a href="#report-rows">Contribution rows</a>
     {% if not selected_account and not pinned_evidence and statement.close.snapshot_is_current %}
@@ -187,10 +193,7 @@
   <section class="close-report-section period-scope-card" aria-labelledby="period-scope-title">
     <div class="close-report-section-head">
       <div>
-        <p class="close-report-label">{{ "account statement" if selected_account else "household statement" }}</p>
-        <h2 id="period-scope-title">
-          {{ selected_account.name if selected_account else "All accounts" }}
-        </h2>
+        <h2 id="period-scope-title">{{ selected_account.name if selected_account else 'Household' }} totals</h2>
       </div>
       {% if not selected_account and not pinned_evidence %}
       <div class="fn-actions period-export-actions">
@@ -203,7 +206,7 @@
     <p class="fn-muted">
       {{ selected_account.institution }} · {{ selected_account.account_kind | replace("_", " ") }}
       · {{ selected_account.currency }}.
-      Household-wide transfer neutrality and expense-resolution totals remain on the
+      For transfers between accounts and confirmed expenses, see the
       <a class="close-report-link" href="{{ request.url.path if pinned_evidence else '/statements?month=' ~ selected_month }}">household statement</a>.
     </p>
     {% endif %}
@@ -226,7 +229,7 @@
     </div>
     {% endif %}
     <details class="fn-disclosure period-report-identity">
-      <summary>Report identity{% if pinned_evidence %} · snapshot #{{ statement.close.snapshot_id }}{% endif %}</summary>
+      <summary>Report identity{% if statement.close.snapshot_id %} · Snapshot #{{ statement.close.snapshot_id }}{% endif %}</summary>
       {% if pinned_evidence %}<p id="close-snapshot-{{ statement.close.snapshot_id }}" tabindex="-1">Cycle {{ pinned_evidence.snapshot.cycle_number }} · {{ pinned_evidence.snapshot.created_at }} · {{ pinned_evidence.snapshot.created_by }}: {{ pinned_evidence.snapshot.reason }}</p>{% endif %}
       <p class="fn-muted">As of {{ statement.as_of_date }} · {{ statement.home_currency }}</p>
       <div class="period-digest-row">
@@ -287,18 +290,14 @@
   </section>
   {% endif %}
 
-  <section id="liquid-policy" class="close-report-section" aria-labelledby="liquid-policy-title">
+  <section id="liquid-policy" tabindex="-1" class="close-report-section" aria-labelledby="liquid-policy-title">
     <div class="close-report-section-head">
-      <div>
-        <p class="close-report-label">Supported liquid position</p>
-        <h2 id="liquid-policy-title">Account-kind-v1 boundary</h2>
-      </div>
+      <h2 id="liquid-policy-title">What’s in the cash total</h2>
       <span class="close-report-meta">{{ statement.accounts | length }} account{{ '' if statement.accounts | length == 1 else 's' }}</span>
     </div>
     <p class="fn-muted">
-      Cash, chequing, and savings are supported liquid assets; credit is a
-      liability; investment value is excluded as unvalued. The canonical report
-      records every inclusion or exclusion instead of implying a complete net worth.
+      Only reconciled cash, chequing and savings accounts with month-end balances count.
+      Credit is debt. Investments aren’t included. This isn’t net worth.
     </p>
     <div class="period-account-list">
       {% for account in statement.accounts %}
@@ -308,34 +307,30 @@
       >
         <span>
           <strong>{{ account.name }}</strong>
-          <span class="fn-muted d-block">{{ account.institution }} · {{ account.account_kind | replace("_", " ") }}</span>
+          <span class="fn-muted d-block">{{ account.institution }} · {{ account.account_kind | replace("_", " ") }} · account #{{ account.account_id }}</span>
         </span>
         <span>
           {% if account.liquid_position_included %}
-          included by canonical policy
+          Included
           {% else %}
-          {{ account.liquid_position_exclusion_reason or "excluded by canonical policy" }}
+            Excluded · {{ {
+              'unsupported_account_kind_v1': 'Not a cash, chequing or savings account',
+              'missing_stated_as_of_balance': 'No stated balance',
+              'assertion_not_at_period_end': 'Balance isn’t for month-end',
+              'assertion_exception': 'Balances don’t match',
+              'unreconciled': 'Not reconciled',
+              'semantic_review': 'Transactions need review'
+            }.get(account.liquid_position_exclusion_reason, (account.liquid_position_exclusion_reason or 'Reason unavailable') | replace('_', ' ')) }}
           {% endif %}
         </span>
       </a>
       {% endfor %}
     </div>
-    {% if statement.liquid_position_exclusions %}
-    <div class="period-exclusion-list">
-      {% for exclusion in statement.liquid_position_exclusions %}
-      <p>
-        <strong>{{ exclusion.account_name }}</strong>
-        <span class="fn-muted"> · {{ exclusion.reason }} · account #{{ exclusion.account_id }}</span>
-      </p>
-      {% endfor %}
-    </div>
-    {% endif %}
   </section>
 
   <section class="close-report-section" id="exact-evidence" aria-labelledby="exact-evidence-title">
     <div class="close-report-section-head">
       <div>
-        <p class="close-report-label">Drill-down</p>
         <h2 id="exact-evidence-title">Exact evidence behind every line</h2>
       </div>
       <span class="close-report-meta">{{ evidence_metrics | length }} report line{{ '' if evidence_metrics | length == 1 else 's' }}</span>
@@ -350,10 +345,9 @@
       >
         <div class="period-evidence-head">
           <div>
-            <p class="close-report-label">{{ metric.line_key }}</p>
             <h2>{{ metric.label }}</h2>
           </div>
-          <strong>{{ exact_money(metric.amount.cents) }} {{ metric.amount.currency }}</strong>
+          <strong>{{ metric_value(metric, with_currency=true) }}</strong>
         </div>
         {% if metric.key in ('opening-liquid-position', 'closing-liquid-position') and statement.liquid_position_exclusions %}
         {{ liquid_warning() }}
@@ -459,7 +453,7 @@
               and not evidence.exception_ids
               and not evidence.acknowledgement_ids
               and not evidence.close_snapshot_ids %}
-        <p class="fn-muted">No contributing rows or evidence IDs; this is a zero control line.</p>
+        <p class="fn-muted">No records contribute to this total.</p>
         {% endif %}
         <a class="close-report-link" href="#total-{{ metric.key }}">Back to {{ metric.label }}</a>
       </article>
@@ -470,7 +464,6 @@
   <section class="close-report-section" id="report-rows" aria-labelledby="report-rows-title">
     <div class="close-report-section-head">
       <div>
-        <p class="close-report-label">Canonical contribution rows</p>
         <h2 id="report-rows-title">{{ scope_rows | length }} evidence row{{ '' if scope_rows | length == 1 else 's' }}</h2>
       </div>
 
@@ -520,7 +513,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="fn-muted period-empty-state">No canonical contribution rows in this scope.</p>
+    <p class="fn-muted period-empty-state">No contributing rows for this selection.</p>
     {% endif %}
   </section>
 
@@ -528,10 +521,6 @@
   <section class="close-report-section period-next-actions" aria-labelledby="period-next-actions-title">
     <div>
       <h2 id="period-next-actions-title">Continue month-end</h2>
-      <p class="fn-muted">
-        Import the final statement, clear vague descriptors and transfers, then
-        close only when the remaining exceptions are explainable.
-      </p>
     </div>
     <div class="fn-actions">
       <a class="close-report-link" href="/review/import">Import statement</a>

@@ -359,19 +359,22 @@ def set_match(conn: sqlite3.Connection, line_id: int, *, status: str, method: st
               transaction_id: int | None = None, score: float = 0.0,
               rationale: str = "") -> None:
     row = conn.execute(
-        "SELECT review_disposition FROM statement_lines WHERE id=?",
+        "SELECT review_disposition, match_status FROM statement_lines WHERE id=?",
         (int(line_id),),
     ).fetchone()
     if row is None:
         raise ValueError(f"unknown statement_line_id: {line_id}")
     if row["review_disposition"] != "active":
         raise ValueError("excluded statement rows cannot be reconciled")
+    # Retire decisions from the previous review even if a rerun puts the
+    # unchanged evidence back in needs_review. A no-op reset changes nothing.
+    reset = status == "unmatched" and row["match_status"] != "unmatched"
     conn.execute(
         """UPDATE statement_lines
            SET match_status=?, match_method=?, matched_transaction_id=?, match_score=?,
-               match_rationale=?
+               match_rationale=?, review_revision=review_revision+?
            WHERE id=?""",
-        (status, method, transaction_id, score, rationale[:500], line_id),
+        (status, method, transaction_id, score, rationale[:500], int(reset), line_id),
     )
 
 

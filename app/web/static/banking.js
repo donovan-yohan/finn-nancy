@@ -9,6 +9,7 @@
   const explain = {
     link_outcome_uncertain_do_not_retry: 'Connection outcome is uncertain. Do not connect again. Check provider access before recovery.',
     revocation_uncertain_do_not_retry: 'Disconnection outcome is uncertain. Do not retry. Check access in Plaid or your bank.',
+    invalid_receipt_extraction: 'This receipt changed. Reload and review the original again.',
     stale_review_plan: 'This transaction changed. Reload and review it again.',
     stale_alert_review: 'This alert was reviewed elsewhere. Reload to see its current review.',
     alert_account_changed: 'The account mapping changed. Reload before confirming.',
@@ -110,11 +111,18 @@
       });
     });
   }
+  for (const template of root.querySelectorAll('template[data-receipt-origin]')) {
+    if (template.dataset.receiptOrigin === location.origin) {
+      template.parentElement.querySelector('[data-receipt-matches]').replaceWith(template.content);
+    }
+    template.remove();
+  }
   for (const form of document.querySelectorAll('.banking-receipt')) {
     form.addEventListener('submit', event => {event.preventDefault();run(async () => {
       const data = new FormData(form);
       form.dataset.operationKey ||= crypto.randomUUID();
-      await call('receipt',{extraction_id:Number(form.dataset.extraction),transaction_id:Number(data.get('transaction_id')),
+      await call('receipt',{receipt_token:form.dataset.receiptToken,
+        extraction_id:Number(form.dataset.extraction),transaction_id:Number(data.get('transaction_id')),
         reason:String(data.get('reason')),operation_key:form.dataset.operationKey});reload();
     });});
   }

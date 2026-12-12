@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -54,11 +55,43 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 3
+    assert guide['guide_version'] == 9
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']
     assert '## When to stop' in guide['guide_markdown']
+    instructions = guide['guide_markdown']
+    assert 'does not revoke provider access' in instructions
+    assert instructions.index('POST /connections/data/disconnect') < instructions.index('`granted=false`')
+    assert 'unproven card sign' in instructions
+    assert 'not which request caused it' in instructions
+    assert 'can_attach=true' in instructions and 'statement_evidence' in instructions
+    assert 'opaque `next_page`' in instructions
+    assert 'discard partial results' in instructions and 'unread pages' in instructions
+    assert '`status=tie`' in instructions and '`blocked_by=tie`' in instructions
+    assert '`manual_adjustment`' in instructions and '`evidence_gap`' in instructions
+    close = guide['workflows']['close_month']['operations']['GET /api/close/{month}']
+    for field in ('exceptions[].evidence.blocked_by', 'locked_assertions[].blocked_by'):
+        assert field in instructions and field in close
+    assert 'exception_token' in instructions
+    review = guide['workflows']['review_documents']['operations']
+    assert 'can_attach=true' in review['POST /review/{extraction_id}/attach']
+    assert 'period_locked' in review['GET /api/review/documents/{doc_id}']
+    for task, readback, field in (
+        ('connections', 'GET /connections/data/overview', 'connections[].id'),
+        ('capture', 'POST /api/import-runs', 'status_href'),
+        ('capture', 'GET /api/import-runs/{run_id}', 'detail_href'),
+        ('import_statement', 'POST /api/structured-imports/recover', 'sha256'),
+        ('category_review', 'GET /api/backlog', 'unread pages'),
+        ('category_review', 'GET /api/backlog/requests/{operation_key}', 'status_href'),
+        ('reconcile', 'GET /api/reconcile/decisions', 'blocked_by'),
+        ('close_month', 'GET /api/close/{month}', 'evidence_gap'),
+        ('reconcile', 'GET /api/reconcile/assertions/{account_id}/{asof_date}', 'adjustment'),
+        ('bank_feed', 'GET /api/bank-feed/alerts/{alert_id}', 'review_at_revision'),
+        ('bank_feed', 'GET /api/bank-feed/late-receipts', 'receipt_token'),
+    ):
+        assert field in guide['workflows'][task]['operations'][readback]
+        assert readback in guide['guide_markdown'] and field in guide['guide_markdown']
     source = Path(__file__).resolve().parents[1] / 'app/api/finance_agent_guide.md'
     assert guide['guide_markdown'] == source.read_text(encoding='utf-8')
     for link in re.findall(r'\]\((\.\./[^)#]+)', guide['guide_markdown']):
@@ -145,6 +178,26 @@ def test_agent_help_explains_document_scope_and_ledger_effects(help_client):
     response = help_client.get(HELP_PATH, headers={'Authorization': f'Bearer {NAMED_TOKEN}'})
     ops = {key: value for task in response.json()['workflows'].values() for key, value in task['operations'].items()}
     assert 'Location' in ops['POST /review/import/preview']
+    assert 'PDF' in ops['GET /api/structured-imports'] and 'Upload' in ops['GET /api/structured-imports']
+    card = ops['POST /manage/cardholders/{card_last4}']
+    for field in ('cardholder_id', 'account_id', 'display_name', 'leading zeros'):
+        assert field in card
+    for action in ('approve', 'attach', 'reject'):
+        assert 'receipt_token' in ops['POST /review/{extraction_id}/' + action]
+    for action in ('approve-statement', 'reject'):
+        instructions = ops['POST /review/{extraction_id}/' + action]
+        assert 'statement_href' in instructions and 'period_locked' in instructions
+    assert 'source_locator' in ops['GET /api/review/statements/{doc_id}']
+    assert 'edit-approve' in ops['POST /actions/{proposal_id}/approve']
+    assert 'booked' in ops['GET /api/queues/processing']
+    assert 'txn_pin' in ops['GET /api/goals/{goal_id}/transactions/{txn_id}']
+    assert 'can_generate' in ops['POST /insights/prose/generate']
+    for action in ('confirm', 'promote', 'ignore'):
+        assert 'expected_revision' in ops['POST /recon/line/{line_id}/' + action]
+    assert 'expected_revision' in ops['POST /recon/doc/{doc_id}/assign-account']
+    for action in ('edit', 'delete'):
+        assert 'txn_pin' in ops['POST /txn/{txn_id}/' + action]
+    assert '<id>:<incarnation>' in ops['POST /goals']
     assert '/captures' in ops['POST /upload']
     for action in ('rerun', 'unreconcile'):
         assert 'whole document' in ops['POST /recon/doc/{doc_id}/' + action]
@@ -153,3 +206,50 @@ def test_agent_help_explains_document_scope_and_ledger_effects(help_client):
     decision = ops['POST /connections/data/decision/{subject_id}']
     for term in ('match', 'new', 'exclude', 'revoke', 'primary', 'acknowledge_candidates'):
         assert term in decision
+
+
+@pytest.mark.parametrize('path', [
+    '/api/category-targets/save', '/api/activity/views', '/api/account-groups', '/api/goals/funding/apply',
+])
+def test_invalid_json_commands_do_not_echo_private_fields(help_client, monkeypatch, path):
+    monkeypatch.setenv('READ_ONLY', 'false')
+    get_settings.cache_clear()
+    headers = {'Authorization': f'Bearer {NAMED_TOKEN}', 'Content-Type': 'application/json'}
+    for raw in ('{"name":"Private test field"}', '{"amount":"Private test field","amount":"1"}'):
+        result = help_client.post(path, content=raw, headers=headers)
+        assert result.status_code == 422
+        assert 'Private test field' not in result.text
+        assert result.headers['cache-control'] == 'no-store'
+
+
+@pytest.mark.parametrize('failure, expected', [('oversize', 413), ('unfinished', 408)])
+def test_private_command_refuses_incomplete_body_before_dispatch(help_client, monkeypatch, failure, expected):
+    from app.api import private_json
+
+    monkeypatch.setattr(private_json, 'COMMAND_TIMEOUT_S', 0.05)
+    received = []
+    statuses = []
+
+    async def receive():
+        received.append(True)
+        if failure == 'unfinished':
+            if len(received) == 1:
+                return {'type': 'http.request', 'body': b'{"confirm":true}', 'more_body': True}
+            await asyncio.Event().wait()
+        if len(received) > 2:
+            pytest.fail('read after the command exceeded its limit')
+        return {'type': 'http.request', 'body': b' ' * (16384 if len(received) == 1 else 1), 'more_body': True}
+
+    async def send(message):
+        if message['type'] == 'http.response.start':
+            statuses.append(message['status'])
+
+    scope = {'type': 'http', 'http_version': '1.1', 'method': 'POST', 'scheme': 'http',
+             'path': '/api/category-targets/save', 'query_string': b'', 'server': ('localhost', 80),
+             'headers': [(b'authorization', f'Bearer {NAMED_TOKEN}'.encode()), (b'content-type', b'application/json')]}
+
+    async def run():
+        await asyncio.wait_for(help_client.app(scope, receive, send), timeout=2)
+
+    asyncio.run(run())
+    assert len(received) == 2 and statuses == [expected]

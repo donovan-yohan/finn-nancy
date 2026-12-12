@@ -37,8 +37,13 @@ def generated_context() -> dict[str, Any]:
                    transaction_id=None, needs_review=True)
     candidate = dict(id=31, posted_on='2026-06-12', counterparty='Generated cafe',
                      description='Generated purchase', amount_cents=-1234, recon_status='cleared', account_id=7)
-    return dict(rows=[subject], receipts=[dict(extraction_id=41, merchant='Generated cafe',
-                amount_cents=-1234, posted_on='2026-06-12', document_id=51, candidates=[candidate])],
+    # The layout fixture mounts markup on about:blank, not the HTTP server.
+    return dict(rows=[subject], receipt_origin='null', banking_script='/static/banking.js?v=fixture',
+                receipts=[dict(extraction_id=41, merchant='Generated cafe',
+                amount_cents=-1234, posted_on='2026-06-12', document_id=51, receipt_token='b' * 64,
+                original_href='/review/doc/51/file?original=' + 'c' * 64,
+                candidates=[dict(candidate, can_attach=True, period_locked=False),
+                            dict(candidate, id=32, can_attach=False, period_locked=True)])],
                 plan=dict(subject=subject, fingerprint='a' * 64, binding=dict(account_id=7,
                 role='primary', included=True), association=None, blockers=[], candidates=[candidate]))
 
@@ -104,6 +109,7 @@ def test_bank_forms_preserve_authority_and_unknowns():
 
 def test_generated_router_review_and_read_only_authority(banking):
     from app.banking.web import build_router
+    from app.web.routes.pwa import static_assets_version
     service, connection, account, pages, calls = banking
     service.sync(connection)
     app = FastAPI()
@@ -113,6 +119,9 @@ def test_generated_router_review_and_read_only_authority(banking):
         subject = service.feed()[0]['id']
         response = client.get(f'/bank-feed/{subject}')
         assert feed.status_code == response.status_code == 200
+        script = f'/static/banking.js?v={static_assets_version(STATIC)}'
+        for html in (feed.text, response.text):
+            assert re.findall(r'<script[^>]+src="(/static/banking\.js[^"]*)"', html) == [script]
         plan = service.review_plan(subject)
         assert f'data-fingerprint="{plan["fingerprint"]}"' in response.text
         assert '/static/foundation/banking.css' in response.text
@@ -219,6 +228,26 @@ def test_real_generated_dom_geometry_and_recovery(tmp_path):
                         assert evaluate("document.activeElement.tagName==='SELECT'")
                         assert evaluate("document.querySelector('[data-account-form] button[type=submit]').disabled")
                     assert evaluate("window.__requests.every(([p,m])=>p.startsWith('/api/sandbox/')&&m==='GET')")
+                if surface == 'banking_feed':
+                    evaluate((STATIC / 'banking.js').read_text())
+                    sent = evaluate('''(async () => {
+                        const form = document.querySelector('.banking-receipt');
+                        form.dataset.operationKey = 'generated-operation';
+                        form.elements.transaction_id.value = '31';
+                        form.elements.reason.value = 'Same purchase';
+                        const requests = [];
+                        window.fetch = async (path, options) => {
+                            requests.push([path, options.body ? JSON.parse(options.body) : null]);
+                            return {ok: !options.body, json: async () => ({csrf:'generated',detail:'invalid_receipt_extraction'})};
+                        };
+                        form.requestSubmit();
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                        return {requests, choices:[...form.elements.transaction_id.options].map(o=>o.value)};
+                    })()''')
+                    assert sent['choices'] == ['', '31']
+                    assert sent['requests'] == [['/connections/data/overview', None], ['/connections/data/receipt', {
+                        'extraction_id': 41, 'transaction_id': 31, 'reason': 'Same purchase',
+                        'operation_key': 'generated-operation', 'receipt_token': 'b' * 64}]]
                 if surface == 'banking_review':
                     call('Emulation.setFocusEmulationEnabled', dict(enabled=True))
                     evaluate("document.querySelector('.banking-provider>summary').focus()")

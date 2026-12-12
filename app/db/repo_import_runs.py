@@ -9,6 +9,7 @@ succeeded, and treats a run as unfinished until every document is terminal.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 
 # Documents still moving under their own steam.
@@ -37,6 +38,16 @@ def documents(conn: sqlite3.Connection, run_id: int) -> list[sqlite3.Row]:
            WHERE import_run_id=? ORDER BY id""",
         (int(run_id),),
     ).fetchall()
+
+
+def document_owners(conn: sqlite3.Connection, doc_ids: list[int]) -> dict[tuple[int, str], int | None]:
+    """Match the captured bytes as well as the ID in case a document was removed."""
+    rows = conn.execute(
+        """SELECT id, sha256, import_run_id FROM source_documents
+           WHERE id IN (SELECT value FROM json_each(?))""",
+        (json.dumps(doc_ids),),
+    )
+    return {(row["id"], row["sha256"]): row["import_run_id"] for row in rows}
 
 
 def rollup(conn: sqlite3.Connection, run_id: int) -> dict:

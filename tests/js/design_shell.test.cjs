@@ -213,6 +213,16 @@ async function main() {
     await click(cdp,'.fn-more>summary');
     await cdp.until("document.querySelector('.fn-more').open");
     assert.equal(await cdp.eval("document.querySelector('#processing-nav-count').closest('a').pathname"),'/processing');
+    const file = '/review/doc/1/file?original=' + 'a'.repeat(64);
+    const unavailable = await cdp.eval(`fetch('${file}', {headers:{Accept:'text/html'}}).then(async r => ({
+      status:r.status, cache:r.headers.get('cache-control'), body:await r.text()
+    }))`);
+    assert.equal(unavailable.status,503);
+    assert.equal(unavailable.cache,'no-store');
+    assert.ok(unavailable.body.includes('Original unavailable'));
+    await cdp.call('Page.navigate',{url:base+file});
+    await cdp.until(`location.pathname==='/review/doc/1/file' && document.readyState==='complete'`);
+    assert.ok(await cdp.eval("document.body.innerText.includes('Original unavailable') && !document.querySelector('.fn-header')"));
     receipt.offline=true;
   } finally {
     if(cdp) cdp.close();

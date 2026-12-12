@@ -95,6 +95,51 @@ async function main(){
   await visit('/connections');
   const first='form[data-form="binding"][data-connection-id="1"]',second='form[data-form="binding"][data-connection-id="2"]';
   for(const connection of [1,2])await click(`[data-connection="${connection}"] [data-editor] > summary`);
+  // A native select can clip the selected label without overflowing the page.
+  async function bindingFit() {
+   return c.eval(`['account_id','owner','included','role'].map(name=>{
+    const select=document.querySelector('${second}').elements[name];
+    const text=select.selectedOptions[0].label, box=select.getBoundingClientRect();
+    const face=select.parentElement.querySelector('[aria-hidden="true"]');
+    const style=getComputedStyle(face||select);
+    const left=box.left+select.clientLeft+parseFloat(style.paddingLeft);
+    const right=box.left+select.clientLeft+select.clientWidth-parseFloat(style.paddingRight);
+    let fits;
+    if(face){
+     const range=document.createRange();range.selectNodeContents(face);
+     const lines=[...range.getClientRects()];
+     fits=face.innerText===text && face.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      lines.length>0 && lines.every(r=>r.left>=left-1 && r.right<=right+1 && r.top>=box.top && r.bottom<=box.bottom);
+    }else{
+     const canvas=document.createElement('canvas').getContext('2d');canvas.font=style.font;
+     fits=canvas.measureText(text).width<=right-left;
+    }
+    const inset=Number(style.backgroundPositionX.match(/([\\d.]+)px/)?.[1]);
+    const arrow=style.backgroundImage!=='none' && inset+parseFloat(style.backgroundSize)<=parseFloat(style.paddingRight);
+    return {name,text,fits:fits && box.left>=0 && box.right<=innerWidth && box.height>=48,arrow,font:style.fontSize};
+   })`);
+  }
+  const fitFailures=[];
+  for(const theme of ['light','dark'])for(const [width,scale] of [[320,100],[390,200]]){
+   await c.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+   await set('[data-theme-select]',theme);
+   await c.eval(`document.documentElement.style.fontSize='${scale}%'`);
+   for(const field of ['account_id','role']){
+    assert.ok(await c.eval(`(()=>{
+     const select=document.querySelector('${second}').elements.${field};
+     select.scrollIntoView({block:'center',behavior:'instant'});
+     const r=select.getBoundingClientRect();
+     return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===select;
+    })()`),field+' must still receive pointer input');
+    await capture(`binding-${theme}-${width}-${field}`);
+   }
+   const results=await bindingFit();
+   assert.deepEqual(results.map(r=>r.text),['Generated household chequing · CAD','Shared household account',
+    'Include in review','Matching source · Existing transactions only']);
+   fitFailures.push(...results.filter(r=>!r.fits || !r.arrow || r.font!==(scale===200?'30px':'15px')).map(r=>({width,theme,...r})));
+  }
+  assert.deepEqual(fitFailures,[]);
+  await c.eval('document.documentElement.style.fontSize=""');
   await set(first+' [name=owner]',String(household.people[0].id));
   await set(second+' [name=included]','exclude');
   await fetch(base+'/__banking_fixture/failure/bind',{method:'POST'});
@@ -113,9 +158,12 @@ async function main(){
   assert.ok(await c.eval(`[...document.querySelectorAll('[data-household-onboarding] input,[data-household-onboarding] select,[data-household-onboarding] button:not([data-action="refresh"])')].every(e=>e.disabled)`));
   await click('[data-action="refresh"]');await settled();
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'exclude');
+  assert.ok((await bindingFit()).every(r=>r.fits),'restored draft shows the selected exclusion');
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(first)}).dataset.revision`),'2');
   await click(second+' [type=reset]');assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'include');
   assert.equal(await c.eval(`document.activeElement.dataset.focusKey`),'edit-account-2-2');
+  await click('[data-connection="2"] [data-editor] > summary');
+  assert.ok((await bindingFit()).every(r=>r.fits),'Cancel restores the visible selection');
   await set(first+' [name=owner]','shared');await click(first+' [type=submit]');await settled();
   for(const state of ['disabled','strict_local','unconfigured','read_only']){
    await fetch(base+'/__banking_fixture/setup/'+state,{method:'POST'});await visit('/connections');

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from ..accounting.contract import FlowKind
 from ..accounting.flows import normalize_flow_kind, validate_flow_amount
-from ..config import get_settings
+from ..config import Settings, get_settings
 from ..db import engine, repo_documents, repo_ledger, repo_recon_coverage
 from ..ingest.storage import capture
 from ..reporting.exports import (
@@ -95,6 +95,17 @@ def _statement_line_counts(conn, doc_id: int) -> dict:
     return {"total": total, "matched": matched, "unmatched": unmatched, "by_status": by_status}
 
 
+class ReadOnlyWorkspace(PermissionError):
+    pass
+
+
+def _writable_settings() -> Settings:
+    settings = get_settings()
+    if settings.read_only:
+        raise ReadOnlyWorkspace("Workspace is read-only")
+    return settings
+
+
 def ingest_bytes(
     *,
     raw: bytes,
@@ -102,6 +113,7 @@ def ingest_bytes(
     channel: str,
     declared_mime: str | None = None,
 ) -> dict:
+    _writable_settings()
     result = capture(raw=raw, original_name=filename, channel=channel, declared_mime=declared_mime)
     status = result["status"]
     return {
@@ -144,7 +156,7 @@ def record_transaction(
     posted_on = _valid_date(posted_on)
     flow = validate_flow_amount(flow_kind, amount_cents)
 
-    settings = get_settings()
+    settings = _writable_settings()
     with engine.write_tx(settings.db_path) as conn:
         resolved_account_id: int | None = None
         if account_id is not None:

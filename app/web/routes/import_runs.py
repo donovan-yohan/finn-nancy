@@ -10,11 +10,13 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from ...api import import_runs as import_runs_api
 from ...config import get_settings
 from ...db import engine, repo_documents, repo_import_runs
 from ..templating import templates
 
 router = APIRouter()
+router.include_router(import_runs_api.router)
 
 
 def _context(run_id: int) -> dict:

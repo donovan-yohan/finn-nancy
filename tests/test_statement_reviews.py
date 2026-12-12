@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.db import (
     engine,
+    repo_close,
     repo_documents,
     repo_statement_expectations,
     repo_statement_reviews,
@@ -226,6 +227,65 @@ def test_account_currency_mismatch_is_a_hard_approval_blocker(empty_db):
         assert "account_currency_mismatch" in result["hard_blockers"]
 
 
+@pytest.mark.parametrize(("extracted", "proposed"), [
+    ({"period_start_on": "2026-05-29"}, {"period_start_on": "2026-06-01"}),
+    # A mismatch leaves period_month unresolved. Both the end and line period count.
+    ({"period_start_on": "2026-04-30", "period_end_on": "2026-05-31"}, {"period_end_on": "2026-06-30"}),
+    ({"statement_period": "2026-05"}, {"period_end_on": "2026-06-30"}),
+    ({}, {"period_start_on": "2026-05-31"}),
+    ({}, {"period_start_on": "2026-04-30", "period_end_on": "2026-05-31"}),
+])
+def test_review_refuses_closed_dates_before_metadata_changes(empty_db, extracted, proposed):
+    _, review_id = _review(empty_db, _parsed().model_copy(update=extracted))
+    with engine.write_tx(empty_db) as conn:
+        repo_close.mark_closed(conn, "2026-05")
+        before = conn.total_changes
+        with pytest.raises(repo_close.MonthLockedError) as locked:
+            repo_statement_reviews.update_metadata(
+                conn, review_id, expected_revision=1, actor="test:reviewer",
+                reason="Checked source", source_page=1, values=proposed,
+            )
+        assert locked.value.month == "2026-05"
+        assert conn.total_changes == before
+
+
+@pytest.mark.parametrize("action", ["correct", "add"])
+def test_review_refuses_new_closed_posting_before_audit_or_revision(empty_db, action):
+    doc, review_id = _review(empty_db, _parsed())
+    with engine.write_tx(empty_db) as conn:
+        repo_close.mark_closed(conn, "2026-05")
+        line = repo_statements.lines_for_document(conn, doc)[0]
+        row = dict(actor="test:reviewer", reason="Checked source", source_page=1,
+                   expected_review_revision=1, posted_on="2026-05-31",
+                   description="Generated adjustment", amount_cents=-1000,
+                   currency="CAD", balance_cents=None, is_pending=False)
+        before = conn.total_changes
+        with pytest.raises(repo_close.MonthLockedError) as locked:
+            if action == "correct":
+                repo_statement_reviews.correct_row(conn, line["id"], expected_line_revision=1, **row)
+            else:
+                repo_statement_reviews.add_row(conn, review_id, **row)
+        assert locked.value.month == "2026-05"
+        assert conn.total_changes == before
+
+
+@pytest.mark.parametrize("constraint", [
+    """CREATE TEMP TRIGGER reject_test_line BEFORE INSERT ON statement_lines
+       BEGIN SELECT RAISE(ABORT, 'unrelated constraint'); END""",
+    "CREATE UNIQUE INDEX unrelated ON statement_lines(source_document_id)",
+], ids=["trigger", "other_unique"])
+def test_add_row_does_not_disguise_unrelated_integrity_errors(empty_db, constraint):
+    _, review_id = _review(empty_db, _parsed())
+    with engine.write_tx(empty_db) as conn:
+        conn.execute(constraint)
+        with pytest.raises(sqlite3.IntegrityError):
+            repo_statement_reviews.add_row(
+                conn, review_id, expected_review_revision=1, actor="test:reviewer",
+                reason="Checked source", source_page=1, posted_on="2026-06-15",
+                description="Generated addition", amount_cents=-500, currency="CAD",
+            )
+
+
 def test_row_correction_exclusion_and_restore_are_audited(empty_db):
     doc_id, review_id = _review(empty_db, _parsed())
     with engine.write_tx(empty_db) as conn:
@@ -249,7 +309,7 @@ def test_row_correction_exclusion_and_restore_are_audited(empty_db):
         excluded = repo_statement_reviews.exclude_row(
             conn,
             int(line["id"]),
-            expected_review_revision=1,
+            expected_review_revision=2,
             expected_line_revision=2,
             actor="test:reviewer",
             reason="summary row was not a transaction",
@@ -258,7 +318,7 @@ def test_row_correction_exclusion_and_restore_are_audited(empty_db):
         restored = repo_statement_reviews.restore_row(
             conn,
             int(line["id"]),
-            expected_review_revision=1,
+            expected_review_revision=3,
             expected_line_revision=3,
             actor="test:reviewer",
             reason="operator restored row after checking page",
@@ -318,7 +378,7 @@ def test_excluded_tombstone_frees_dedupe_identity_and_tracks_lifecycle(
         restored = repo_statement_reviews.restore_row(
             conn,
             int(line["id"]),
-            expected_review_revision=1,
+            expected_review_revision=2,
             expected_line_revision=2,
             actor="test:reviewer",
             reason="source confirms transaction row",
@@ -331,7 +391,7 @@ def test_excluded_tombstone_frees_dedupe_identity_and_tracks_lifecycle(
         excluded = repo_statement_reviews.exclude_row(
             conn,
             int(line["id"]),
-            expected_review_revision=1,
+            expected_review_revision=3,
             expected_line_revision=3,
             actor="test:reviewer",
             reason="exclude before source re-export",
@@ -357,7 +417,7 @@ def test_excluded_tombstone_frees_dedupe_identity_and_tracks_lifecycle(
             repo_statement_reviews.restore_row(
                 conn,
                 int(line["id"]),
-                expected_review_revision=1,
+                expected_review_revision=4,
                 expected_line_revision=int(excluded["review_revision"]),
                 actor="test:reviewer",
                 reason="stale tombstone must not duplicate re-export",
@@ -580,7 +640,7 @@ def test_statement_review_routes_audit_metadata_and_row_corrections(app_env):
     excluded = client.post(
         f"/review/statement/{doc_id}/row/{line['id']}/exclude",
         data={
-            "expected_review_revision": "2",
+            "expected_review_revision": "3",
             "expected_line_revision": "2",
             "reason": "source row is a non-transaction summary",
         },
@@ -590,7 +650,7 @@ def test_statement_review_routes_audit_metadata_and_row_corrections(app_env):
     restored = client.post(
         f"/review/statement/{doc_id}/row/{line['id']}/restore",
         data={
-            "expected_review_revision": "2",
+            "expected_review_revision": "4",
             "expected_line_revision": "3",
             "reason": "source row is a real transaction",
         },
@@ -603,18 +663,20 @@ def test_statement_review_routes_audit_metadata_and_row_corrections(app_env):
         assert current["account_id"] == account_id
         assert current["posted_on"] == "2026-06-13"
         assert current["review_disposition"] == "active"
+        assert repo_statement_reviews.get_review(conn, review_id)["revision"] == 5
         assert [
-            row["event_kind"]
+            (row["event_kind"], row["statement_line_id"])
             for row in conn.execute(
-                """SELECT event_kind FROM statement_review_audit
+                """SELECT event_kind, statement_line_id FROM statement_review_audit
                    WHERE statement_review_id=? ORDER BY id""",
                 (review_id,),
             )
-        ][-4:] == [
-            "account_resolved",
-            "row_corrected",
-            "row_excluded",
-            "row_restored",
+        ] == [
+            ("review_created", None),
+            ("account_resolved", None),
+            ("row_corrected", None), ("row_corrected", line["id"]),
+            ("row_excluded", None), ("row_excluded", line["id"]),
+            ("row_restored", None), ("row_restored", line["id"]),
         ]
 
 

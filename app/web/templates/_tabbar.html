@@ -11,12 +11,20 @@
   <a href="/"{% if path == '/' %} aria-current="page"{% endif %}>Home</a>
   <a href="/activity"{% if path == '/activity' or active == 'activity' %} aria-current="page"{% endif %}>Activity</a>
   <a href="/upload"{% if path == '/upload' %} aria-current="page"{% endif %}>Upload</a>
-  <a class="fn-nancy" href="/insights"{% if path == '/insights' %} aria-current="page"{% endif %}>Insights</a>
+  <a class="fn-nancy" href="{{ insights_href | default('/insights') }}"{% if path == '/insights' or path.startswith('/insights/') %} aria-current="page"{% endif %}>Insights</a>
   <details class="fn-more" name="nav-sheet">
-    <summary{% if path not in primary_paths and active != 'activity' %} class="is-active"{% endif %} aria-label="More navigation">More{% if pending > 0 %}<span class="fn-count" aria-label="{{ pending }} pending approvals">{{ pending }}</span>{% endif %}</summary>
+    <summary{% if path not in primary_paths and active != 'activity' and not path.startswith('/insights/') %} class="is-active"{% endif %} aria-label="More navigation">More{% if pending > 0 %}<span class="fn-count" aria-label="{{ pending }} pending approvals">{{ pending }}</span>{% endif %}</summary>
     <nav aria-label="More destinations">
       {% for label, href in [('Connections','/connections'),('Bank feed','/bank-feed'),('Goals','/goals'),('Ask Nancy','/chat'),('Processing','/processing'),('Statements','/statements'),('Approvals','/actions'),('Monthly close','/close'),('Reconcile','/recon'),('Review inbox','/review'),('Uncategorized','/backlog'),('Budget','/categories'),('Manage','/manage')] %}
-      <a{% if href in ['/goals', '/chat', '/categories'] %} class="fn-nancy"{% endif %} href="{{ href }}"{% if path == href or path.startswith(href ~ '/') %} aria-current="page"{% endif %}>{{ label }}{% if href == '/processing' %}<span id="processing-nav-count" class="fn-count" hidden></span>{% elif href == '/actions' and pending > 0 %}<span class="fn-count">{{ pending }}</span>{% endif %}</a>
+      {% set destination = href %}
+      {% if href == '/goals' and goal_card %}
+        {% set destination = goal_card.split('#')[0] %}
+      {% elif href == '/goals' and selected_month and (active == 'goals' or (path == '/' and request.query_params.get('month'))) %}
+        {% set destination = href ~ '?month=' ~ selected_month %}
+      {% elif href == '/categories' and budget_href %}
+        {% set destination = budget_href %}
+      {% endif %}
+      <a{% if href in ['/goals', '/chat', '/categories'] %} class="fn-nancy"{% endif %} href="{{ destination }}"{% if path == href or path.startswith(href ~ '/') %} aria-current="page"{% endif %}>{{ label }}{% if href == '/processing' %}<span id="processing-nav-count" class="fn-count" hidden></span>{% elif href == '/actions' and pending > 0 %}<span class="fn-count">{{ pending }}</span>{% endif %}</a>
       {% endfor %}
     </nav>
     <details class="fn-disclosure fn-quick-capture fab">

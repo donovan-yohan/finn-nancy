@@ -5,7 +5,7 @@ import hmac
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from uuid import uuid4
 
@@ -107,6 +107,25 @@ def _name(name):
     if not name or len(name) > 80 or not name.isprintable():
         raise ValueError('Enter a view name of 1 to 80 printable characters.')
     return name
+
+
+@dataclass(frozen=True)
+class SavedPages:
+    """A saved definition is immutable. Its live rows can change between pages."""
+    view_id: str
+    key: bytes = field(repr=False)
+
+    def sign(self, position: str, projection: str) -> str:
+        payload = json.dumps(['saved-page', self.view_id, projection, position]).encode()
+        return position + '.' + hmac.digest(self.key, payload, 'sha256').hex()
+
+    def position(self, cursor: str, projection: str) -> str | None:
+        if len(cursor) > 128:
+            return None
+        position = cursor.partition('.')[0]
+        if not hmac.compare_digest(cursor.encode(), self.sign(position, projection).encode()):
+            return None
+        return position
 
 
 @dataclass(frozen=True)

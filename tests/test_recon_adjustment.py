@@ -449,9 +449,59 @@ def test_route_locked_month_without_override_shows_notice(app_env):
     location = unquote_plus(resp.headers["location"])
     assert location.startswith(f"/close?month={MONTH}")
     assert "is closed" in location
+    assert "audited override" in location
     assert "notice=" in resp.headers["location"]
     # Nothing booked while the lock stands.
     assert _exception_count(app_env, acct) == 1
+
+
+@pytest.mark.parametrize("rebook", [False, True], ids=["create", "rebook"])
+def test_route_legacy_close_requires_explicit_reopen_before_adjustment(app_env, rebook):
+    acct = _seed_under_exception(app_env)
+    with engine.write_tx(app_env) as conn:
+        if rebook:
+            first = adjust.create_adjustment(conn, account_id=acct, asof_date=ASOF)
+            _backdate_expense(conn, account_id=acct, category_id=_category(conn),
+                              amount_cents=5000, external_id="late-arrival")
+        conn.execute("INSERT INTO closed_periods(month, status) VALUES (?, 'closed')", (MONTH,))
+    with engine.read_conn(app_env) as conn:
+        assert repo_close.is_month_locked(conn, MONTH)
+        assert repo_period_policy.get_state(conn, MONTH) is None
+        before = list(conn.iterdump())
+
+    client = _full_client()
+    adjustment = {"account_id": str(acct), "asof_date": ASOF}
+    review = {"actor": "test:reviewer", "reason": "reviewed balance difference"}
+    refused = client.post("/recon/assertion/adjust", data={
+        **adjustment, **review, "override": "1", "confirm_adjustment": "1",
+        "operation_key": "test:legacy-adjust",
+    })
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "reopen this older close before adjusting the balance"
+    locked = client.post("/recon/assertion/adjust", data=adjustment)
+    assert locked.status_code == 303
+    assert "reopen" in unquote_plus(locked.headers["location"])
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+
+    reopened = client.post("/close/reopen", data={
+        **review, "month": MONTH, "confirm_reopen": "1", "operation_key": "test:legacy-reopen",
+    })
+    assert reopened.status_code == 303
+    booked = client.post("/recon/assertion/adjust", data=adjustment)
+    assert booked.status_code == 303
+    assert booked.headers["location"] == f"/close?month={MONTH}"
+    assert _exception_count(app_env, acct) == 0
+    with engine.read_conn(app_env) as conn:
+        assert repo_period_policy.current_state(conn, MONTH) == "reopened"
+        assert not conn.execute("SELECT 1 FROM period_write_overrides WHERE month=?", (MONTH,)).fetchone()
+        txn, = conn.execute(
+            "SELECT id, amount_cents FROM transactions WHERE source='adjustment' AND account_id=?",
+            (acct,),
+        )
+        assert txn["amount_cents"] == (15000 if rebook else 10000)
+        if rebook:
+            assert txn["id"] == first.transaction_id
 
 
 def test_route_override_books_and_audits_on_locked_month(app_env):

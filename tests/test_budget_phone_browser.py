@@ -64,9 +64,26 @@ def _browser(tmp_path):
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 continue
+            break
         assert process.poll() is not None, 'Owned Chromium did not exit'
         if profile.exists():
             shutil.rmtree(profile)
+
+
+def test_browser_stops_signalling_after_chrome_exits(tmp_path, monkeypatch):
+    killpg = os.killpg
+    signals = []
+
+    def signal_group(pid, sig):
+        signals.append(sig)
+        if len(signals) > 1:
+            raise PermissionError('Cannot signal the retired browser group')
+        killpg(pid, sig)
+
+    monkeypatch.setattr(os, 'killpg', signal_group)
+    with _browser(tmp_path) as tab:
+        assert tab.call('Browser.getVersion')['product']
+    assert signals == [signal.SIGTERM]
 
 
 class _Tab:
@@ -104,6 +121,16 @@ class _Tab:
             text = {'text': '\r', 'unmodifiedText': '\r'} if key == 'Enter' and kind == 'keyDown' else {}
             self.call('Input.dispatchKeyEvent', type=kind, key=key, code=code,
                       windowsVirtualKeyCode=number, modifiers=8 if shift else 0, **text)
+
+    def click(self, expr):
+        self.until(f'!!({expr})')
+        x, y = self.evaluate(f"""(() => {{const el={expr}, before=el.getBoundingClientRect();
+          if (before.top<0 || before.bottom>innerHeight) el.scrollIntoView({{block:'center',behavior:'instant'}});
+          const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+          if (!el.contains(document.elementFromPoint(x,y))) throw Error('Action is obscured');
+          return [x,y]}})()""")
+        for event in ('mousePressed', 'mouseReleased'):
+            self.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
 
     def sample(self, name):
         if destination := os.environ.get('BUDGET_BROWSER_EVIDENCE_DIR'):
@@ -185,7 +212,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
             ])
             tab.call('Page.navigate', url=f'{run.origin}/insights?month={run.fixture.month}')
             tab.until("location.pathname === '/insights' && document.readyState === 'complete'")
-            tab.evaluate('''[...document.querySelectorAll('a[href="/categories"]')]
+            tab.evaluate('''[...document.querySelectorAll('a[href^="/categories?month="]')]
                 .find(link => link.textContent.trim() === 'Edit usual budget').click()''')
             tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
             assert tab.evaluate('document.documentElement.dataset.bsTheme') == theme
@@ -239,7 +266,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
             named = {(n['role']['value'], n.get('name', {}).get('value'))
                      for n in tab.call('Accessibility.getFullAXTree')['nodes'] if not n['ignored']}
             assert {('table', 'Monthly category budgets'), ('rowheader', 'Home and utilities'),
-                    ('columnheader', 'Actual'), ('textbox', 'Monthly target ($) for Home and utilities'),
+                    ('columnheader', 'Actual (CAD)'), ('textbox', 'Usual (CAD) for Home and utilities'),
                     ('combobox', 'Owner for Home and utilities'), ('checkbox', 'Leisure for Home and utilities'),
                     ('button', 'Save budget for Home and utilities')} <= named
             tab.evaluate(f"document.getElementById('owner-{home}').focus()")
@@ -273,7 +300,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
                    if r['request']['url'].startswith(('http:', 'https:'))
                    and not r['request']['url'].startswith(f'{run.origin}/')]
         assert not foreign, foreign
-        save_url = f'{run.origin}/categories/{home}/budget'
+        save_url = f'{run.origin}/categories/{home}/budget?month={run.fixture.month}'
         assert [r['request']['url'] for r in requests if r['request']['method'] == 'POST'] == [save_url]
         assert [r['redirectResponse']['status'] for r in requests
                 if r.get('redirectResponse', {}).get('url') == save_url] == [303]
@@ -281,6 +308,108 @@ def test_budget_phone_identity_and_native_save(tmp_path):
         tab.evaluate(f"location.hash = 'category-{groceries}'")
         tab.sample('390-light-after-reload')
     assert run.cleanup['process_reaped'] and run.cleanup['root_removed']
+
+def test_budget_outside_activity_and_fractional_cents(tmp_path):
+    with launch_sandbox('household-v1') as run, _browser(tmp_path) as tab:
+        home = run.fixture.ids.categories['Home and utilities']
+        tab.call('Page.enable')
+        tab.call('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=True)
+        tab.call('Page.navigate', url=f'{run.origin}/categories?month=2024-02')
+        tab.click("document.querySelector('main a[href=\"/insights?month=2024-02\"]')")
+        tab.until("location.pathname === '/insights' && document.readyState === 'complete'")
+        assert tab.evaluate("document.querySelector('#nancy-month').value") == '2024-02'
+        assert not tab.evaluate("!!document.querySelector('.budget-row, .insight-card')")
+        tab.click("document.querySelector('main a[href=\"/categories?month=2024-02\"]')")
+        tab.click(f"document.getElementById('target-{home}')")
+        tab.evaluate('document.activeElement.select()')
+        tab.call('Input.insertText', text='1.235')
+        tab.click(f"document.querySelector('#category-{home} button')")
+        tab.until(f"location.pathname === '/categories/{home}/budget' && document.readyState === 'complete'")
+        assert 'two decimal places' in tab.evaluate('document.body.innerText')
+        tab.call('Page.navigate', url=f'{run.origin}/categories?month=2024-02')
+        tab.until(f"!!document.getElementById('target-{home}')")
+        row = tab.evaluate(f'({_ROW_STATE})({home})')
+        assert (row['target'], row['actual']) == ('2000.00', '$0.00')
+    assert run.cleanup['process_reaped'] and run.cleanup['root_removed']
+
+
+@pytest.mark.parametrize('width,height', [(390, 844), (1440, 1000)])
+def test_usual_budget_keeps_insights_month(tmp_path, width, height):
+    from app.db import engine, repo_budgets, repo_category_targets
+
+    with launch_sandbox('household-v1') as run, _browser(tmp_path) as tab:
+        source, later = run.fixture.month, max('2026-07', repo_category_targets.next_month())
+        db = run.manifest_path.parent / 'state/ledger.sqlite'
+        home = run.fixture.ids.categories['Home and utilities']
+        groceries = run.fixture.ids.categories['Groceries']
+        with engine.write_tx(db) as conn:
+            repo_budgets.set_category_budget(conn, category_id=home, period_month=later, amount_cents=250000)
+
+        def budgets():
+            with engine.read_conn(db) as conn:
+                return {(r['category_id'], r['period_month']): (r['amount_cents'], r['owner_member_id'], r['owner'])
+                        for r in conn.execute('SELECT * FROM budgets')}
+
+        before = budgets()
+        tab.call('Page.enable')
+        tab.call('Network.enable')
+        tab.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=1, mobile=width < 500)
+        tab.call('Page.navigate', url=f'{run.origin}/')
+        tab.click("document.querySelector('nav a[href=\"/insights\"]')")
+        tab.until(f"document.querySelector('#nancy-month')?.value === '{source}'")
+
+        def link(name):
+            return f"[...document.querySelectorAll('main a')].find(a => a.innerText.trim() === '{name}')"
+
+        def check_editor(month, actual, usual, stage):
+            tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
+            tab.sample(f'usual-{width}-{stage}-entry')
+            assert f'Actuals from {month} · CAD' in tab.evaluate("document.querySelector('.nancy-section-head').innerText")
+            assert tab.evaluate('location.search') == f'?month={month}'
+            assert tab.evaluate("document.querySelector('main').innerText.includes('one-month targets')")
+            tab.evaluate(f"document.querySelector('#category-{home}').scrollIntoView({{block:'center',behavior:'instant'}})")
+            tab.sample(f'usual-{width}-{stage}-row')
+            state = tab.evaluate(f'({_ROW_STATE})({home})')
+            assert (state['identity'], state['actual'], state['target']) == ('Home and utilities', actual, usual)
+            assert state['visible'] and state['saveHit'] and state['actualOneLine'] and state['controlsFit'], state
+            assert state['viewport'][0] == state['viewport'][1] and state['viewport'][2] == 0, state
+            assert state['region'][0] == state['region'][1] and state['region'][2] == 0, state
+            assert tab.evaluate("document.querySelector('nav a.fn-nancy').search") == f'?month={month}'
+            assert min(state['touch']) >= 48
+            if width == 390:
+                assert state['targetLabelVisible']
+            else:
+                assert state['cellLefts'] == tab.evaluate(f'({_ROW_STATE})({groceries}).cellLefts')
+                assert len(set(state['cellTops'])) == 1
+            assert tab.evaluate(f"document.querySelector('#target-{home}').labels[0].textContent.includes('Usual (CAD)')")
+
+        tab.click(link('Edit usual budget'))
+        check_editor(source, '$1,937.45', '2000.00', 'activity')
+        tab.click(f"document.getElementById('target-{home}')")
+        tab.evaluate('document.activeElement.select()')
+        tab.call('Input.insertText', text='2042.09')
+        tab.click(f"document.querySelector('#category-{home} button')")
+        tab.until(f"document.getElementById('target-{home}')?.defaultValue === '2042.09'")
+        check_editor(source, '$1,937.45', '2042.09', 'saved')
+        assert budgets() == before | {(home, ''): (204209, None, 'shared')}
+        tab.click(link('View insights'))
+        tab.until(f"location.search === '?month={source}' && document.querySelector('#nancy-month')?.value === '{source}'")
+        assert tab.evaluate("document.querySelector('.budget-list').innerText.includes('$1,937.45 of $2,042.09')")
+        tab.sample(f'usual-{width}-return')
+        # Native select popups differ across platforms. Exercise the actual onchange submit.
+        tab.evaluate(f"""(() => {{const m=document.querySelector('#nancy-month');
+            m.value='{later}'; m.dispatchEvent(new Event('change'))}})()""")
+        tab.until(f"location.search === '?month={later}' && document.querySelector('#nancy-month')?.value === '{later}'")
+        assert tab.evaluate("document.querySelector('.budget-list').innerText.includes('$0.00 of $2,500.00')")
+        tab.click(link('Edit usual budget'))
+        check_editor(later, '$0.00', '2042.09', 'budget-only')
+        tab.click(link('View insights'))
+        tab.until(f"location.search === '?month={later}' && document.querySelector('#nancy-month')?.value === '{later}'")
+        assert tab.evaluate("document.querySelector('.budget-list').innerText.includes('$0.00 of $2,500.00')")
+        tab.sample(f'usual-{width}-budget-only-return')
+        assert budgets() == before | {(home, ''): (204209, None, 'shared')}
+    assert run.cleanup['process_reaped'] and run.cleanup['root_removed']
+
 
 @pytest.mark.parametrize('width', [320, 390, 1200])
 def test_one_month_target_from_overrun(tmp_path, width):
@@ -321,15 +450,7 @@ def test_one_month_target_from_overrun(tmp_path, width):
         tab.call('Page.navigate', url=f'{run.origin}/')
         card = f"document.querySelector('[data-card-key=\"budget_overrun:{cat}:{source}\"]')"
 
-        def click(expr):
-            tab.until(f'!!({expr})')
-            x, y = tab.evaluate(f"""(() => {{const el={expr}, before=el.getBoundingClientRect();
-              if (before.top<0 || before.bottom>innerHeight) el.scrollIntoView({{block:'center',behavior:'instant'}});
-              const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
-              if (!el.contains(document.elementFromPoint(x,y))) throw Error('Action is obscured');
-              return [x,y]}})()""")
-            for event in ('mousePressed', 'mouseReleased'):
-                tab.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
+        click = tab.click
 
         def arrival(expr):
             # A native fragment can focus immediately but scroll smoothly for several frames.
@@ -356,6 +477,10 @@ def test_one_month_target_from_overrun(tmp_path, width):
         assert 'Plan next month' not in names and 'Inspect spending' not in names
         basket = f"document.querySelector('[data-card-key=\"budget_overrun:{mixed}:{source}\"]')"
         assert not tab.evaluate(f"{basket}.innerText.includes('$')")
+        basket_row = f"document.querySelector('#budget-' + {basket}.id.slice('overrun-'.length))"
+        assert tab.evaluate(f"{basket_row}.innerText.includes('Check currency')")
+        assert not tab.evaluate(f"!!{basket_row}.querySelector('.budget-meter')")
+        assert tab.evaluate("document.querySelector('.nancy-totals').innerText.includes('not converted')")
         click(f"{basket}.querySelector('a[href$=spending]')")
         tab.until("document.querySelector('#spending[open]') != null")
         assert tab.evaluate("document.querySelector('main h1').innerText") == 'Market basket'

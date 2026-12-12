@@ -1,7 +1,9 @@
 """Preview and atomically confirm deterministic structured statement imports."""
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import re
 import sqlite3
@@ -25,10 +27,9 @@ from ...db import (
 )
 from ..normalize import row_hash
 from ..schemas import ExtractedStatement, StatementRow
-from ..storage import blob_abspath, capture
+from ..storage import _sniff, blob_abspath, capture
 from .csv_adapter import parse_mapped_csv
 from .ofx_adapter import parse_ofx
-from .pdf_adapter import PDF_VERSION, parse_pdf_statement
 from .types import (
     AdapterLimits,
     ImportDiagnostic,
@@ -91,12 +92,8 @@ def _provider_identity_hash(
 def _adapter_identity(raw: bytes, adapter_kind: str) -> tuple[str, str]:
     if adapter_kind == "mapped_csv":
         return "mapped_csv", "mapped-csv/v1"
-    if adapter_kind == "pdf":
-        # The real identity is the detected institution profile, which the
-        # parsed statement reports back once extraction succeeds.
-        return "pdf_statement", PDF_VERSION
     if adapter_kind != "ofx":
-        raise ValueError("structured adapter must be mapped_csv, ofx, or pdf")
+        raise ValueError("structured adapter must be mapped_csv or ofx")
     prefix = raw[:4096].upper()
     if b"OFXHEADER:200" in prefix or raw.lstrip().startswith(b"<?xml"):
         return "ofx_xml", "ofx-xml/v1"
@@ -124,11 +121,7 @@ def _parse(
         if mapping is not None:
             raise ValueError("OFX imports do not accept a CSV mapping")
         return parse_ofx(raw, home_currency=home_currency, limits=limits)
-    if adapter_kind == "pdf":
-        if mapping is not None:
-            raise ValueError("PDF imports do not accept a CSV mapping")
-        return parse_pdf_statement(raw, home_currency=home_currency, limits=limits)
-    raise ValueError("structured adapter must be mapped_csv, ofx, or pdf")
+    raise ValueError("structured adapter must be mapped_csv or ofx")
 
 
 def _with_metadata(
@@ -209,44 +202,61 @@ def _account_review_reasons(
     return tuple(dict.fromkeys(reasons))
 
 
-def preview_import(
-    *,
-    raw: bytes,
-    original_name: str,
-    declared_mime: str | None,
-    account_id: int,
-    adapter_kind: str,
-    mapping: MappedCsvV1 | None = None,
-    metadata: ImportMetadata | None = None,
-    actor: str = "web:structured-import",
-    limits: AdapterLimits | None = None,
-) -> PreviewResult:
-    settings = get_settings()
-    limits = limits or AdapterLimits()
+def _check_source(
+    raw: bytes, original_name: str, declared_mime: str | None, limits: AdapterLimits,
+) -> None:
     if len(raw) > limits.max_bytes:
         raise StructuredImportError(
             [ImportDiagnostic("file_too_large", "The import exceeds the size limit.")]
         )
-    with engine.read_conn(settings.db_path) as conn:
-        account = conn.execute(
-            "SELECT * FROM accounts WHERE id=?", (int(account_id),)
-        ).fetchone()
-        database_identity = migrate.read_database_identity(conn)
-    if account is None:
-        raise ValueError("structured import account not found")
+    # A jobless capture would own the digest even on a later Upload.
+    if (
+        (declared_mime or "").partition(";")[0].strip().lower() == "application/pdf"
+        or original_name.rstrip().lower().endswith(".pdf")
+        or re.match(rb"(?:\xef\xbb\xbf)?[\s\x00]*%PDF-", raw)
+        or _sniff(raw, original_name, declared_mime)[1] == "application/pdf"
+    ):
+        raise ValueError("PDF statements require Upload")
 
-    captured = capture(
-        raw=raw,
-        original_name=original_name,
-        channel="web",
-        declared_mime=declared_mime,
-        source_metadata={"source": "file", "intent": "statement"},
-        enqueue_ingest=False,
-        forced_kind="statement",
-    )
-    source_document_id = int(captured["source_document_id"])
-    source_sha = str(captured["sha256"])
-    adapter_id, adapter_version = _adapter_identity(raw, adapter_kind)
+
+def _has_pdf_header(raw: bytes, mapping: MappedCsvV1 | None, error: StructuredImportError) -> bool:
+    if b"%PDF-" not in raw:
+        return False
+    header = re.compile(r"%PDF-[0-9]\.[0-9][ \t\x00\f]*(?:\r\n?|\n)?\Z")
+    if mapping is None or not any(item.row_number is not None for item in error.diagnostics):
+        return any(header.search(line) for line in io.StringIO(raw.decode("latin1"), newline=""))
+
+    # Numbered diagnostics come from decoded CSV rows. A reference may end
+    # the last field or occupy a whole physical line inside a quoted field.
+    text = raw.decode("utf-8-sig")
+    stream = io.StringIO(text, newline="")
+    reader = csv.reader(stream, delimiter=mapping.delimiter, strict=True)
+    while True:
+        start = stream.tell()
+        try:
+            row = next(reader)
+        except StopIteration:
+            return False
+        except csv.Error:
+            # An unfinished quote cannot hide a PDF. Only this record lost
+            # its boundaries; other complete records still own their fields.
+            broken = text[start:stream.tell()]
+            if any(header.search(line) for line in io.StringIO(broken, newline="")):
+                return True
+            continue
+        # Tabs can be both the delimiter and indentation before a PDF header.
+        marker = header.search(text, start, stream.tell())
+        if marker and (len(row) == 1 or not text[start:marker.start()].strip()):
+            return True
+
+
+def _prepare_preview(
+    conn: sqlite3.Connection, *, raw: bytes, account: sqlite3.Row,
+    database_identity: str | None, adapter_kind: str, mapping: MappedCsvV1 | None,
+    metadata: ImportMetadata | None, limits: AdapterLimits,
+) -> tuple[ParsedStatement | None, repo_structured_imports.PreviewFields]:
+    settings = get_settings()
+    account_id = int(account["id"])
     parsed: ParsedStatement | None = None
     provider_identity_hash = ""
     diagnostics: list[dict[str, Any]] = []
@@ -273,13 +283,12 @@ def preview_import(
                 dict.fromkeys((*reasons, "provider_identity_unavailable"))
             )
         if provider_identity_hash:
-            with engine.read_conn(settings.db_path) as conn:
-                binding = conn.execute(
-                    """SELECT account_id
-                       FROM structured_provider_account_bindings
-                       WHERE provider_identity_hash=?""",
-                    (provider_identity_hash,),
-                ).fetchone()
+            binding = conn.execute(
+                """SELECT account_id
+                   FROM structured_provider_account_bindings
+                   WHERE provider_identity_hash=?""",
+                (provider_identity_hash,),
+            ).fetchone()
             if (
                 binding is not None
                 and int(binding["account_id"]) != int(account_id)
@@ -290,44 +299,120 @@ def preview_import(
                     )
                 )
     except StructuredImportError as exc:
+        if _has_pdf_header(raw, mapping, exc):
+            raise ValueError("PDF statements require Upload") from exc
+        adapter_id, adapter_version = _adapter_identity(raw, adapter_kind)
         diagnostics = [item.as_dict() for item in exc.diagnostics]
         reasons = tuple(item.code for item in exc.diagnostics)
 
-    status = "needs_review" if reasons or diagnostics else "preview_ready"
-    mapping_value = mapping.as_dict() if mapping is not None else {}
+    return parsed, repo_structured_imports.PreviewFields(
+        account_id=int(account_id),
+        adapter_id=adapter_id,
+        adapter_version=adapter_version,
+        mapping_version=mapping.version if mapping is not None else "",
+        mapping=mapping.as_dict() if mapping is not None else {},
+        provider_identity_hash=provider_identity_hash,
+        account_last4=parsed.account_last4 if parsed is not None else "",
+        period_start_on=parsed.period_start_on if parsed is not None else "",
+        period_end_on=parsed.period_end_on if parsed is not None else "",
+        statement_issued_on=(
+            parsed.statement_issued_on if parsed is not None else ""
+        ),
+        currency=parsed.currency if parsed is not None else "",
+        opening_balance_cents=(
+            parsed.opening_balance_cents if parsed is not None else None
+        ),
+        closing_balance_cents=(
+            parsed.closing_balance_cents if parsed is not None else None
+        ),
+        manual_fields=parsed.manual_fields if parsed is not None else (),
+        row_count=len(parsed.rows) if parsed is not None else 0,
+        review_reasons=reasons,
+        diagnostics=diagnostics,
+    )
+
+
+def preview_import(
+    *,
+    raw: bytes,
+    original_name: str,
+    declared_mime: str | None,
+    account_id: int,
+    adapter_kind: str,
+    mapping: MappedCsvV1 | None = None,
+    metadata: ImportMetadata | None = None,
+    actor: str = "web:structured-import",
+    limits: AdapterLimits | None = None,
+) -> PreviewResult:
+    settings = get_settings()
+    limits = limits or AdapterLimits()
+    _adapter_identity(raw, adapter_kind)  # Reject unsupported adapters before capture.
+    _check_source(raw, original_name, declared_mime, limits)
+    with engine.read_conn(settings.db_path) as conn:
+        account = conn.execute(
+            "SELECT * FROM accounts WHERE id=?", (int(account_id),)
+        ).fetchone()
+        database_identity = migrate.read_database_identity(conn)
+    if account is None:
+        raise ValueError("structured import account not found")
+
+    with engine.read_conn(settings.db_path) as conn:
+        parsed, configuration = _prepare_preview(
+            conn, raw=raw, account=account, database_identity=database_identity,
+            adapter_kind=adapter_kind, mapping=mapping, metadata=metadata, limits=limits,
+        )
+    captured = capture(
+        raw=raw,
+        original_name=original_name,
+        channel="web",
+        declared_mime=declared_mime,
+        source_metadata={"source": "file", "intent": "statement"},
+        enqueue_ingest=False,
+        forced_kind="statement",
+    )
+    source_document_id = int(captured["source_document_id"])
+    source_sha = str(captured["sha256"])
+    needs_review = configuration["review_reasons"] or configuration["diagnostics"]
     with engine.write_tx(settings.db_path) as conn:
         imported = repo_structured_imports.create_preview(
-            conn,
-            source_document_id=source_document_id,
-            account_id=int(account_id),
-            source_sha256=source_sha,
-            adapter_id=adapter_id,
-            adapter_version=adapter_version,
-            mapping_version=mapping.version if mapping is not None else "",
-            mapping=mapping_value,
-            provider_identity_hash=provider_identity_hash,
-            account_last4=parsed.account_last4 if parsed is not None else "",
-            period_start_on=parsed.period_start_on if parsed is not None else "",
-            period_end_on=parsed.period_end_on if parsed is not None else "",
-            statement_issued_on=(
-                parsed.statement_issued_on if parsed is not None else ""
-            ),
-            currency=parsed.currency if parsed is not None else "",
-            opening_balance_cents=(
-                parsed.opening_balance_cents if parsed is not None else None
-            ),
-            closing_balance_cents=(
-                parsed.closing_balance_cents if parsed is not None else None
-            ),
-            manual_fields=parsed.manual_fields if parsed is not None else (),
-            row_count=len(parsed.rows) if parsed is not None else 0,
-            status=status,
-            review_reasons=reasons,
-            diagnostics=diagnostics,
-            actor=actor,
+            conn, source_document_id=source_document_id, source_sha256=source_sha,
+            status="needs_review" if needs_review else "preview_ready",
+            actor=actor, **configuration,
         )
         repo_documents.set_status(conn, source_document_id, "needs_review")
     return PreviewResult(imported=imported, parsed=parsed)
+
+
+def recover_preview(
+    *, sha256: str, account_id: int, adapter_kind: str, mapping: MappedCsvV1 | None,
+    metadata: ImportMetadata,
+) -> sqlite3.Row | None:
+    """Find an equivalent preview, never a receipt for a specific upload."""
+    limits = AdapterLimits()
+    with engine.read_conn(get_settings().db_path) as conn:
+        conn.execute("BEGIN")
+        source = repo_structured_imports.preview_source(
+            conn, sha256, account_id, mapping.as_dict() if mapping is not None else {},
+        )
+        if source is None:
+            return None
+        account = conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if account is None:
+            return None
+        with blob_abspath(source["storage_ref"]).open("rb") as blob:
+            raw = blob.read(limits.max_bytes + 1)
+        if hashlib.sha256(raw).hexdigest() != sha256:
+            raise ValueError("structured import original failed verification")
+        _check_source(raw, source["original_name"], source["mime_type"], limits)
+        parsed, configuration = _prepare_preview(
+            conn, raw=raw, account=account, database_identity=migrate.read_database_identity(conn),
+            adapter_kind=adapter_kind, mapping=mapping, metadata=metadata, limits=limits,
+        )
+        # Failed parses discard metadata. Conflicting OFX overrides retain a
+        # reason but not the submitted value. Neither identifies those choices.
+        if parsed is None or any(reason.startswith("metadata_") for reason in parsed.review_reasons):
+            raise ValueError("unverifiable structured import metadata")
+        return repo_structured_imports.equivalent_preview(conn, source["id"], sha256, configuration)
 
 
 def _mapping_for_import(imported: sqlite3.Row) -> tuple[str, MappedCsvV1 | None]:

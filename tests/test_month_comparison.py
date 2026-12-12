@@ -161,7 +161,7 @@ def test_pinned_account_scope_and_current_workflow_are_distinct(empty_db, monkey
     assert accounts and all(a.attrs["href"].startswith(pin + "?account_id=") for a in accounts)
     account = accounts[0].attrs["href"]
     scoped = document(client.get(account))
-    assert one(scoped, id="period-scope-title").text == one(accounts[0], "strong").text
+    assert one(scoped, id="period-scope-title").text == one(accounts[0], "strong").text + " totals"
     assert one(scoped, "a", href=pin).text == "household statement"
     assert client.get(pin + "?account_id=999999").status_code == 404
     actions = [a.attrs["href"] for a in one(page, "main").find_all("a")]

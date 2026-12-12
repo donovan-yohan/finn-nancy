@@ -7,14 +7,14 @@ account posted on or before ``asof_date`` — and compare. Pure arithmetic over
 ``transaction_splits`` (the canonical money view), no LLM, so it is eval-stable.
 
 Delta convention: ``delta_cents = ledger_cents - asserted_cents``.
-  * ``tie``   — delta == 0; the ledger reconciles to the statement, NO exception.
+  * ``tie``   — delta == 0; the amounts agree, but the evidence may still fail.
   * ``over``  — delta  > 0; the ledger records MORE than the statement asserts.
   * ``under`` — delta  < 0; the ledger records LESS than the statement asserts.
 This holds under both sign conventions: an asset account (positive balances) and a
 credit-card liability (negative balances) both fall out of the same subtraction.
 
 Close Inbox (FN-102) entry point: call ``scan_assertion_exceptions(conn, month=...)``
-to get the non-tie checks for a closing month, worst (largest |delta|) first. Each
+to get differences and evidence gaps, worst (largest |delta|) first. Each
 carries a reason_code/title/detail ready to render as a close exception. The
 canonical statement-review approval service records the assertion from the
 reviewed actual closing date.
@@ -35,9 +35,8 @@ _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 class AssertionCheck:
     """Outcome of checking one balance assertion against the ledger.
 
-    ``status`` is one of 'tie' | 'over' | 'under'; only the latter two are
-    exceptions (``is_exception``). The presentation fields (reason_code/title/
-    detail/severity_cents) are populated only for exceptions.
+    ``status`` describes arithmetic only. A reviewed tie with a reason code
+    still needs evidence and remains an exception.
     """
 
     status: str
@@ -53,10 +52,12 @@ class AssertionCheck:
     severity_cents: int = 0
     title: str = ""
     detail: str = ""
+    source_document_id: int | None = None
+    recorded_at: str = ""
 
     @property
     def is_exception(self) -> bool:
-        return self.status != "tie"
+        return self.status != "tie" or bool(self.reason_code)
 
 
 def _money(cents: int) -> str:
@@ -123,25 +124,17 @@ def check_assertion(conn: sqlite3.Connection, assertion: sqlite3.Row) -> Asserti
         severity_cents=abs(delta),
         title=title,
         detail=detail,
+        source_document_id=assertion["source_document_id"],
+        recorded_at=assertion["created_at"],
     )
 
 
 def scan_assertion_exceptions(conn: sqlite3.Connection, *, month: str | None = None,
                               account_id: int | None = None) -> list[AssertionCheck]:
-    """Return the failing balance assertions as close exceptions, worst-first.
+    """Return differences and unverified ties, worst-first, by closing date."""
+    from .adjust import scan_adjustment_reviews
 
-    The Close Inbox (FN-102) calls this — typically with the closing ``month`` — to
-    fold balance-assertion failures in alongside its other exception sources. Ties are
-    filtered out (a reconciling ledger is not an exception). ``month`` matches the
-    asof_date's 'YYYY-MM' prefix; ``account_id`` narrows to a single account.
-    """
-    checks = [
-        check_assertion(conn, row)
-        for row in repo_assertions.list_assertions(conn, month=month, account_id=account_id)
-    ]
-    exceptions = [c for c in checks if c.is_exception]
-    exceptions.sort(key=lambda c: (-c.severity_cents, c.asof_date, c.account_id))
-    return exceptions
+    return [review.check for review in scan_adjustment_reviews(conn, month=month, account_id=account_id)]
 
 
 def _statement_asof_date(parsed: ExtractedStatement) -> str | None:

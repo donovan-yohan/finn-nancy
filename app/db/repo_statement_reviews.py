@@ -28,6 +28,7 @@ from . import (
     repo_close,
     repo_documents,
     repo_jobs,
+    repo_period_policy,
     repo_statement_expectations,
     repo_statements,
 )
@@ -493,9 +494,31 @@ def _assert_document_unresolved(conn: sqlite3.Connection, source_document_id: in
         )
 
 
-def _guard_review_month(conn: sqlite3.Connection, review: sqlite3.Row) -> None:
-    month = str(review["period_month"] or "")
-    if month and repo_close.is_month_locked(conn, month):
+def locked_review_month(
+    conn: sqlite3.Connection, review: sqlite3.Row, *proposed_dates: str | None
+) -> str | None:
+    """Match migration 036's review scope, including excluded lines and legacy locks."""
+    locked = repo_period_policy.locked_months(conn)
+    if not locked:
+        return None
+    dates = (review["period_start_on"], review["period_end_on"], *proposed_dates)
+    months = {value[:7] for value in dates if value}
+    if review["period_month"]:
+        months.add(review["period_month"])
+    for posted, period in conn.execute(
+        """SELECT DISTINCT substr(posted_on, 1, 7), substr(statement_period, 1, 7)
+           FROM statement_lines WHERE source_document_id=?""",
+        (review["source_document_id"],),
+    ):
+        months.update((posted, period))
+    return min(locked & months, default=None)
+
+
+def _guard_review_months(
+    conn: sqlite3.Connection, review: sqlite3.Row, *proposed_dates: str | None
+) -> None:
+    month = locked_review_month(conn, review, *proposed_dates)
+    if month is not None:
         raise repo_close.MonthLockedError(month)
 
 
@@ -505,35 +528,47 @@ def _reopen_projection_if_needed(
     *,
     actor: str,
     reason: str,
+    row_event: str | None = None,
 ) -> sqlite3.Row:
-    if review["review_state"] not in {"approved", "approved_with_override"}:
+    """A row edit invalidates the whole review, even while still pending.
+
+    Migration 031 requires a review-scoped audit separate from the line audit.
+    Reopening an approval already advances the revision, so do that only once.
+    """
+    state = review["review_state"]
+    reopening = state in {"approved", "approved_with_override"}
+    if reopening:
+        repo_statement_expectations.reopen_document_review(
+            conn, int(review["source_document_id"]), actor=actor, reason=reason
+        )
+        state = "pending"
+        event = "review_reopened"
+    elif row_event is not None:
+        event = row_event
+    else:
         return review
-    repo_statement_expectations.reopen_document_review(
-        conn,
-        int(review["source_document_id"]),
-        actor=actor,
-        reason=reason,
-    )
+    revision = int(review["revision"])
     key = _audit(
         conn,
         review_id=int(review["id"]),
-        event_kind="review_reopened",
+        event_kind=event,
         actor=actor,
-        reason=reason,
-        old={"review_state": review["review_state"]},
-        new={"review_state": "pending"},
+        reason=reason if reopening else f"Statement revision {revision + 1}: {reason}",
+        old={"review_state": review["review_state"], "revision": revision},
+        new={"review_state": state, "revision": revision + 1},
     )
     conn.execute(
         """UPDATE statement_reviews
-           SET review_state='pending', reviewed_at=NULL, reviewed_by=NULL,
+           SET review_state=?, reviewed_at=NULL, reviewed_by=NULL,
                override_reason=NULL, revision=revision+1,
                last_operation_key=?, updated_at=CURRENT_TIMESTAMP
            WHERE id=?""",
-        (key, int(review["id"])),
+        (state, key, int(review["id"])),
     )
-    repo_documents.set_status(
-        conn, int(review["source_document_id"]), "needs_review"
-    )
+    if reopening:
+        repo_documents.set_status(
+            conn, int(review["source_document_id"]), "needs_review"
+        )
     return get_review(conn, int(review["id"]))
 
 
@@ -572,12 +607,14 @@ def _anchor_for_page(
 ) -> int:
     review = get_review(conn, review_id)
     if str(review["source_kind"]) == "structured_rows":
+        if not 1 <= int(page_number) <= _MAX_SQLITE_INTEGER:
+            raise ValueError("source anchor must identify an imported statement row")
         anchor = conn.execute(
             """SELECT id FROM statement_source_anchors
                WHERE statement_review_id=? AND locator_kind='raw_row'
                ORDER BY id
                LIMIT 1 OFFSET ?""",
-            (int(review_id), max(0, int(page_number) - 1)),
+            (int(review_id), int(page_number) - 1),
         ).fetchone()
         if anchor is None:
             raise ValueError(
@@ -603,11 +640,6 @@ def update_metadata(
 ) -> sqlite3.Row:
     review = get_review(conn, review_id)
     _assert_revision(review, expected_revision)
-    _guard_review_month(conn, review)
-    _assert_document_unresolved(conn, int(review["source_document_id"]))
-    review = _reopen_projection_if_needed(
-        conn, review, actor=actor, reason=reason
-    )
     anchor_id = _anchor_for_page(conn, int(review["id"]), source_page)
     allowed = {
         "account_id",
@@ -674,6 +706,11 @@ def update_metadata(
     if start is not None and end is not None and str(start) > str(end):
         raise ValueError("statement period start must not follow period end")
     normalized["period_month"] = str(end)[:7] if end else review["period_month"]
+    _guard_review_months(conn, review, start, end)
+    _assert_document_unresolved(conn, int(review["source_document_id"]))
+    review = _reopen_projection_if_needed(
+        conn, review, actor=actor, reason=reason
+    )
     identity_changed = (
         (
             "account_id" in normalized
@@ -839,17 +876,14 @@ def correct_row(
     review = _line_review(conn, line)
     _assert_revision(review, expected_review_revision)
     _assert_line_revision(line, expected_line_revision)
-    _guard_review_month(conn, review)
-    _assert_document_unresolved(conn, int(review["source_document_id"]))
-    if line["review_disposition"] != "active":
-        raise ValueError("restore the row before correcting it")
-    review = _reopen_projection_if_needed(
-        conn, review, actor=actor, reason=reason
-    )
-    anchor_id = _anchor_for_page(conn, int(review["id"]), source_page)
     posted = _valid_date(posted_on)
     if posted is None:
         raise ValueError("row date must be YYYY-MM-DD")
+    _guard_review_months(conn, review, posted)
+    _assert_document_unresolved(conn, int(review["source_document_id"]))
+    if line["review_disposition"] != "active":
+        raise ValueError("restore the row before correcting it")
+    anchor_id = _anchor_for_page(conn, int(review["id"]), source_page)
     desc = _text(description, "description")
     normalized_currency = _text(currency, "currency").upper()
     occurrence = _occurrence_for_values(
@@ -881,6 +915,9 @@ def correct_row(
         "is_pending": int(bool(is_pending)),
         "source_anchor_id": anchor_id,
     }
+    _reopen_projection_if_needed(
+        conn, review, actor=actor, reason=reason, row_event="row_corrected"
+    )
     key = _audit(
         conn,
         review_id=int(review["id"]),
@@ -935,15 +972,12 @@ def add_row(
 ) -> sqlite3.Row:
     review = get_review(conn, review_id)
     _assert_revision(review, expected_review_revision)
-    _guard_review_month(conn, review)
-    _assert_document_unresolved(conn, int(review["source_document_id"]))
-    review = _reopen_projection_if_needed(
-        conn, review, actor=actor, reason=reason
-    )
-    anchor_id = _anchor_for_page(conn, review_id, source_page)
     posted = _valid_date(posted_on)
     if posted is None:
         raise ValueError("row date must be YYYY-MM-DD")
+    _guard_review_months(conn, review, posted)
+    _assert_document_unresolved(conn, int(review["source_document_id"]))
+    anchor_id = _anchor_for_page(conn, review_id, source_page)
     desc = _text(description, "description")
     normalized_currency = _text(currency, "currency").upper()
     occurrence = _occurrence_for_values(
@@ -958,34 +992,37 @@ def add_row(
     new_hash = row_hash(
         review["account_id"], posted, int(amount_cents), desc, occurrence
     )
-    try:
-        cur = conn.execute(
-            """INSERT INTO statement_lines(
-                 source_document_id, account_id, posted_on, raw_description,
-                 norm_merchant, amount_cents, currency, balance_cents,
-                 is_pending, statement_period, row_hash, flow_kind,
-                 source_anchor_id, row_confidence
-               )
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,'unknown',?,1.0)""",
-            (
-                int(review["source_document_id"]),
-                review["account_id"],
-                posted,
-                desc,
-                norm_merchant(desc),
-                int(amount_cents),
-                normalized_currency,
-                balance_cents,
-                int(bool(is_pending)),
-                review["period_month"] or "",
-                new_hash,
-                anchor_id,
-            ),
-        )
-    except sqlite3.IntegrityError as exc:
-        raise ValueError("added row duplicates another active statement row") from exc
+    cur = conn.execute(
+        """INSERT INTO statement_lines(
+             source_document_id, account_id, posted_on, raw_description,
+             norm_merchant, amount_cents, currency, balance_cents,
+             is_pending, statement_period, row_hash, flow_kind,
+             source_anchor_id, row_confidence
+           )
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,'unknown',?,1.0)
+           ON CONFLICT(account_id, row_hash) DO NOTHING""",
+        (
+            int(review["source_document_id"]),
+            review["account_id"],
+            posted,
+            desc,
+            norm_merchant(desc),
+            int(amount_cents),
+            normalized_currency,
+            balance_cents,
+            int(bool(is_pending)),
+            review["period_month"] or "",
+            new_hash,
+            anchor_id,
+        ),
+    )
+    if cur.rowcount == 0:
+        raise ValueError("added row duplicates another active statement row")
     line_id = int(cur.lastrowid)
     line = _line(conn, line_id)
+    review = _reopen_projection_if_needed(
+        conn, review, actor=actor, reason=reason, row_event="row_added"
+    )
     _audit(
         conn,
         review_id=review_id,
@@ -1037,13 +1074,10 @@ def _set_row_disposition(
     review = _line_review(conn, line)
     _assert_revision(review, expected_review_revision)
     _assert_line_revision(line, expected_line_revision)
-    _guard_review_month(conn, review)
+    _guard_review_months(conn, review)
     _assert_document_unresolved(conn, int(review["source_document_id"]))
     if line["review_disposition"] == disposition:
         return line
-    review = _reopen_projection_if_needed(
-        conn, review, actor=actor, reason=reason
-    )
     event = "row_excluded" if disposition == "excluded" else "row_restored"
     if disposition == "excluded":
         new_hash = f"excluded:{int(line_id)}:{line['row_hash']}"
@@ -1074,6 +1108,9 @@ def _set_row_disposition(
             raise ValueError(
                 "restored row duplicates another active statement row"
             )
+    review = _reopen_projection_if_needed(
+        conn, review, actor=actor, reason=reason, row_event=event
+    )
     key = _audit(
         conn,
         review_id=int(review["id"]),
@@ -1128,7 +1165,7 @@ def archive_source(
     review = get_for_document(conn, source_document_id)
     if review is None:
         raise ValueError("statement review not found")
-    _guard_review_month(conn, review)
+    _guard_review_months(conn, review)
     _assert_document_unresolved(conn, int(source_document_id))
     review = _reopen_projection_if_needed(
         conn, review, actor=actor, reason=reason
@@ -1406,9 +1443,12 @@ def approve(
 ) -> tuple[sqlite3.Row, dict[str, Any]]:
     review = get_review(conn, review_id)
     if review["review_state"] in {"approved", "approved_with_override"}:
+        # Only the just-approved revision can be an idempotent form retry.
+        if int(expected_revision) != int(review["revision"]) - 1:
+            _assert_revision(review, expected_revision)
         return review, completeness(conn, review_id)
     _assert_revision(review, expected_revision)
-    _guard_review_month(conn, review)
+    _guard_review_months(conn, review)
     result = completeness(conn, review_id)
     if result["hard_blockers"]:
         raise ValueError(

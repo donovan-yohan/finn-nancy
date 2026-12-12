@@ -21,6 +21,7 @@ from ..db import engine, repo_budgets, repo_period_policy
 from ..reconcile import feed
 from .client import BankingError, PlaidClient
 from .evidence import category, private_observation_evidence, project_category
+from .receipts import receipt_choices, receipt_selection
 from .secrets import PrivateStore
 
 logger = logging.getLogger('uvicorn.error.banking')
@@ -261,12 +262,16 @@ class BankingService:
                 state, message = 'ready', 'Choose a named member and grant consent to connect a bank. Private credentials are checked when connecting.'
         return {'state': state, 'ready': state == 'ready', 'message': message}
 
-    def overview(self):
+    def overview(self, *, browser=None):
         with engine.read_conn(self.db_path) as conn:
+            conn.execute('BEGIN')
+            pending_links = self._browser_links(conn, browser) if browser is not None else []
             members = repo_budgets.household_members(conn)
             for member in members:
                 c = conn.execute('SELECT * FROM bank_consents WHERE member_id=? ORDER BY id DESC LIMIT 1', (member['id'],)).fetchone()
                 member['consented'] = bool(c and c['granted'] and c['version']==CONSENT_VERSION)
+                member['latest_consent'] = ({'id': c['id'], 'version': c['version'], 'granted': bool(c['granted'])}
+                                            if c else None)
             connections = [dict(r) for r in conn.execute(f'''SELECT c.id,c.member_id,m.name AS member_name,c.state,c.generation,
                 c.created_at, replace(({_LATEST_WINDOW}),' ','T') || 'Z' AS last_staged_at
                 FROM bank_connections c JOIN household_members m ON m.id=c.member_id ORDER BY c.id''')]
@@ -277,6 +282,7 @@ class BankingService:
             accounts = [dict(r) for r in conn.execute('SELECT id,name,kind,currency FROM accounts WHERE is_active=1 ORDER BY id')]
         setup = self.setup()
         return {'members': members, 'connections': connections, 'accounts': accounts, 'consent_version': CONSENT_VERSION,
+            'pending_links': pending_links,
             'consent_text': CONSENT_TEXT, 'setup': setup, 'network_allowed': setup['ready'],
             'read_only': self.read_only(), 'initial_history_days': INITIAL_HISTORY_DAYS}
 
@@ -284,6 +290,8 @@ class BankingService:
              ownership, role, expected_revision, owner_member_id=None, new_name=None, new_kind=None):
         self.writable()
         if type(included) is not bool or ownership not in {'shared','personal'} or role not in {'primary','secondary'}:
+            raise BankingError('invalid_binding')
+        if account_id is not None and (new_name is not None or new_kind is not None):
             raise BankingError('invalid_binding')
         if (ownership=='shared' and owner_member_id is not None) or (ownership=='personal' and owner_member_id is None):
             raise BankingError('explicit_owner_required')
@@ -299,10 +307,10 @@ class BankingService:
                     FROM bank_observations WHERE connection_id=? AND provider_account_id=?''',
                     (connection_id, provider_account_id))]
                 repo_period_policy.guard_months(conn, months)
-            if owner_member_id is not None and not conn.execute('SELECT 1 FROM household_members WHERE id=? AND is_active=1', (owner_member_id,)).fetchone():
+            if owner_member_id is not None and not conn.execute('SELECT 1 FROM household_members WHERE id=? AND is_active=1 AND name_required=0', (owner_member_id,)).fetchone():
                 raise BankingError('member_not_found')
             if account_id is None:
-                if not new_name or len(new_name)>100 or new_kind not in {'chequing','savings','credit','cash','investment'}:
+                if not new_name or not new_name.strip() or len(new_name)>100 or new_kind not in {'chequing','savings','credit','cash','investment'}:
                     raise BankingError('explicit_account_required')
                 account_id = conn.execute('INSERT INTO accounts(name,kind,currency) VALUES (?,?,?)', (new_name.strip(), new_kind, ba['currency'])).lastrowid
             account = conn.execute('SELECT * FROM accounts WHERE id=? AND is_active=1', (account_id,)).fetchone()
@@ -544,7 +552,11 @@ class BankingService:
 
     def browser_links(self, browser):
         with engine.read_conn(self.db_path) as conn:
-            return [dict(r) for r in conn.execute('''SELECT s.id AS session_id,s.member_id,m.name AS member_name,s.state
+            return self._browser_links(conn, browser)
+
+    @staticmethod
+    def _browser_links(conn, browser):
+        return [dict(r) for r in conn.execute('''SELECT s.id AS session_id,s.member_id,m.name AS member_name,s.state,s.connection_id
                 FROM bank_link_sessions s JOIN household_members m ON m.id=s.member_id
                 WHERE browser_hash=? AND
                     (state IN ('exchanging','uncertain') OR (state='pending' AND expires_at>=?))
@@ -766,23 +778,50 @@ class BankingService:
         with engine.write_tx(self.db_path) as conn:
             return feed.decide(conn, subject_id, home_currency=self.home_currency, **kwargs)
 
-    def attach_receipt(self, **kwargs):
+    def attach_receipt(self, *, extraction_id, receipt_token=None, **kwargs):
         self.writable()
         with engine.write_tx(self.db_path) as conn:
-            return feed.attach_receipt(conn, home_currency=self.home_currency, **kwargs)
+            # Settled requests can only replay an exact attachment in the writer.
+            pending = conn.execute("""SELECT id, source_document_id FROM ingest_extractions
+                WHERE id=? AND review_status='pending'""", (extraction_id,)).fetchone()
+            if pending:
+                selection = receipt_selection(conn, pending)
+                if not selection or (receipt_token is not None and receipt_token != selection[0]):
+                    raise BankingError('invalid_receipt_extraction')
+            return feed.attach_receipt(conn, home_currency=self.home_currency, extraction_id=extraction_id, **kwargs)
 
     def pending_receipts(self):
+        return self.pending_receipt_page()[0]
+
+    def pending_receipt_page(self, after_extraction_id=0):
+        """Bound the pending scan, not just its matches. An empty page can have a successor."""
         from ..ingest.schemas import ExtractedReceipt
-        result=[]
+
+        limit = 200
+        writable = not self.read_only()
+        result = []
         with engine.read_conn(self.db_path) as conn:
-            for r in conn.execute("SELECT * FROM ingest_extractions WHERE doc_kind='receipt' AND review_status='pending' AND transaction_id IS NULL ORDER BY id LIMIT 200"):
+            conn.execute('BEGIN')
+            rows = conn.execute('''SELECT e.id, e.source_document_id, e.extracted_json, d.sha256
+                FROM ingest_extractions e JOIN source_documents d ON d.id=e.source_document_id
+                WHERE e.id>? AND e.doc_kind='receipt' AND e.review_status='pending' AND e.transaction_id IS NULL
+                    AND d.kind='receipt' AND d.status='needs_review'
+                    AND e.id=(SELECT MAX(id) FROM ingest_extractions WHERE source_document_id=d.id)
+                ORDER BY e.id LIMIT ?''', (after_extraction_id, limit + 1)).fetchall()
+            for row in rows[:limit]:
                 try:
-                    receipt=ExtractedReceipt.model_validate_json(r['extracted_json'])
-                    candidates=feed.receipt_candidates(conn,amount_cents=-abs(receipt.total_cents or 0),posted_on=receipt.purchased_on)
-                    if candidates and receipt.currency==self.home_currency:
-                        result.append({'extraction_id':r['id'],'document_id':r['source_document_id'],
-                            'merchant':receipt.merchant,'amount_cents':-abs(receipt.total_cents or 0),
-                            'posted_on':receipt.purchased_on,'candidates':candidates})
-                except (ValueError,TypeError):
+                    receipt = ExtractedReceipt.model_validate_json(row['extracted_json'])
+                except ValueError:
                     continue
-        return result
+                candidates = receipt_choices(conn, row['extracted_json'], self.home_currency, writable=writable)
+                if candidates:
+                    selection = receipt_selection(conn, row)
+                    if not selection:
+                        continue
+                    token, original = selection
+                    result.append({'extraction_id': row['id'], 'document_id': row['source_document_id'],
+                                   'receipt_token': token, 'original_href': original,
+                                   'sha256': row['sha256'], 'merchant': receipt.merchant,
+                                   'amount_cents': -receipt.total_cents, 'currency': receipt.currency,
+                                   'posted_on': receipt.purchased_on, 'candidates': candidates})
+        return result, rows[limit - 1]['id'] if len(rows) > limit else None

@@ -10,10 +10,11 @@ import pytest
 
 from app.db import engine, repo_assertions, repo_documents, repo_ledger, repo_statement_reviews
 from app.db import repo_account_groups as groups
+from app.db.repo_period_policy import PeriodTransitionError
 from app.db import repo_statement_expectations as expectations
 from app.ingest.schemas import ExtractedStatement
 from app.reconcile.adjust import create_adjustment
-from app.reconcile.assertions import ledger_balance_cents
+from app.reconcile.assertions import ledger_balance_cents, scan_assertion_exceptions
 from app.reporting.account_groups import report
 
 
@@ -160,6 +161,7 @@ def _post(conn, account_id, day, cents, *, source="test", flow_kind="unknown"):
     )
     assert txn_id is not None
     repo_ledger.insert_split(conn, transaction_id=txn_id, category_id=category_id, amount_cents=cents)
+    return txn_id
 
 
 def _report(conn, group_id, through):
@@ -399,9 +401,11 @@ def test_assertion_derived_adjustment_cannot_prove_card_credit(empty_db, adjustm
         _approve(conn, review)
         before = _report(conn, group_id, "2026-02-28").rows[0]
         assert (before.reason, before.source_document_id) == ("unproven_credit_sign", doc)
-        result = create_adjustment(conn, account_id=card, asof_date=adjustment_date)
-        assert (result.status, result.delta_cents, result.amount_cents) == ("created", -6_000, 6_000)
-        assert result.transaction_id is not None
+        with pytest.raises(PeriodTransitionError):
+            create_adjustment(conn, account_id=card, asof_date=adjustment_date)
+        assert ledger_balance_cents(conn, card, closing_date) == -3_000
+        # Historical adjustments can predate the writer's independent-sign check.
+        _post(conn, card, adjustment_date, 6_000, source="adjustment", flow_kind="adjustment")
 
     with engine.read_conn(empty_db) as conn:
         # The real unfiltered reconciliation balance ties; it is not independent proof.
@@ -423,8 +427,10 @@ def test_independent_card_debt_survives_multiple_prior_assertion_adjustments(emp
         for day, cents, adjustment_cents in [("2026-01-16", 1_000, 4_000), ("2026-02-16", 3_000, 2_000)]:
             _, pending = _pending_zero_activity_statement(conn, card, day, cents)
             _approve(conn, pending)
-            result = create_adjustment(conn, account_id=card, asof_date=day)
-            assert (result.status, result.amount_cents) == ("created", adjustment_cents)
+            with pytest.raises(PeriodTransitionError):
+                create_adjustment(conn, account_id=card, asof_date=day)
+            _post(conn, card, day, adjustment_cents, source="adjustment", flow_kind="adjustment")
+            assert ledger_balance_cents(conn, card, day) == cents
         doc, pending = _pending_zero_activity_statement(conn, card, "2026-03-16", -3_000)
         _approve(conn, pending)
 
@@ -489,6 +495,10 @@ def test_reapproval_replaces_superseded_closing_date(empty_db, corrected):
         }
         assert by_day[original] == (doc, 300)  # the writer retained the superseded key
         assert by_day[corrected] == (doc, 250)
+        checks = scan_assertion_exceptions(conn, account_id=account)
+        assert {check.asof_date for check in checks} == {corrected, "2026-01-05"}
+        february = scan_assertion_exceptions(conn, account_id=account, month="2026-02")
+        assert [check.asof_date for check in february] == ([corrected] if corrected.startswith("2026-02") else [])
         assert _row_evidence(conn, group_id, "2026-01-30") == ("available", date(2026, 1, 5), prior_doc, 100)
         current = ("available", date.fromisoformat(corrected), doc, 250)
         assert _row_evidence(conn, group_id, corrected) == current
@@ -532,6 +542,8 @@ def test_only_previously_approved_dates_are_retired_after_multiple_corrections(e
 
     with engine.read_conn(empty_db) as conn:
         assert _row_evidence(conn, group_id, "2026-02-20") == ("untrusted_source", date(2026, 2, 18), None, None)
+        checks = scan_assertion_exceptions(conn, account_id=account)
+        assert {check.asof_date for check in checks} == {"2026-02-18", "2026-02-16"}
 
 
 @pytest.mark.parametrize("loss", ["reopened", "detached", "archived", "overwritten"])
@@ -560,8 +572,34 @@ def test_missing_verified_replacement_never_falls_back_to_other_evidence(empty_d
             assert _row_evidence(conn, group_id, "2026-02-19") == ("available", date(2026, 2, 19), other, 500)
 
     with engine.read_conn(empty_db) as conn:
+        checks = scan_assertion_exceptions(conn, account_id=account)
+        assert any(check.asof_date == "2026-02-20" for check in checks)
         for through in ("2026-02-20", "2026-03-01"):
             assert _row_evidence(conn, group_id, through) == ("untrusted_source", date(2026, 2, 20), None, None)
+
+
+@pytest.mark.parametrize("loss", ["missing", "wrong_sign", "wrong_period", "fractional"])
+def test_invalid_replacement_cannot_retire_a_balance_finding(empty_db, loss):
+    with engine.write_tx(empty_db) as conn:
+        account, _ = _account(conn, "Cash")
+        doc, pending = _pending_zero_activity_statement(conn, account, "2026-02-19")
+        approved = _approve(conn, pending)
+        _approve(conn, _correct_closing_date(conn, approved, "2026-02-20", cents=250))
+        if loss == "missing":
+            conn.execute("DELETE FROM account_balance_assertions WHERE account_id=? AND asof_date='2026-02-20'",
+                         (account,))
+        elif loss == "fractional":
+            conn.execute("UPDATE account_balance_assertions SET asserted_cents=250.5 "
+                         "WHERE account_id=? AND asof_date='2026-02-20'", (account,))
+        else:
+            repo_assertions.record_assertion(
+                conn, account_id=account, asof_date="2026-02-20", source_document_id=doc,
+                statement_period="2026-01" if loss == "wrong_period" else "2026-02",
+                asserted_cents=-250 if loss == "wrong_sign" else 250,
+            )
+        checks = scan_assertion_exceptions(conn, account_id=account)
+        original, = [check for check in checks if check.asof_date == "2026-02-19"]
+        assert original.reason_code == "statement_evidence_changed"
 
 
 def test_projection_uses_one_wal_snapshot_across_assertion_and_active_source_read(empty_db):

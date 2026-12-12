@@ -272,7 +272,14 @@ def test_closed_period_refusal_preserves_full_dump_and_explicit_override_still_a
     assert "2026-01 is closed" in before_primary(response.text, proposal_id)
     inputs = [attrs for tag, attrs in Tags(article(response.text, proposal_id)).tags
               if tag == "input" and attrs.get("name") == "override"]
-    assert len(inputs) == 2 and all(attrs.get("value") == "1" and "checked" not in attrs for attrs in inputs)
+    override, = inputs
+    assert override.get("id") == f"approve-override-{proposal_id}"
+    assert override.get("value") == "1" and "checked" not in override
+    assert "Edit then approve" not in article(response.text, proposal_id)
+    edited = web.post(f"/actions/{proposal_id}/approve", data={"to_category_id": "6", "override": "1"},
+                      follow_redirects=False)
+    assert edited.status_code == 400 and "closed" in edited.text
+    assert dump(app_env) == before
     refused = web.post(f"/actions/{proposal_id}/approve", follow_redirects=False)
     assert refused.status_code == 400 and "closed" in refused.text
     assert dump(app_env) == before

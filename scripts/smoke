@@ -137,7 +137,9 @@ FN_API_URL="$BASE_URL" FN_API_KEY="$API_TOKEN" \
 import json, sys
 reply = json.load(sys.stdin)
 assert reply["status_code"] == 200 and reply["caller"] == "api", "API help did not authenticate"
-assert reply["data"]["guide_version"] == 3, "API help guide version missing"
+assert reply["data"]["guide_version"] == 9, "Expected API help guide version 9"
+for task in ("saved_views", "planning", "account_groups"):
+    assert reply["data"]["workflows"][task]["interface"] == "json"
 assert reply["data"]["workflows"]["compare_months"]["start"] == "GET /api/period-statements/{month}/compare"
 assert "## Daily routine" in reply["data"]["guide_markdown"], "API help guide missing"
 '

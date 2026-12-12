@@ -537,7 +537,9 @@ def test_close_page_renders_inbox_section(app_env):
     _seed_app_inbox(app_env)
     r = _client().get(f"/close?month={MONTH}")
     assert r.status_code == 200
-    assert "close inbox" in r.text.lower()
+    assert 'id="close-exceptions-title"' in r.text
+    assert "unresolved item" in r.text
+    assert "close inbox" not in r.text.lower()
     assert 'data-exception-class="unresolved_line"' in r.text
     assert f'href="/recon?month={MONTH}"' in r.text
     # Review is per typed exception after close; there is no aggregate inbox gate.

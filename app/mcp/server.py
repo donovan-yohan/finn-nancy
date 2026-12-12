@@ -6,6 +6,7 @@ from mcp.server.fastmcp import FastMCP
 
 from ..accounting.contract import FlowKind
 from ..api import finance, service
+from ..config import get_settings
 
 
 def ingest_document(filename: str, content_base64: str, declared_mime: str | None = None) -> dict:
@@ -107,6 +108,7 @@ def propose_category(operation_key: str, transaction_id: int, split_id: int, to_
 def build_server(*, read_only: bool = False, proposals: bool = False) -> FastMCP:
     if read_only and proposals:
         raise ValueError("read_only and proposals are incompatible")
+    read_only = read_only or get_settings().read_only
     server = FastMCP("finn-nancy")
     if not read_only and not proposals:
         server.tool()(ingest_document)
@@ -115,7 +117,7 @@ def build_server(*, read_only: bool = False, proposals: bool = False) -> FastMCP
     server.tool()(reconcile_status)
     for tool in (search_transactions, inspect_transaction, list_categories, inspect_proposal, period_statement):
         server.tool()(tool)
-    if proposals:
+    if proposals and not read_only:
         server.tool()(propose_category)
     return server
 

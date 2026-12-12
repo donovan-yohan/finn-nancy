@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
@@ -31,8 +31,9 @@ def transactions(filters: Annotated[TransactionSearch, Query()]):
 
 
 @router.get("/transactions/{transaction_id}")
-def transaction(transaction_id: HttpId):
-    return _call(finance.transaction_detail, transaction_id)
+def transaction(transaction_id: HttpId, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return _call(finance.transaction_detail, transaction_id, include_editor=True)
 
 
 @router.get("/categories")

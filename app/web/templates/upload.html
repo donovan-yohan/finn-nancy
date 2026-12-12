@@ -47,7 +47,7 @@
     <p class="capture-page-help form-text" id="capture-page-help">Keep your originals until Saved confirms the server has a copy. Offline uploads wait on this device.</p>
   </form>
   {% endif %}
-  <div id="results" class="fn-capture-results" aria-live="polite"></div>
+  <div id="results" class="fn-capture-results" data-upload-results></div>
   {% for capture_id in server_capture_ids %}
     <span hidden data-server-capture-id="{{ capture_id }}"></span>
   {% endfor %}

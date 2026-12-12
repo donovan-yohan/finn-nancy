@@ -1,4 +1,7 @@
 {% extends "foundation_base.html" %}
+{% macro candidate(t) -%}
+#{{ t.id }} · {{ t.posted_on }} · {{ t.counterparty or t.description }} · {{ t.amount_cents|money }} · Account {{ t.account_id }} · {{ t.recon_status }}
+{%- endmacro %}
 {% block title %}{{ "File review" if processing_back else "review" }} · finn-nancy{% endblock %}
 {% block styles %}{{ super() }}
 <link rel="stylesheet" href="/static/foundation/evidence.css">
@@ -12,11 +15,12 @@
     {% if not items %}<p>This file changed or is no longer available for review.</p>{% endif %}
     <a class="evidence-link" href="{{ processing_back }}">Back to Processing</a>
     {% else %}<h1>Review inbox</h1>
-    <p class="fn-muted">{{ queue_count }} item{{ 's' if queue_count != 1 else '' }} waiting on you.</p>
+    <p class="fn-muted">{{ queue_count }} item{{ 's' if queue_count != 1 else '' }} {{ 'pending review' if read_only else 'waiting on you' }}.</p>
     <p class="fn-actions fn-muted">
       <a class="evidence-link" href="/recon">Statement reconciliation</a>
-      <a class="evidence-link" href="/review/import">Import CSV or OFX/QFX</a>
+      {% if not read_only %}<a class="evidence-link" href="/review/import">Import CSV or OFX/QFX</a>{% endif %}
     </p>{% endif %}
+    {% if read_only %}<p class="fn-muted">This workspace is read-only.</p>{% endif %}
   </div>
 </header>
 
@@ -57,10 +61,12 @@
 
     <div class="evidence-document-layout">
       <div class="evidence-preview">
-        {% if item.doc.mime_type.startswith('image/') %}
-        <img class="evidence-preview-image" src="/review/doc/{{ item.doc.id }}/file" alt="{{ item.doc.original_name }}">
+        {% if not item.original_href %}
+        <p class="fn-muted">Original unavailable</p>
+        {% elif item.doc.mime_type.startswith('image/') %}
+        <img class="evidence-preview-image" src="{{ item.original_href }}" alt="{{ item.doc.original_name }}">
         {% else %}
-        <a class="evidence-link" href="/review/doc/{{ item.doc.id }}/file" target="_blank" rel="noopener">View original</a>
+        <a class="evidence-link" href="{{ item.original_href }}" target="_blank" rel="noopener">View original</a>
         {% endif %}
       </div>
 
@@ -74,7 +80,7 @@
         </p>
         <p>
           <a class="btn btn-primary" href="/review/import/{{ item.structured_import.id }}">
-            Review import preview and evidence
+            {{ 'View import preview and evidence' if read_only else 'Review import preview and evidence' }}
           </a>
           {% if item.structured_import.statement_review_id %}
           · <a class="evidence-link" href="/review/statement/{{ item.doc.id }}">
@@ -96,19 +102,21 @@
           · reason: {{ item.reason | replace('_', ' ') }}
         </p>
         {% if item.statement_review %}
+        {% if item.locked_month %}
+        <p class="fn-muted">{{ item.locked_month }} is closed. This statement is read-only.</p>
+        {% endif %}
         <p>
           <a class="btn btn-primary" href="/review/statement/{{ item.doc.id }}">
-            Review source, metadata, and rows
+            {{ 'View source, metadata, and rows' if read_only or item.locked_month else 'Review source, metadata, and rows' }}
           </a>
         </p>
         {% else %}
         <p class="evidence-notice is-warning">
-          This legacy import has no canonical evidence envelope. Re-ingest it
-          before approval.
+          This legacy import has no canonical evidence envelope.{% if not read_only %} Re-ingest it before approval.{% endif %}
         </p>
         {% endif %}
 
-        {% if item.statement_review %}
+        {% if item.statement_review and not read_only and not item.locked_month %}
         <form class="evidence-account-form" method="post" action="/review/{{ item.extraction.id }}/approve-statement">
           <label class="form-label">Existing account
             <select class="form-select" name="account_id">
@@ -154,14 +162,14 @@
           </span>
           <button class="btn btn-outline-secondary" type="submit">Set account, then review</button>
         </form>
-        {% endif %}
 
         <form class="evidence-action-gap" method="post" action="/review/{{ item.extraction.id }}/reject"
               onsubmit='return confirm({{ ("Reject " ~ item.doc.original_name ~ "? It leaves the review queue.") | tojson }})'>
           <button class="btn btn-outline-secondary" type="submit">Reject</button>
         </form>
+        {% endif %}
         {% elif item.extraction is none or item.receipt is none %}
-        <p class="fn-muted">This {{ item.doc.kind }} could not be extracted. Review the original before deleting an unusable document.</p>
+        <p class="fn-muted">This {{ item.doc.kind }} could not be extracted.{% if not read_only %} Review the original before deleting an unusable document.{% endif %}</p>
         {% else %}
         <p class="fn-muted">
           Extracted: <strong>{{ item.receipt.merchant or "?" }}</strong>
@@ -186,16 +194,32 @@
         </div>
         {% endif %}
 
-        {% if item.bank_receipt_candidates %}
+        {% if read_only %}
+          {% if item.receipt.category_guess %}
+          <p class="fn-muted">Suggested category: {{ item.receipt.category_guess }}</p>
+          {% endif %}
+          {% if item.bank_receipt_candidates %}
+          <p class="evidence-context">Possible matches by amount</p>
+          <ul class="evidence-neighbors fn-muted">
+            {% for t in item.bank_receipt_candidates %}<li>{{ candidate(t) }}</li>{% endfor %}
+          </ul>
+          {% endif %}
+        {% else %}
+        {% for t in item.bank_receipt_candidates if not t.can_attach %}
+        <p class="fn-muted">{{ candidate(t) }} · Closed period</p>
+        {% endfor %}
+        {% set choices = item.bank_receipt_candidates|selectattr('can_attach')|list %}
+        {% if choices %}
         <form method="post" action="/review/{{ item.extraction.id }}/attach">
+          <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
           <fieldset class="resolution-decision-panel">
             <legend>Existing purchase evidence</legend>
             <p class="fn-muted">Equal amounts are candidates, not proof of a duplicate. Review every candidate and its account before attaching. Attaching does not change the purchase category.</p>
             <label class="form-label">Attach receipt to an existing transaction
               <select class="form-select" name="transaction_id" required>
                 <option value="">Choose reviewed transaction</option>
-                {% for t in item.bank_receipt_candidates %}
-                <option value="{{ t.id }}">#{{ t.id }} · {{ t.posted_on }} · {{ t.counterparty or t.description }} · {{ t.amount_cents|money }} · Account {{ t.account_id }} · {{ t.recon_status }}</option>
+                {% for t in choices %}
+                <option value="{{ t.id }}">{{ candidate(t) }}</option>
                 {% endfor %}
               </select>
             </label>
@@ -205,6 +229,7 @@
         </form>
         {% endif %}
         <form class="resolution-review-form" method="post" action="/review/{{ item.extraction.id }}/approve">
+          <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
           <fieldset class="resolution-decision-panel" data-resolution-kind="canonical_merchant">
             <legend>Merchant identity</legend>
             <p class="fn-muted">
@@ -257,11 +282,13 @@
 
         <form class="evidence-action-gap" method="post" action="/review/{{ item.extraction.id }}/reject"
               onsubmit='return confirm({{ ("Reject " ~ item.doc.original_name ~ "? It leaves the review queue.") | tojson }})'>
+          <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
           <button class="btn btn-outline-secondary" type="submit">Reject</button>
         </form>
         {% endif %}
+        {% endif %}
 
-        {% if item.statement is none and not item.structured_import %}
+        {% if not read_only and item.statement is none and not item.structured_import %}
         <form class="evidence-action-gap" method="post" action="/review/doc/{{ item.doc.id }}/delete"
               onsubmit='return confirm({{ ("Delete " ~ item.doc.original_name ~ "? This permanently removes the document.") | tojson }})'>
           <button class="btn btn-outline-secondary" type="submit">Delete document</button>

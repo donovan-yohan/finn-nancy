@@ -1,3 +1,4 @@
+{% from "foundation_macros.html" import original_label, role_link %}
 {% macro review_form(t, action, label, accessible='', pressed=none) -%}
 <form class="activity-review-form" action="/activity/review" method="post">
   <input type="hidden" name="activity_id" value="{{ t.activity_id }}">
@@ -22,6 +23,7 @@
     <span>Date</span><span>Description</span><span>Account</span><span>Categories</span><span class="tx-money">Transaction amount</span><span></span>
   </div>
 {% endif %}
+  {% set transaction_link = 'View transaction' if web_capture_read_only() else 'Edit transaction' %}
   {% for t in transactions %}
   {% set formatted_amount = t.amount_cents | money %}
   {% set ledger = not t.source_kind is defined or t.source_kind == 'ledger' %}
@@ -68,7 +70,9 @@
         {% if t.originals %}
         <ul>
           {% for original in t.originals %}
-          <li><a class="btn btn-link" href="/review/doc/{{ original.id }}/file">{{ original.kind | capitalize }}: {{ original.original_name or 'Unnamed original' }}</a></li>
+          {% if original.original_href %}
+          <li><a class="btn btn-link" href="{{ original.original_href }}">{{ original_label(original, t.originals) }}</a></li>
+          {% else %}<li>{{ original_label(original, t.originals) }} (unavailable)</li>{% endif %}
           {% endfor %}
         </ul>
         {% else %}
@@ -77,22 +81,41 @@
       </div>{% endif %}
       <div class="fn-actions">
         {% if ledger %}
-        <a class="btn btn-link" href="/txn/{{ t.id }}/edit">Edit transaction</a>
+        <a class="btn btn-link" href="/txn/{{ t.id }}/edit">{{ transaction_link }}</a>
         <a class="btn btn-link" href="/chat?why={{ t.id }}">Why this transaction?</a>
         {% endif %}
         {% for source in t.source_refs %}
           {% if source.kind == 'plaid' %}<a class="btn btn-link" href="{{ source.href }}">{{ 'Plaid source changed' if source.changed else 'View Plaid source' }}</a>
-          {% elif source.kind == 'statement' and not ledger %}<a class="btn btn-link" href="{{ source.original_href }}">View statement original</a>{% endif %}
+          {% elif source.kind == 'statement' and not ledger %}
+            {% if source.original_href %}<a class="btn btn-link" href="{{ source.original_href }}">View statement original</a>
+            {% else %}<span class="fn-muted">Statement original unavailable.</span>{% endif %}
+          {% endif %}
         {% endfor %}
         {% if can_review_activity and t.can_review and not t.wrong %}{{ review_form(t, 'wrong', 'Mark wrong') }}{% endif %}
       </div>
     </div>
   </details>
-  {% if can_review_activity and t.can_review %}
+  {% set reviewable = can_review_activity and t.can_review %}
+  {% set originals = (t.originals if ledger else t.source_refs) | selectattr('original_href') | list %}
+  {% set shortcuts = active != 'home' and originals %}
+  {% if reviewable or shortcuts %}
   <div class="fn-actions activity-row-actions">
+    {% if shortcuts %}
+    <div class="tx-shortcuts" role="group" aria-label="Originals for {{ t.description }}">
+      {% for original in originals %}
+        {% if ledger %}
+          {{ role_link(original_label(original, t.originals, true), original.original_href, 'finn') }}
+        {% else %}
+          {{ role_link('Statement original', original.original_href, 'finn', t.description) }}
+        {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if reviewable %}
     {% if t.wrong %}{{ review_form(t, 'undo_wrong', 'Undo mark wrong', 'Undo mark wrong: ' ~ t.description) }}
     {% else %}{{ review_form(t, 'unrecognize' if t.recognized else 'recognize', 'Recognize', 'Recognize: ' ~ t.description, t.recognized) }}{% endif %}
     {{ review_form(t, 'unflag' if t.flagged else 'flag', '?', 'Flag for follow-up: ' ~ t.description, t.flagged) }}
+    {% endif %}
   </div>
   {% endif %}
   {% endfor %}
@@ -111,6 +134,7 @@
   {% endif %}
   {% if continuation or resume_fields %}
   <button class="btn btn-outline-secondary load-more"
+          {% if continuation and continuation.startswith('/activity/views/') %}data-reopen-view="{{ continuation.partition('?')[0] }}"{% endif %}
           {% if resume_fields %}hx-post="/activity/resume" hx-vals='{{ resume_fields|tojson }}'
           {% else %}hx-get="{{ continuation }}"{% endif %}
           hx-target="this" hx-swap="outerHTML">Load more</button>

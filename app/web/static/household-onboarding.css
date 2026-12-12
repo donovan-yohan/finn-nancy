@@ -15,6 +15,10 @@
 .household-account-summary { color:var(--muted); margin-top:var(--space-2); }
 .household-binding { padding-block:var(--space-3); }
 .household-binding fieldset { display:grid; gap:var(--space-4); }
+.household-choice { display:grid; grid-template-columns:minmax(0,1fr); }
+.household-choice>.form-select { grid-area:2 / 1; min-width:0; background-position:right var(--space-3) center; }
+.household-selection { pointer-events:none; overflow-wrap:anywhere; }
+.household-choice>select:disabled+.household-selection { background-color:var(--surface); color:var(--muted); }
 .household-consent-body { max-width:640px; display:grid; gap:var(--space-4); }
 .household-consent-body .form-text { margin:0; }
 .household-no-banks { margin-top:var(--space-4); }

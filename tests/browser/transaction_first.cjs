@@ -142,8 +142,10 @@ async function savedViewJourney({cdp, visit, click, screenshot}) {
   };
   await liveSearch(canary+' 000', 1);
   assert.equal(await cdp.eval("document.querySelector('#opened-view')?.checkVisibility()||false"),false);
+  // Apply can post back to the same URL with the same live result count.
+  await cdp.eval('window.beforeApply = true');
   await click('#activity-filters .tx-toolbar button:not([formaction])');
-  await cdp.until("location.pathname==='/activity/filter' && document.readyState==='complete' && document.querySelectorAll('[data-activity-id]').length===1");
+  await cdp.until("!window.beforeApply && location.pathname==='/activity/filter' && document.readyState==='complete' && document.querySelectorAll('[data-activity-id]').length===1");
   await click('.activity-modes button[value=confirmed]');
   await cdp.until(selected('confirmed'));
   assert.deepEqual(await cdp.eval(allRows), []);
@@ -178,7 +180,7 @@ async function savedViewJourney({cdp, visit, click, screenshot}) {
   assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);
   await screenshot('transaction-first-private-review');
   await click('button[value=undo_wrong]');
-  await cdp.until("location.pathname==='/activity/review' && document.body.textContent.includes('Review saved.') && !document.querySelector('button[value=undo_wrong]')");
+  await cdp.until("location.pathname==='/activity/review' && document.readyState==='complete' && document.body.textContent.includes('Review saved.') && !document.querySelector('button[value=undo_wrong]')");
   assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);
   safe();
   const history = await cdp.call('Page.getNavigationHistory');

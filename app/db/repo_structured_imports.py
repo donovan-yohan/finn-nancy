@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from typing import Any
+from typing import Any, TypedDict
 
 
 TERMINAL_STATUSES = {"confirmed", "duplicate", "rejected"}
@@ -42,6 +42,87 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
 
 
+class PreviewFields(TypedDict):
+    account_id: int
+    adapter_id: str
+    adapter_version: str
+    mapping_version: str
+    mapping: dict[str, Any]
+    provider_identity_hash: str
+    account_last4: str
+    period_start_on: str
+    period_end_on: str
+    statement_issued_on: str
+    currency: str
+    opening_balance_cents: int | None
+    closing_balance_cents: int | None
+    manual_fields: list[str] | tuple[str, ...]
+    row_count: int
+    review_reasons: list[str] | tuple[str, ...]
+    diagnostics: list[dict[str, Any]] | tuple[dict[str, Any], ...]
+
+
+def _configuration(fields: PreviewFields) -> dict[str, Any]:
+    return {
+        **fields,
+        "account_id": int(fields["account_id"]),
+        "period_start_on": fields["period_start_on"] or None,
+        "period_end_on": fields["period_end_on"] or None,
+        "statement_issued_on": fields["statement_issued_on"] or None,
+        "manual_fields": sorted(set(fields["manual_fields"])),
+        "row_count": int(fields["row_count"]),
+    }
+
+
+def _fingerprint(configuration: dict[str, Any]) -> str:
+    return hashlib.sha256(_json(configuration).encode()).hexdigest()
+
+
+def preview_source(
+    conn: sqlite3.Connection, sha256: str, account_id: int, mapping: dict[str, str],
+) -> sqlite3.Row | None:
+    sources = conn.execute(
+        """SELECT id, storage_ref, original_name, mime_type FROM source_documents AS d
+           WHERE d.sha256=? AND EXISTS (
+               SELECT 1 FROM structured_statement_imports AS i
+               WHERE i.source_document_id=d.id AND i.source_sha256=d.sha256
+                 AND i.account_id=? AND i.mapping_json=?
+           ) LIMIT 2""",
+        (sha256, account_id, _json(mapping)),
+    ).fetchall()
+    if len(sources) > 1:
+        raise ValueError("ambiguous structured import source")
+    return sources[0] if sources else None
+
+
+def equivalent_preview(
+    conn: sqlite3.Connection, source_document_id: int, source_sha256: str,
+    fields: PreviewFields,
+) -> sqlite3.Row | None:
+    configuration = _configuration(fields)
+    # Same user choices can produce different fingerprints if the account or
+    # provider binding changed. Never choose between such attempts by recency.
+    matches = conn.execute(
+        """SELECT id, source_document_id, config_fingerprint
+           FROM structured_statement_imports
+           WHERE source_document_id=:document AND source_sha256=:sha256
+             AND account_id=:account_id AND adapter_id=:adapter_id
+             AND mapping_json=:mapping_json AND manual_fields_json=:manual_fields_json
+             AND period_start_on IS :period_start_on AND period_end_on IS :period_end_on
+             AND statement_issued_on IS :statement_issued_on
+             AND opening_balance_cents IS :opening_balance_cents
+             AND closing_balance_cents IS :closing_balance_cents LIMIT 2""",
+        {**configuration, "document": source_document_id, "sha256": source_sha256,
+         "mapping_json": _json(configuration["mapping"]),
+         "manual_fields_json": _json(configuration["manual_fields"])},
+    ).fetchall()
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0]["config_fingerprint"] != _fingerprint(configuration):
+        raise ValueError("ambiguous or changed structured import configuration")
+    return matches[0]
+
+
 def create_preview(
     conn: sqlite3.Connection,
     *,
@@ -68,28 +149,26 @@ def create_preview(
     actor: str,
 ) -> sqlite3.Row:
     latest = get_for_document(conn, source_document_id)
-    configuration = {
-        "account_id": int(account_id),
-        "adapter_id": adapter_id,
-        "adapter_version": adapter_version,
-        "mapping_version": mapping_version,
-        "mapping": mapping,
-        "provider_identity_hash": provider_identity_hash,
-        "account_last4": account_last4,
-        "period_start_on": period_start_on or None,
-        "period_end_on": period_end_on or None,
-        "statement_issued_on": statement_issued_on or None,
-        "currency": currency,
-        "opening_balance_cents": opening_balance_cents,
-        "closing_balance_cents": closing_balance_cents,
-        "manual_fields": sorted(set(manual_fields)),
-        "row_count": int(row_count),
-        "review_reasons": list(review_reasons),
-        "diagnostics": list(diagnostics),
-    }
-    config_fingerprint = hashlib.sha256(
-        _json(configuration).encode()
-    ).hexdigest()
+    fields = PreviewFields(
+        account_id=account_id,
+        adapter_id=adapter_id,
+        adapter_version=adapter_version,
+        mapping_version=mapping_version,
+        mapping=mapping,
+        provider_identity_hash=provider_identity_hash,
+        account_last4=account_last4,
+        period_start_on=period_start_on,
+        period_end_on=period_end_on,
+        statement_issued_on=statement_issued_on,
+        currency=currency,
+        opening_balance_cents=opening_balance_cents,
+        closing_balance_cents=closing_balance_cents,
+        manual_fields=manual_fields,
+        row_count=row_count,
+        review_reasons=review_reasons,
+        diagnostics=diagnostics,
+    )
+    config_fingerprint = _fingerprint(_configuration(fields))
     existing = conn.execute(
         """SELECT * FROM structured_statement_imports
            WHERE source_document_id=? AND config_fingerprint=?""",

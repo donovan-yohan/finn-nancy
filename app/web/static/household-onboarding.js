@@ -122,6 +122,14 @@
     }
     const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
     function initialize() {
+      // Native selects own focus and input, but their closed labels cannot wrap.
+      for (const select of all('.household-binding select')) {
+        const label = doc.createElement('span');
+        label.className = 'form-select household-selection';
+        label.setAttribute('aria-hidden', 'true');
+        select.parentElement.classList.add('household-choice');
+        select.after(label);
+      }
       for (const form of all('form[data-form]')) {
         baselines.set(form, values(form));
         if (form.dataset.revision !== undefined) form.dataset.baselineRevision = form.dataset.revision;
@@ -130,6 +138,9 @@
     }
     function updateForm(form) {
       if (form.dataset.form !== 'binding') return;
+      for (const label of all('.household-selection', form)) {
+        label.textContent = label.previousElementSibling.selectedOptions[0]?.label ?? '';
+      }
       const creating = form.elements.account_id.value === 'new';
       const group = form.querySelector('[data-new-account]');
       group.hidden = !creating;

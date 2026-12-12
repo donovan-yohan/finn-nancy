@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import policy_date %}
 {% block title %}Manage · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
@@ -12,6 +13,7 @@
 </header>
 
 <div class="manage-settings">
+  {% if read_only %}<p class="manage-context">Manage is read-only.</p>{% endif %}
   <section class="manage-group" id="capture-privacy" aria-labelledby="capture-privacy-title">
     <header class="manage-proposal-head"><h2 id="capture-privacy-title">Capture transports</h2><span class="fn-muted">{{ 'strict-local on' if strict_local_mode else 'third-party opt-in allowed' }}</span></header>
     <p class="fn-muted manage-context">Third-party routes require acceptance of their current disclosure. Strict-local mode overrides consent.</p>
@@ -23,7 +25,9 @@
         {% if transport.classification == 'third_party' %}
         <p class="manage-context" aria-live="polite">{% if strict_local_mode %}Blocked by strict-local mode.{% elif not transport.consented %}Policy blocked until the current disclosure is accepted.{% elif not transport.configured %}Allowed by consent, but Telegram credentials are incomplete.{% elif transport.running %}Allowed, configured, and running.{% else %}Allowed and configured; the poller is starting or paused.{% endif %}</p>
         {% endif %}
-        {% if transport.channel == 'telegram' %}
+        {% if transport.channel == 'telegram' and read_only %}
+        <p class="fn-muted">{{ 'Telegram consent recorded.' if transport.consented else 'No current Telegram consent.' }}</p>
+        {% elif transport.channel == 'telegram' %}
         <form method="post" action="/manage/capture-transports/telegram" class="fn-editor manage-editor">
           {% if transport.consented %}
           <input type="hidden" name="decision" value="revoked">
@@ -58,6 +62,11 @@
     {% for a in accounts %}
     <details class="fn-disclosure manage-record">
       <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ a.institution }} · {{ a.kind }} · {{ 'Active' if a.is_active else 'Inactive' }} · Ledger #{{ a.id }}</span></summary>
+      {% if read_only %}
+      <p class="manage-context">External reference: {{ a.external_ref or 'None' }}</p>
+      {% set opening = openings.get(a.id) %}
+      <p class="manage-context">Opening balance: {% if opening %}{{ opening.amount_cents | money }} {{ a.currency }} on {{ opening.posted_on }}{% else %}Not set{% endif %}</p>
+      {% else %}
       <form id="acct-{{ a.id }}" action="/manage/accounts/{{ a.id }}" method="post" class="fn-editor manage-editor">
         <div class="manage-fields">
           <div class="fn-field"><label class="form-label" for="account-name-{{ a.id }}">Name</label><input class="form-control" id="account-name-{{ a.id }}" form="acct-{{ a.id }}" name="name" value="{{ a.name }}" required></div>
@@ -76,8 +85,10 @@
         </div>
         <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Set opening balance</button></div>
       </form>
+      {% endif %}
     </details>
     {% endfor %}
+    {% if not read_only %}
     <details class="fn-disclosure manage-record">
       <summary>New account</summary>
       <form action="/manage/accounts" method="post" class="fn-editor manage-editor">
@@ -90,22 +101,23 @@
         <div class="fn-actions"><button class="btn btn-primary" type="submit">Add account</button></div>
       </form>
     </details>
+    {% endif %}
   </details>
 
   <details class="fn-disclosure manage-group" id="statement-policies">
     <summary><h2>Account statement policies</h2></summary>
-    <p class="fn-muted manage-context">{% if can_edit_policy %}Saving appends a prospective policy version; already prepared months keep their audited snapshot.{% else %}Statement policies are read-only.{% endif %}</p>
+    <p class="fn-muted manage-context">{% if can_edit_policy %}This won’t change requirements for months already prepared.{% else %}Statement policies are read-only.{% endif %}</p>
     {% for a in accounts %}
     {% set p = statement_policies.get(a.id) %}
     {% set latest = latest_statement_policies.get(a.id) %}
     <details class="fn-disclosure manage-record">
-      <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></summary>
-      {% if p %}<p class="fn-muted manage-context">Current for {{ statement_effective_month }}: {{ p.configuration_state }}{% if p.requirement_mode %} · {{ p.requirement_mode }}{% endif %}{% if p.cadence %} · {{ p.cadence }}{% endif %}</p>{% endif %}
-      {% if latest and latest.effective_from_month > statement_effective_month %}<p class="fn-muted manage-context">Future from {{ latest.effective_from_month }}: {{ latest.configuration_state }}{% if latest.requirement_mode %} · {{ latest.requirement_mode }}{% endif %}{% if latest.cadence %} · {{ latest.cadence }}{% endif %}</p>{% endif %}
+      <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></summary>
+      {% if p %}<p class="fn-muted manage-context">Current for {{ statement_effective_month }}: {{ p.configuration_state }}{% if p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p.cadence %} · {{ p.cadence }}{% endif %}</p>{% endif %}
+      {% if latest and latest.effective_from_month > statement_effective_month %}<p class="fn-muted manage-context">Future from {{ latest.effective_from_month }}: {{ latest.configuration_state }}{% if latest.requirement_mode %} · {{ latest.requirement_mode | replace('_', ' ') }}{% endif %}{% if latest.cadence %} · {{ latest.cadence }}{% endif %}</p>{% endif %}
       {% if can_edit_policy %}
       {% include "_statement_policy_form.html" %}
       {% elif p %}
-      <p class="fn-muted manage-context">Effective from {{ p.effective_from_month }}{% if p.anchor_month %} · anchor month {{ p.anchor_month }}{% endif %}{% if p.active_from %} · active from {{ p.active_from }}{% endif %}{% if p.active_to %} · active to {{ p.active_to }}{% endif %}</p>
+      <p class="fn-muted manage-context">{{ policy_date(p) }}{% if p.anchor_month %} · anchor month {{ p.anchor_month }}{% endif %}{% if p.active_from %} · active from {{ p.active_from }}{% endif %}{% if p.active_to %} · active to {{ p.active_to }}{% endif %}</p>
       {% endif %}
     </details>
     {% endfor %}
@@ -113,14 +125,27 @@
 
   <details class="fn-disclosure manage-group" id="cardholders">
     <summary><h2>Cardholders</h2>{% if unnamed_card_count %}<span class="fn-muted">{{ unnamed_card_count }} unnamed</span>{% endif %}</summary>
-    <p class="fn-muted manage-context">Name each card to report its statement spending under the right person.</p>
+    <p class="fn-muted manage-context">An account-specific name takes precedence over the household default.</p>
     {% if card_holders %}
     <div class="table-responsive manage-table-wrap" role="region" tabindex="0" aria-label="Cardholders"><table class="table manage-table">
       <thead><tr><th scope="col">Card</th><th scope="col">Name</th><th scope="col">Account</th><th scope="col">First seen</th><th scope="col">Status</th></tr></thead>
       <tbody>{% for card in card_holders %}<tr>
         <th scope="row">••{{ card.card_last4 }}</th>
-        <td><form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="manage-inline-editor"><div class="fn-field"><label class="form-label" for="card-name-{{ card.card_last4 }}">Name for card ending {{ card.card_last4 }}</label><input class="form-control" id="card-name-{{ card.card_last4 }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card" aria-label="Name for card ending {{ card.card_last4 }}"></div><button class="btn btn-outline-secondary" type="submit">Save name</button></form></td>
-        <td>{{ card.account_name or 'Any account' }}</td><td>{{ card.first_seen_at }}</td><td>{{ 'Unnamed' if not card.is_named else 'Named' }}</td>
+        {% set scope = 'Household default' if card.account_id is none else card.account_name ~ ' · Ledger #' ~ card.account_id %}
+        <td>
+          {% if read_only %}{{ card.display_name or 'Unnamed card' }}{% else %}
+          <form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="manage-inline-editor">
+            <input type="hidden" name="cardholder_id" value="{{ card.id }}">
+            <input type="hidden" name="account_id" value="{{ '' if card.account_id is none else card.account_id }}">
+            <div class="fn-field">
+              <label class="form-label" for="card-name-{{ card.id }}">Name for card ending {{ card.card_last4 }} <span class="visually-hidden">({{ scope }})</span></label>
+              <input class="form-control" id="card-name-{{ card.id }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card">
+            </div>
+            <button class="btn btn-outline-secondary" type="submit">Save name</button>
+          </form>
+          {% endif %}
+        </td>
+        <td>{{ scope }}</td><td>{{ card.first_seen_at }}</td><td>{{ 'Unnamed' if not card.is_named else 'Named' }}</td>
       </tr>{% endfor %}</tbody>
     </table></div>
     {% if unnamed_card_count %}<p class="fn-muted manage-context">{{ unnamed_card_count }} card{{ '' if unnamed_card_count == 1 else 's' }} without a name. Spending still reports under a placeholder; nothing is blocked.</p>{% endif %}
@@ -132,6 +157,9 @@
     {% for c in categories %}
     <details class="fn-disclosure manage-record manage-category">
       <summary><span class="manage-color" style="background: {{ c.color }}" aria-hidden="true"></span><strong>{{ c.name }}</strong><span class="fn-muted">{{ c.kind }} · {{ c.brand_owner }}</span></summary>
+      {% if read_only %}
+      <p class="manage-context">Color: {{ c.color }}</p>
+      {% else %}
       <form id="cat-{{ c.id }}" action="/manage/categories/{{ c.id }}" method="post" class="fn-editor manage-editor">
         <div class="manage-fields">
           <div class="fn-field manage-wide"><label class="form-label" for="category-name-{{ c.id }}">Name</label><input class="form-control" id="category-name-{{ c.id }}" form="cat-{{ c.id }}" name="name" value="{{ c.name }}" required></div>
@@ -140,8 +168,10 @@
         </div>
         <div class="fn-actions"><button class="btn btn-primary" type="submit">Save category</button></div>
       </form>
+      {% endif %}
     </details>
     {% endfor %}
+    {% if not read_only %}
     <details class="fn-disclosure manage-record manage-category">
       <summary>New category</summary>
       <form action="/manage/categories" method="post" class="fn-editor manage-editor">
@@ -154,6 +184,7 @@
         <div class="fn-actions"><button class="btn btn-primary" type="submit">Add category</button></div>
       </form>
     </details>
+    {% endif %}
   </details>
 
 

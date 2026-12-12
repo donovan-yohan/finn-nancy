@@ -73,16 +73,31 @@
     <h2 id="late-receipts-title">Late receipts</h2>
 
     {% for r in receipts %}
-    <form class="banking-receipt fn-editor" data-extraction="{{ r.extraction_id }}">
+    <article>
       <h3>{{ r.merchant }} · {{ r.amount_cents|money }}</h3>
-      <p>{{ r.posted_on }} · <a href="/review/doc/{{ r.document_id }}/file">View receipt</a></p>
-      <div class="fn-field"><label class="form-label" for="receipt-transaction-{{ r.extraction_id }}">Attach to existing purchase</label><select class="form-select" id="receipt-transaction-{{ r.extraction_id }}" name="transaction_id" required><option value="">Choose reviewed transaction</option>{% for t in r.candidates %}<option value="{{ t.id }}">{{ t.posted_on }} · {{ t.counterparty or t.description }} · Ledger {{ t.account_id }} · {{ t.id }}</option>{% endfor %}</select></div>
-      <div class="fn-field"><label class="form-label" for="receipt-reason-{{ r.extraction_id }}">Reason</label><textarea class="form-control" id="receipt-reason-{{ r.extraction_id }}" name="reason" required maxlength="500" rows="3"></textarea></div>
-      <div class="fn-actions"><button class="btn btn-primary" type="submit">Attach receipt evidence</button></div>
-    </form>
+      <p>{{ r.posted_on }} · <a href="{{ r.original_href }}">View receipt</a></p>
+      {% for t in r.candidates if not t.can_attach %}
+      <p class="fn-muted">{{ t.posted_on }} · {{ t.counterparty or t.description }} · Ledger {{ t.account_id }} · {{ t.id }} · {{ 'Closed period' if t.period_locked else 'Attachment unavailable' }}</p>
+      {% endfor %}
+      {% set choices = r.candidates|selectattr('can_attach')|list %}
+      {% if choices %}
+      <div class="fn-muted" data-receipt-matches>
+        {% for t in choices %}<p>{{ t.posted_on }} · {{ t.counterparty or t.description }} · Ledger {{ t.account_id }} · {{ t.id }} · Attachment unavailable</p>{% endfor %}
+      </div>
+      {% endif %}
+      {% if receipt_origin and choices %}
+      <template data-receipt-origin="{{ receipt_origin }}">
+      <form class="banking-receipt fn-editor" data-extraction="{{ r.extraction_id }}" data-receipt-token="{{ r.receipt_token }}">
+        <div class="fn-field"><label class="form-label" for="receipt-transaction-{{ r.extraction_id }}">Attach to existing purchase</label><select class="form-select" id="receipt-transaction-{{ r.extraction_id }}" name="transaction_id" required><option value="">Choose reviewed transaction</option>{% for t in choices %}<option value="{{ t.id }}">{{ t.posted_on }} · {{ t.counterparty or t.description }} · Ledger {{ t.account_id }} · {{ t.id }}</option>{% endfor %}</select></div>
+        <div class="fn-field"><label class="form-label" for="receipt-reason-{{ r.extraction_id }}">Reason</label><textarea class="form-control" id="receipt-reason-{{ r.extraction_id }}" name="reason" required maxlength="500" rows="3"></textarea></div>
+        <div class="fn-actions"><button class="btn btn-primary" type="submit">Attach receipt evidence</button></div>
+      </form>
+      </template>
+      {% endif %}
+    </article>
     {% endfor %}
   </section>
   {% endif %}
 </section>
 {% endblock %}
-{% block scripts %}{{ super() }}<script defer src="/static/banking.js"></script>{% endblock %}
+{% block scripts %}{{ super() }}<script defer src="{{ banking_script }}"></script>{% endblock %}

@@ -15,7 +15,7 @@ from .descriptor_normalization import DescriptorNormalizationError
 from .engine import promote_from_line
 
 
-def _get_line(conn: sqlite3.Connection, line_id: int) -> sqlite3.Row:
+def _get_line(conn: sqlite3.Connection, line_id: int, *, booking: bool) -> sqlite3.Row:
     row = conn.execute(
         """SELECT * FROM statement_lines
            WHERE id=? AND review_disposition='active'""",
@@ -23,6 +23,8 @@ def _get_line(conn: sqlite3.Connection, line_id: int) -> sqlite3.Row:
     ).fetchone()
     if row is None:
         raise ValueError("statement line is unavailable for reconciliation")
+    if booking and row["is_pending"]:
+        raise ValueError("pending statement lines cannot be booked")
     return row
 
 
@@ -75,7 +77,7 @@ def _latest_manual_match_event_id(
 
 def confirm_match(conn: sqlite3.Connection, line_id: int, transaction_id: int) -> None:
     """Manually pair a line and transaction and record merchant evidence only."""
-    line = _get_line(conn, line_id)
+    line = _get_line(conn, line_id, booking=True)
     txn = conn.execute("SELECT * FROM transactions WHERE id=?", (transaction_id,)).fetchone()
     already_claimed = conn.execute(
         """SELECT 1 FROM statement_lines
@@ -128,7 +130,7 @@ def confirm_match(conn: sqlite3.Connection, line_id: int, transaction_id: int) -
 
 
 def promote_line(conn: sqlite3.Connection, line_id: int) -> int | None:
-    line = _get_line(conn, line_id)
+    line = _get_line(conn, line_id, booking=True)
     transaction_id = promote_from_line(conn, line)
     _sync_line_expectation(
         conn,
@@ -139,7 +141,7 @@ def promote_line(conn: sqlite3.Connection, line_id: int) -> int | None:
 
 
 def ignore_line(conn: sqlite3.Connection, line_id: int) -> None:
-    line = _get_line(conn, line_id)
+    line = _get_line(conn, line_id, booking=False)
     repo_statements.set_match(conn, line_id, status="ignored", rationale="manually ignored")
     _sync_line_expectation(
         conn,

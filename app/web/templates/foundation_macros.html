@@ -1,4 +1,12 @@
 {# Shared state-in/native-action-out foundation compositions. No feature I/O. #}
+{% macro original_label(original, originals, shortcut=false) -%}
+  {% set repeated = originals | selectattr('kind', 'equalto', original.kind) | list | length > 1 -%}
+  {% set name = original.original_name or 'Unnamed original' -%}
+  {{ original.kind | capitalize }}{% if shortcut %} original{% endif %}
+  {%- if shortcut and not repeated %}<span class="visually-hidden">: {{ name }}</span>
+  {%- else %}: {{ name }}{% if repeated %} (#{{ original.id }}){% endif %}{% endif -%}
+{%- endmacro %}
+
 {% macro page_header(title) -%}
 <header class="fn-page-head"><h1>{{ title }}</h1>{% if caller is defined %}<div class="fn-actions">{{ caller() }}</div>{% endif %}</header>
 {%- endmacro %}
@@ -26,4 +34,21 @@
 {# A quiet, native role handoff; the role describes the destination, not its parent. #}
 {% macro role_link(label, href, role, context='') -%}
 <a{% if role in ('finn', 'nancy') %} class="fn-link-{{ role }}"{% endif %} href="{{ href }}"{% if context %} aria-label="{{ label }} for {{ context }}"{% endif %}>{{ label }}</a>
+{%- endmacro %}
+
+{% macro policy_date(policy) -%}
+  {%- if not policy or (policy.effective_from_month == '0001-01' and policy.created_by in ('system:account-create', 'migration:030')) -%}
+    No effective date set
+  {%- else -%}
+    Effective from {{ policy.effective_from_month }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro close_reason(item) -%}
+  {%- if item.exception_type == 'unresolved_line' and item.subject_kind == 'statement_line'
+        and item.reason == 'statement line ' ~ item.subject_id ~ ' is needs_review and cannot support a closed ledger' -%}
+    Statement line {{ item.subject_id }} needs review
+  {%- else -%}
+    {{ item.reason }}
+  {%- endif -%}
 {%- endmacro %}

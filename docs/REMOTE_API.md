@@ -26,7 +26,7 @@ fn api POST /actions/12/revert --form
 
 ## Discover a task
 
-The version 3 guide includes a `workflows` object. For example, run
+Guides from version 3 include a `workflows` object. For example, run
 `fn api GET /api/help | jq '.data.workflows.compare_months'`. Each entry
 provides a first read (`start`), a map of method and path to instructions
 (`operations`), and the result to check (`verify`). `handoff` names steps
@@ -39,6 +39,56 @@ use a direct HTTP client on the configured origin. Some existing forms still
 return HTML. Inspect the current choices and revision before submitting those
 forms. A route in this index is not a promise of a JSON response, permission
 to write, or proof that a provider is enabled.
+
+Guide version 5 adds record-specific checks for [balance adjustments](RECONCILIATION_API.md),
+[category suggestion jobs](BACKLOG_API.md) and [email alerts](EMAIL_ALERTS.md).
+For [goal plan changes](GOALS_API.md), submit only the offered `plan_forms`
+with their `plan_revision`. Check each operation's instructions for the body
+format. A workflow can include both JSON requests and form submissions.
+
+### Choose an account and import a statement
+
+Use [Manage](MANAGE_API.md) at `GET /api/manage?month=YYYY-MM` to check the
+account, effective statement policy, and prepared requirement. When naming a
+card, match the row ID and account as well as the last four digits.
+
+For CSV, OFX, or QFX, start with [structured imports](STRUCTURED_IMPORT_API.md)
+at `GET /api/structured-imports`. Preview stores the original. Keep the import
+ID from the redirect and check that exact preview before confirming. Use Upload
+for PDFs. Neither upload nor statement staging creates a ledger entry.
+
+### Review an upload and close the month
+
+1. Follow the [capture acknowledgement](CAPTURE_API.md) to the exact
+   [document review](REVIEW_API.md). Use `GET /api/review` for pending work.
+2. Use `GET /api/reconcile/decisions?month=YYYY-MM` for [statement decisions](RECONCILIATION_API.md).
+   Verify the chosen line with its `readback` URL after each form submission.
+3. Read [Close](CLOSE_API.md) at `GET /api/close/{month}`. Review the scope,
+   required evidence, and confirmations before submitting an authorized action.
+
+### Manage household choices over JSON
+
+Look for these task IDs in `data.workflows` on the connected server:
+
+| Task | First read | Reference |
+| --- | --- | --- |
+| `saved_views` | `GET /api/activity/views` | [Search privately or save and reopen shared filters](API_SAVED_VIEWS.md) |
+| `planning` | `GET /api/category-targets` | [Review spending and plan a one-month target](API_CATEGORY_TARGETS.md) |
+| `account_groups` | `GET /api/account-groups` | [Manage group membership and inspect statement balances](ACCOUNT_GROUPS_API.md) |
+
+Use the JSON paths from the served workflow. These POSTs require a single
+`application/json` object of at most 16,384 bytes without query parameters or
+duplicate fields. `413` indicates an oversized body and `415` an unsupported
+media type. A successful preview is not a saved change.
+
+For [Processing and Approvals](QUEUES_API.md), start at `GET /api/queues/processing`
+or `GET /api/queues/approvals`. Check each detail before acting. These queues
+use form decisions, not JSON commands. An edited approval needs separate
+authorization even when it uses the same URL as an unchanged approval.
+
+For [Insights](INSIGHTS_API.md), use `GET /api/insights?month=YYYY-MM`.
+Read existing text through `GET /api/insights/summary?month=YYYY-MM`.
+Neither read sends a digest to the inference endpoint.
 
 ### Compare two closed months
 
@@ -63,9 +113,13 @@ replacement snapshot silently. Neither request changes the ledger.
 
 ## Send requests
 
+Use direct HTTP for [receipt uploads and retries](CAPTURE_API.md) and
+[Activity original downloads](ACTIVITY_ORIGINALS_API.md). The CLI does not
+preserve binary payloads.
+
 For first-time bank history against an existing ledger, use [Initial history reconciliation](INITIAL_RECONCILIATION.md). It covers mapping, staged overlap decisions, ambiguous/legacy-only history and category apply/report/undo without direct SQL writes.
 
-`--data FILE` reads one JSON object, bounded to 1,000,000 input bytes. `--data -` reads it from stdin. Normal mode sends JSON without changing explicit booleans or nulls. `--form` sends scalar fields using the frontend's form encoding; null fields are omitted and nested objects/arrays are refused. Use each route's actual field names and current fingerprint/operation key. This generic client does not invent a second financial writer or bypass route validation.
+`--data FILE` reads one JSON object, bounded to 1,000,000 input bytes. `--data -` reads it from stdin. The client rejects repeated field names, including nested fields, before sending anything. Normal mode sends JSON without changing explicit booleans or nulls. `--form` sends scalar fields using the frontend's form encoding; null fields are omitted and nested objects/arrays are refused. Use each route's actual field names and current fingerprint/operation key. This generic client does not invent a second financial writer or bypass route validation.
 
 ## Activity and follow-up
 
@@ -104,6 +158,54 @@ remain visible, but browser review is read-only. A validated bearer retains its
 normal authority. Plaid's private purchase marker alone is not enough: without
 an independently supplied merchant or trustworthy local classification, the
 row stays visible but does not contribute.
+
+### Record a transaction
+
+Check `GET /api/finance/transactions` for a prior booking. Choose an active
+account from `GET /api/manage`, a category from `GET /api/finance/categories`,
+and a flow from `GET /api/activity/views` (`flow_kinds`). Stop if the choice
+is ambiguous. Do not infer flow from the sign.
+
+Send JSON to `POST /api/transactions` with `posted_on`, `description`,
+`account_id`, signed `amount_cents`, `flow_kind`, and a stable `external_id`.
+Send the category name as `category`. Unknown fields, including the form
+field `category_id`, return `422`. Missing or unmatched names still fall back
+to Uncategorized. Check `category_fallback`, then verify the account, category,
+and signed split at `GET /api/finance/transactions/{transaction_id}`. Never
+repeat an uncertain request with a new `external_id`.
+
+With `READ_ONLY=true`, `POST /api/transactions` and `POST /api/ingest` return
+`403`. The MCP server omits write tools, and the shared writers refuse held
+calls. Neither a bearer nor an advertised tool grants permission to write.
+
+### Verify a transaction edit
+
+`GET /api/finance/transactions/{transaction_id}` returns `edit.href`, `edit.fields`
+and `edit.blocked_by` alongside the transaction and splits. This describes the
+ordinary editor, not authority to change the ledger. Proposal-only clients
+still use category proposals. Stop if the link is null or the month is closed.
+
+Use the complete `edit.href`, including `txn_pin`. The pin identifies the
+transaction and splits you inspected. For an explicitly authorized deletion,
+change only the last path segment from `edit` to `delete`. Keep the query.
+An ID alone cannot protect against a replaced or edited transaction. On
+`409`, reread and reassess instead of retrying with a new pin.
+
+For an authorized correction use `fn api POST` with `--form --data -`. Send
+`posted_on`, `description`, `counterparty` and `notes`. Preserve their current
+values unless changing them. An opening entry or multi-split transaction only
+offers those four fields. When offered, submit `amount` in signed major units
+and `category_id` together. Omit `flow_kind` unless changing it explicitly.
+The form does not check `state_digest`. Check the current state before acting,
+then read the transaction again and verify the date, text, signed amount, flow
+and each split. A redirect alone is not confirmation. Never retry blindly.
+
+## Planning and funding
+
+Use [Budget](BUDGET_API.md) for the usual category amount and selected
+month’s actual spending. [Goals](GOALS_API.md) covers linked transactions,
+funding previews, and applying a reviewed allocation. Neither replaces
+ledger reconciliation or month-end signoff.
 
 ## Output and retries
 

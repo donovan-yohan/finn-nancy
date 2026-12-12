@@ -103,7 +103,7 @@ def statement_source(request: Request, document_id: int):
     # placeholder.
     cards = [s["card_last4"] for s in sections if s["card_last4"]]
     settings = get_settings()
-    if cards:
+    if cards and not settings.read_only:
         with engine.write_tx(settings.db_path) as conn:
             for card in cards:
                 repo_card_holders.observe(conn, card)

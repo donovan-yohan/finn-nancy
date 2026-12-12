@@ -15,7 +15,7 @@ from typing import Literal, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from ..config import Settings, get_settings
-from ..db import engine, repo_rogers_alerts as repo
+from ..db import engine, repo_period_policy, repo_rogers_alerts as repo
 from .client import BankingError
 from .rogers_imap import BoundedIMAP, fetch_message, search_uids
 from .rogers_message import (
@@ -298,6 +298,35 @@ class RogersMailbox:
         return {'rows': rows[:repo.PAGE_SIZE], 'older': rows[repo.PAGE_SIZE - 1]['id'] if len(rows) > repo.PAGE_SIZE else None,
                 'outcome': 'paused' if paused else ('setup_required' if not scopes else self.outcome),
                 'writable': not settings.read_only, **counts}
+
+    def review_page(self, scope='all', before_id=None, *, alert_id=None, expected_review_id=None):
+        """Retained household evidence. Only current source mappings authorize confirmation."""
+        settings = self.settings()
+        scopes = self._scopes(settings)
+        with engine.read_conn(settings.db_path) as conn:
+            conn.execute('BEGIN')
+            rows = repo.list_alerts(conn, None, {}, before_id, scopes=scopes, scope=scope, alert_id=alert_id)
+            locked = repo_period_policy.locked_months(conn)
+            items = []
+            for row in rows[:repo.PAGE_SIZE]:
+                item = {key: row[key] for key in (
+                    'id', 'authorized_on', 'amount_cents', 'currency', 'merchant', 'suggested_account_id',
+                    'suggested_account', 'review_id', 'previous_id', 'decision', 'reviewed_account_id',
+                    'reviewed_account', 'reason')}
+                item['detail_href'] = f"/api/bank-feed/alerts/{row['id']}"
+                item['expected_review_id'] = row['review_id'] or 0
+                item['read_only'] = settings.read_only
+                item['period_locked'] = row['authorized_on'][:7] in locked
+                item['actions'] = []
+                if not settings.read_only and not item['period_locked']:
+                    if row['suggested_account_id'] is not None:
+                        item['actions'].append('confirm')
+                    item['actions'].append('dismiss')
+                if expected_review_id is not None:
+                    item['review_at_revision'] = repo.review_at_revision(conn, row['id'], expected_review_id)
+                items.append(item)
+        return {'scope': scope, 'read_only': settings.read_only, 'rows': items,
+                'next_before_id': items[-1]['id'] if len(rows) > repo.PAGE_SIZE else None}
 
     def decide(self, alert_id, **body):
         settings = self.settings()

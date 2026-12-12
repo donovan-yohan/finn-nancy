@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 from ..db import repo_close_inbox, repo_statement_expectations
-from ..reconcile import assertions
+from ..reconcile import adjust
 from . import anomaly, checklist, summary
 
 
@@ -369,28 +369,38 @@ def _assertion_exceptions(
     conn: sqlite3.Connection,
     month: str,
 ) -> list[dict[str, Any]]:
-    items = [
-        _item(
-            "unexplained_balance_delta",
+    items = []
+    for review in adjust.scan_adjustment_reviews(conn, month=month):
+        check = review.check
+        gap = check.status == "tie"
+        href = f"/recon?month={month}#balance-assertions"
+        affected = {
+            "assertion_id": check.assertion_id,
+            "account_id": check.account_id,
+            "asof_date": check.asof_date,
+        }
+        evidence = {
+            "asserted_cents": check.asserted_cents,
+            "ledger_cents": check.ledger_cents,
+            "delta_cents": check.delta_cents,
+            "statement_period": check.statement_period,
+        }
+        if gap:
+            evidence.update(blocked_by=review.blocked_by, evidence_fingerprint=review.fingerprint)
+            if check.source_document_id is not None:
+                affected["source_document_id"] = check.source_document_id
+                href = (f"/review/statement/{check.source_document_id}" if review.statement_evidence
+                        else f"/review?document_id={check.source_document_id}")
+        items.append(_item(
+            "evidence_gap" if gap else "unexplained_balance_delta",
             subject_kind="balance_assertion",
             subject_id=check.assertion_id,
             reason=check.detail,
-            resolution_href=f"/recon?month={month}#balance-assertions",
-            amount_cents=int(check.delta_cents),
-            affected_ids={
-                "assertion_id": check.assertion_id,
-                "account_id": check.account_id,
-                "asof_date": check.asof_date,
-            },
-            evidence={
-                "asserted_cents": check.asserted_cents,
-                "ledger_cents": check.ledger_cents,
-                "delta_cents": check.delta_cents,
-                "statement_period": check.statement_period,
-            },
-        )
-        for check in assertions.scan_assertion_exceptions(conn, month=month)
-    ]
+            resolution_href=href,
+            amount_cents=check.delta_cents,
+            affected_ids=affected,
+            evidence=evidence,
+        ))
 
     missing = conn.execute(
         """SELECT
@@ -456,7 +466,7 @@ def _manual_adjustment_exceptions(
     month: str,
 ) -> list[dict[str, Any]]:
     rows = conn.execute(
-        """SELECT id, posted_on, amount_cents, description, notes
+        """SELECT id, account_id, source, external_id, posted_on, amount_cents, description, notes
            FROM transactions
            WHERE flow_kind='adjustment'
              AND posted_on >= ?
@@ -483,6 +493,7 @@ def _manual_adjustment_exceptions(
             },
         )
         for row in rows
+        if not adjust.is_retired_adjustment(conn, row)
     ]
 
 

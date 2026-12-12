@@ -66,7 +66,7 @@ def test_manage_renders_separate_statement_policy_controls(app_env):
     response = _client().get("/manage")
     assert response.status_code == 200
     assert "Account statement policies" in response.text
-    assert "already prepared months keep their audited snapshot" in response.text
+    assert "This won’t change requirements for months already prepared." in response.text
     assert 'action="/manage/accounts/3/statement-policy"' in response.text
     assert 'name="effective_from_month"' in response.text
     assert 'name="active_from"' in response.text
@@ -198,7 +198,7 @@ def test_manage_uses_current_policy_and_labels_future_version(app_env):
     assert response.status_code == 200
     assert f"Current for {current_month}: configured" in response.text
     assert re.search(
-        rf"Future from {future_month}: configured\s*· no_statement\s*· none",
+        rf"Future from {future_month}: configured\s*· no statement\s*· none",
         response.text,
     )
     assert re.search(

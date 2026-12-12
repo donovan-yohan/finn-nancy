@@ -40,7 +40,7 @@ def test_named_policy_navigation_is_read_only(app_env, web, account, month, name
     before = snapshot(app_env)
     page = document(web.get(blocker_link(web, month, account)))
     assert name in one(page, "h1", id="policy-review").text
-    assert f"Policy for {month}: unconfigured" in page.text
+    assert f"Policy for {month}: unconfigured · Effective from 2026-05" in page.text
     form = one(page, "form", method="post")
     assert form.attrs["action"] == f"/manage/accounts/{account}/statement-policy?month={month}"
     assert one(form, "input", name="effective_from_month").attrs.get("value", "") == ""
@@ -104,6 +104,26 @@ def test_read_only_policy_views_keep_policy_without_editors(app_env, web, monkey
     assert snapshot(app_env) == before
 
 
+def test_initial_policy_has_no_household_effective_date(app_env, web, monkeypatch):
+    with engine.write_tx(app_env) as conn:
+        account = conn.execute(
+            "INSERT INTO accounts(name, kind, currency) VALUES ('New savings', 'savings', 'CAD')"
+        ).lastrowid
+        assert account is not None
+        policy = policies.policy_for_month(conn, account, "2026-06")
+        assert policy is not None and policy["effective_from_month"] == "0001-01"
+    before = snapshot(app_env)
+    page = document(web.get(blocker_link(web, "2026-06", account)))
+    assert "Policy for 2026-06: unconfigured · No effective date set" in page.text
+    assert "0001-01" not in page.text
+    assert one(page, "input", name="effective_from_month").attrs["value"] == ""
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    group = one(document(web.get("/manage")), id="statement-policies")
+    assert "No effective date set" in group.text and "0001-01" not in group.text
+    assert snapshot(app_env) == before
+
+
 def test_stale_link_shows_applicable_policy_and_returns_to_account(app_env, web):
     link = blocker_link(web, "2026-06", 2)
     with engine.write_tx(app_env) as conn:
@@ -151,7 +171,7 @@ def test_prepared_requirement_is_not_replaced_by_a_new_applicable_policy(app_env
                                cadence="monthly", actor="fixture", reason="generated")
     before = snapshot(app_env)
     page = document(web.get(blocker_link(web, "2026-06", 1)))
-    assert "Policy for 2026-06: configured · required · monthly · effective from 2026-06" in page.text
+    assert "Policy for 2026-06: configured · required · monthly · Effective from 2026-06" in page.text
     assert "Prepared requirement for 2026-06: unconfigured" in page.text
     assert one(page, "input", name="effective_from_month").attrs.get("value", "") == ""
     assert snapshot(app_env) == before

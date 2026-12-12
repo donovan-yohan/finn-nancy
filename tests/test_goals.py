@@ -67,6 +67,7 @@ def _expense(
     amount_cents: int,
     external_id: str,
     merchant: str = "Goal Merchant",
+    flow_kind: str = "purchase",
 ) -> int:
     txn_id = repo_ledger.insert_transaction(
         conn,
@@ -79,7 +80,7 @@ def _expense(
         external_id=external_id,
         source_document_id=None,
         source_confidence=1.0,
-        flow_kind="purchase",
+        flow_kind=flow_kind,
     )
     assert txn_id is not None
     repo_ledger.insert_split(
@@ -173,6 +174,11 @@ def _insert_goal(
     )
 
 
+def _apply_current(conn, month):
+    preview = repo_goals.funding_preview(conn, month)
+    return repo_goals.close_month(conn, month, expected_preview=preview["fingerprint"])
+
+
 def _ledger_rows(conn, goal_id: int) -> list[tuple[str, int, int]]:
     return [
         (row["month"], row["planned_cents"], row["actual_cents"])
@@ -254,7 +260,7 @@ def test_close_month_respects_start_month_window_and_review_rows(empty_db):
             monthly_contribution_cents=5_000,
             priority=2,
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
 
     with engine.read_conn(empty_db) as conn:
         assert _ledger_detail(conn, future, "2026-07") is None
@@ -277,7 +283,7 @@ def test_close_month_is_deterministic_and_idempotent(empty_db):
             monthly_contribution_cents=7_000,
             priority=10,
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
     with engine.read_conn(empty_db) as conn:
         before = conn.execute(
             """
@@ -291,7 +297,7 @@ def test_close_month_is_deterministic_and_idempotent(empty_db):
         assert before["actual_cents"] == 7_000
 
     with engine.write_tx(empty_db) as conn:
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
     with engine.read_conn(empty_db) as conn:
         rows = conn.execute(
             "SELECT planned_cents, actual_cents, note FROM goal_ledger WHERE goal_id=? AND month='2026-07'",
@@ -313,11 +319,11 @@ def test_reclose_keeps_applied_planned_and_note_immutable_after_plan_change(empt
             target_month="2026-12",
             monthly_contribution_cents=100_000,
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         before = _ledger_detail(conn, goal_id, "2026-07")
         catchup = repo_goals.catch_up(conn, goal_id, "2026-09")
         assert catchup["required_monthly_cents"] == 125_000
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         after = _ledger_detail(conn, goal_id, "2026-07")
 
     assert tuple(after) == tuple(before)
@@ -332,7 +338,7 @@ def test_corrective_reclose_recomputes_actual_but_freezes_planned(empty_db):
             target_cents=500_000,
             monthly_contribution_cents=100_000,
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         account_id = _account(conn)
         _expense(
             conn,
@@ -343,7 +349,7 @@ def test_corrective_reclose_recomputes_actual_but_freezes_planned(empty_db):
             external_id="corrective-late-expense",
             merchant="Late Expense",
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         row = _ledger_detail(conn, goal_id, "2026-07")
 
     note = json.loads(row["note"])
@@ -365,8 +371,8 @@ def test_out_of_order_close_caps_total_applied_at_target(empty_db):
             target_cents=100_000,
             monthly_contribution_cents=60_000,
         )
-        repo_goals.close_month(conn, "2026-08")
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-08")
+        _apply_current(conn, "2026-07")
 
     with engine.read_conn(empty_db) as conn:
         rows = _ledger_rows(conn, goal_id)
@@ -390,7 +396,7 @@ def test_corrective_reclose_can_revert_and_later_recomplete_goal(empty_db):
             target_cents=8_000,
             monthly_contribution_cents=8_000,
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         assert conn.execute("SELECT status FROM goals WHERE id=?", (goal_id,)).fetchone()["status"] == "completed"
         account_id = _account(conn)
         _expense(
@@ -412,10 +418,10 @@ def test_corrective_reclose_can_revert_and_later_recomplete_goal(empty_db):
             external_id="revert-august-spine",
             merchant="August Spine",
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         july = _ledger_detail(conn, goal_id, "2026-07")
         reverted = conn.execute("SELECT status FROM goals WHERE id=?", (goal_id,)).fetchone()
-        repo_goals.close_month(conn, "2026-08")
+        _apply_current(conn, "2026-08")
         august = _ledger_detail(conn, goal_id, "2026-08")
         completed = conn.execute("SELECT status FROM goals WHERE id=?", (goal_id,)).fetchone()
 
@@ -443,9 +449,9 @@ def test_manual_applied_row_is_not_rewritten_and_counts_for_future_remaining(emp
             (goal_id,),
         )
         before = _ledger_detail(conn, goal_id, "2026-07")
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         after = _ledger_detail(conn, goal_id, "2026-07")
-        repo_goals.close_month(conn, "2026-08")
+        _apply_current(conn, "2026-08")
         august = _ledger_detail(conn, goal_id, "2026-08")
 
     assert tuple(after) == tuple(before)
@@ -458,7 +464,7 @@ def test_close_month_pool_exhaustion_and_priority(empty_db):
     with engine.write_tx(empty_db) as conn:
         first = _insert_goal(conn, name="First", target_cents=50_000, monthly_contribution_cents=8_000, priority=1)
         second = _insert_goal(conn, name="Second", target_cents=50_000, monthly_contribution_cents=8_000, priority=2)
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
 
     with engine.read_conn(empty_db) as conn:
         rows = {
@@ -482,7 +488,7 @@ def test_overspent_categories_do_not_contribute_to_goal_pool(empty_db):
             target_cents=10_000,
             monthly_contribution_cents=10_000,
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
         row = _ledger_detail(conn, goal_id, "2026-07")
 
     note = json.loads(row["note"])
@@ -498,7 +504,7 @@ def test_three_goals_compete_by_priority_and_allocations_sum_to_pool(empty_db):
         first = _insert_goal(conn, name="First small", monthly_contribution_cents=6_000, priority=1)
         second = _insert_goal(conn, name="Second small", monthly_contribution_cents=6_000, priority=2)
         third = _insert_goal(conn, name="Third small", monthly_contribution_cents=6_000, priority=3)
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
 
     with engine.read_conn(empty_db) as conn:
         rows = {
@@ -527,7 +533,7 @@ def test_zero_pool_close_still_records_planned_rows_and_close_page_renders(route
             target_month=repo_goals.add_months(today, 5),
             monthly_contribution_cents=5_000,
         )
-        repo_goals.close_month(conn, today)
+        _apply_current(conn, today)
         row = _ledger_detail(conn, goal_id, today)
     client = _client()
     page = client.get(f"/goals/close?month={today}")
@@ -574,7 +580,7 @@ def test_close_month_caps_remaining_and_auto_completes_idempotently(empty_db):
             """,
             (finishing,),
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
     with engine.read_conn(empty_db) as conn:
         final_row = conn.execute(
             "SELECT actual_cents FROM goal_ledger WHERE goal_id=? AND month='2026-07'",
@@ -590,7 +596,7 @@ def test_close_month_caps_remaining_and_auto_completes_idempotently(empty_db):
     assert later_before["actual_cents"] == 5_000
 
     with engine.write_tx(empty_db) as conn:
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
     with engine.read_conn(empty_db) as conn:
         total = conn.execute(
             "SELECT SUM(actual_cents) AS actual FROM goal_ledger WHERE goal_id=?",
@@ -618,7 +624,7 @@ def test_close_month_note_prefers_linked_category_and_balances_sources(empty_db)
             monthly_contribution_cents=9_000,
             linked_category_id=categories["Preferred"],
         )
-        repo_goals.close_month(conn, "2026-07")
+        _apply_current(conn, "2026-07")
     with engine.read_conn(empty_db) as conn:
         row = conn.execute(
             "SELECT planned_cents, actual_cents, note FROM goal_ledger WHERE goal_id=?",
@@ -697,8 +703,8 @@ def test_payoff_as_of_unclosed_month_can_still_fund_and_extend_stays_in_horizon(
             target_month="2026-12",
             monthly_contribution_cents=33_334,
         )
-        repo_goals.close_month(conn, "2026-07")
-        repo_goals.close_month(conn, "2026-08")
+        _apply_current(conn, "2026-07")
+        _apply_current(conn, "2026-08")
         goal = conn.execute("SELECT * FROM goals WHERE id=?", (goal_id,)).fetchone()
         preclose = repo_goals.payoff_status(
             target_cents=goal["target_cents"],
@@ -719,7 +725,7 @@ def test_payoff_as_of_unclosed_month_can_still_fund_and_extend_stays_in_horizon(
             external_id="laptop-september-short",
             merchant="September Short",
         )
-        repo_goals.close_month(conn, "2026-09")
+        _apply_current(conn, "2026-09")
         postclose = repo_goals.payoff_status(
             target_cents=goal["target_cents"],
             contributed_cents=repo_goals._contributed_through(conn, goal_id, "2026-09"),
@@ -913,15 +919,16 @@ def test_goals_routes_create_close_idempotent_catch_up_and_extend(app_env):
     assert "Route Payoff" in page.text
     assert "behind/ahead" in page.text
 
-    first_close = client.post("/goals/close", data={"month": "2026-07"}, follow_redirects=False)
+    form = _apply_form(client.get("/goals/close?month=2026-07"))
+    first_close = client.post("/goals/close", data=form, follow_redirects=False)
     assert first_close.status_code == 303
     with engine.read_conn(app_env) as conn:
         before = conn.execute(
             "SELECT COUNT(*) AS n, SUM(actual_cents) AS actual FROM goal_ledger WHERE goal_id=?",
             (goal_id,),
         ).fetchone()
-    second_close = client.post("/goals/close", data={"month": "2026-07"}, follow_redirects=False)
-    assert second_close.status_code == 303
+    second_close = client.post("/goals/close", data=form, follow_redirects=False)
+    assert second_close.status_code == 409
     with engine.read_conn(app_env) as conn:
         after = conn.execute(
             "SELECT COUNT(*) AS n, SUM(actual_cents) AS actual FROM goal_ledger WHERE goal_id=?",
@@ -931,7 +938,7 @@ def test_goals_routes_create_close_idempotent_catch_up_and_extend(app_env):
 
     catchup = client.post(
         f"/goals/{goal_id}/catch-up",
-        data={"month": "2026-07"},
+        data=_apply_form(client.get('/goals?month=2026-07'), f'/goals/{goal_id}/catch-up'),
         follow_redirects=False,
     )
     assert catchup.status_code == 303
@@ -946,7 +953,7 @@ def test_goals_routes_create_close_idempotent_catch_up_and_extend(app_env):
         )
     extended = client.post(
         f"/goals/{goal_id}/extend",
-        data={"month": "2026-07"},
+        data=_apply_form(client.get('/goals?month=2026-07'), f'/goals/{goal_id}/extend'),
         follow_redirects=False,
     )
     assert extended.status_code == 303
@@ -1022,7 +1029,10 @@ def test_goal_edit_includes_linked_transaction_outside_recent_window_and_round_t
 
     edit_page = client.get(f"/goals/{goal_id}/edit?month=2026-07")
     assert edit_page.status_code == 200
-    assert f'<option value="{linked_txn}" selected' in edit_page.text
+    with engine.read_conn(route_empty_db) as conn:
+        incarnation = repo_goals.goal_definition(conn, goal_id)["definition"]["linked_incarnation"]
+    selected = f"{linked_txn}:{incarnation}"
+    assert f'<option value="{selected}" selected' in edit_page.text
 
     saved = client.post(
         f"/goals/{goal_id}",
@@ -1033,7 +1043,7 @@ def test_goal_edit_includes_linked_transaction_outside_recent_window_and_round_t
             "start_month": "2026-07",
             "target_month": "2026-12",
             "monthly_contribution": "50.00",
-            "linked_transaction_id": str(linked_txn),
+            "linked_transaction_id": selected,
             "linked_category_id": str(category_id),
             "priority": "7",
             "brand_owner": "nancy",
@@ -1169,7 +1179,7 @@ def test_acceptance_big_ticket_payoff_flow_scaled_laptop(empty_db):
             priority=1,
         )
         for month in ("2026-07", "2026-08", "2026-09"):
-            repo_goals.close_month(conn, month)
+            _apply_current(conn, month)
 
     with engine.read_conn(empty_db) as conn:
         progress = conn.execute(
@@ -1198,3 +1208,145 @@ def test_acceptance_big_ticket_payoff_flow_scaled_laptop(empty_db):
     assert catchup["required_monthly_cents"] == 101_429
     assert goal["monthly_contribution_cents"] == 101_429
     assert rows_after == rows_before
+
+def test_selected_home_month_reaches_goals_and_funding_preview(route_empty_db):
+    client = _client()
+    home = client.get("/?month=2024-06")
+    assert 'href="/goals?month=2024-06"' in home.text
+    assert 'href="/goals"' in client.get("/").text
+    goals = client.get("/goals?month=2024-06")
+    assert 'href="/goals/close?month=2024-06"' in goals.text
+    for page in (goals, client.get("/goals/close?month=2024-06")):
+        assert '<option value="2024-06" selected' in page.text
+        assert "Show month" in page.text
+
+
+def _snapshot(db):
+    with engine.read_conn(db) as conn:
+        return list(conn.iterdump())
+
+
+def _apply_form(page, action="/goals/close"):
+    from tests.test_design_nancy import Document
+
+    form, = Document(page.text).root.all("form", method="post", action=action)
+    return {n.attrs["name"]: n.attrs["value"] for n in form.all("input")}
+
+
+def test_preview_sources_match_applied_history_without_writing_on_view(route_empty_db):
+    month = "2024-06"
+    cats = _seed_month(route_empty_db, month, [("Books", 6000, 1000), ("Dining", 3200, 200)])
+    with engine.write_tx(route_empty_db) as conn:
+        first = _insert_goal(conn, name="Trip", start_month=month, priority=1,
+                             linked_category_id=cats["Dining"], monthly_contribution_cents=6000)
+        second = _insert_goal(conn, name="Reserve", start_month=month, priority=2)
+    client = _client()
+    before = _snapshot(route_empty_db)
+    page = client.get(f"/goals/close?month={month}")
+    assert page.status_code == 200
+    assert "Funding preview" in page.text
+    assert "Statement coverage is incomplete" in page.text
+    assert "Some transactions still need review" in page.text
+    assert _snapshot(route_empty_db) == before
+    form = _apply_form(page)
+    assert form["month"] == month and form["preview"]
+    from tests.test_design_nancy import Document
+
+    doc = Document(page.text).root
+    assert "Available underspend · $80.00" in doc.text
+    assert [(li.all("span")[0].text, li.all("b")[0].text) for li in
+            doc.all("ul", **{"class": "goal-source-amounts"})[0].all("li")] == [
+                ("Books 2024-06", "$50.00"), ("Dining 2024-06", "$30.00")]
+    trip, reserve = doc.all("article")
+    for card, name, values, sources in [
+        (trip, "Trip", ["$60.00", "$0.00", "$60.00"], "Dining 2024-06 ($30.00), Books 2024-06 ($30.00)"),
+        (reserve, "Reserve", ["$100.00", "$0.00", "$20.00"], "Books 2024-06 ($20.00)"),
+    ]:
+        assert card.all("h4")[0].text == name
+        assert [dd.text for dd in card.all("dd")] == values
+        assert f"From {sources}" in card.text
+    assert client.post("/goals/close", data=form, follow_redirects=False).status_code == 303
+    with engine.read_conn(route_empty_db) as conn:
+        for goal, amount, expected in [(first, 6000, [("Dining", 3000), ("Books", 3000)]),
+                                       (second, 2000, [("Books", 2000)])]:
+            row = _ledger_detail(conn, goal, month)
+            assert row["actual_cents"] == amount
+            sources = json.loads(row["note"])["sources"]
+            assert [(s["category_id"], s["cents"]) for s in sources] == [(cats[n], c) for n, c in expected]
+    assert client.post("/goals/close", data=form).status_code == 409
+
+
+@pytest.mark.parametrize("change", ["source", "priority", "closed", "readonly", "no_preview", "wrong_month"])
+def test_apply_refuses_without_writing(route_empty_db, monkeypatch, change):
+    from app.config import get_settings
+    from app.db import repo_period_policy
+
+    month = "2024-06"
+    cats = _seed_month(route_empty_db, month, [("Books", 6000, 1000), ("Dining", 3000, 0)])
+    with engine.write_tx(route_empty_db) as conn:
+        goal = _insert_goal(conn, start_month=month, monthly_contribution_cents=2000)
+    client = _client()
+    url = f"/goals/close?month={month}"
+    form = _apply_form(client.get(url))
+    if change == "readonly":
+        monkeypatch.setenv("READ_ONLY", "true")
+        get_settings.cache_clear()
+    elif change == "no_preview":
+        del form["preview"]
+    elif change == "wrong_month":
+        form["month"] = "2024-05"
+    else:
+        with engine.write_tx(route_empty_db) as conn:
+            if change == "source":
+                # Swap the largest category. Both the pool total and goal amount stay unchanged.
+                _budget(conn, cats["Books"], 4000, month)
+                _budget(conn, cats["Dining"], 5000, month)
+            elif change == "priority":
+                conn.execute("UPDATE goals SET priority=2 WHERE id=?", (goal,))
+            else:
+                repo_period_policy.close_period(conn, month, snapshot={"month": month}, exceptions=[],
+                                                actor="test", reason="fixture sign-off", operation_key="test-close")
+    before = _snapshot(route_empty_db)
+    response = client.post("/goals/close", data=form, follow_redirects=False)
+    assert response.status_code == (403 if change == "readonly" else 409)
+    if change in {"closed", "readonly"}:
+        page = client.get(url)
+        assert page.status_code == 200 and 'name="preview"' not in page.text
+        assert ("month is closed" if change == "closed" else "read-only") in page.text
+    else:
+        assert "Nothing applied" in response.text
+    assert _snapshot(route_empty_db) == before
+    if change == "source":
+        current = _apply_form(response)
+        assert current["preview"] != form["preview"]
+        assert client.post("/goals/close", data=current, follow_redirects=False).status_code == 303
+        with engine.read_conn(route_empty_db) as conn:
+            row = _ledger_detail(conn, goal, month)
+            assert json.loads(row["note"])["sources"] == [
+                {"category_id": cats["Dining"], "category_name": "Dining 2024-06", "cents": 2000}]
+
+
+def test_corrective_preview_can_replace_applied_with_zero_without_touching_manual_history(route_empty_db):
+    month = "2024-06"
+    cats = _seed_month(route_empty_db, month, [("Pool", 5000, 1000)])
+    with engine.write_tx(route_empty_db) as conn:
+        goal = _insert_goal(conn, start_month=month, monthly_contribution_cents=7000)
+        manual = _insert_goal(conn, start_month=month, name="Manual goal", auto_fund=0)
+        conn.execute("INSERT INTO goal_ledger(goal_id,month,planned_cents,actual_cents,source) "
+                     "VALUES (?,?,900,900,'manual')", (manual, month))
+        _apply_current(conn, month)
+        _budget(conn, cats["Pool"], 1000, month)
+    client = _client()
+    before = _snapshot(route_empty_db)
+    page = client.get(f"/goals/close?month={month}")
+    assert "No category has eligible underspend" in page.text
+    assert "Existing manual funding stays unchanged" in page.text
+    assert "Replaces the previous allocation" in page.text
+    assert "$40.00" in page.text and "$70.00" in page.text and "$0.00" in page.text
+    assert _snapshot(route_empty_db) == before
+    after = client.post("/goals/close", data=_apply_form(page))
+    assert after.status_code == 200 and "Already applied. No change." in after.text
+    assert 'name="preview"' not in after.text
+    with engine.read_conn(route_empty_db) as conn:
+        assert _ledger_rows(conn, goal) == [(month, 7000, 0)]
+        assert _ledger_rows(conn, manual) == [(month, 900, 900)]

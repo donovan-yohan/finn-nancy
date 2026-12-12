@@ -273,6 +273,79 @@ def test_api_ingest_duplicate_returns_existing_doc(app_env, api_token, make_jpeg
     assert body["job_id"] is None
 
 
+@pytest.mark.parametrize('path', ['/api/ingest', '/api/transactions'])
+def test_held_api_writes_respect_read_only(app_env, api_token, monkeypatch, make_jpeg, path, tmp_path):
+    from app.config import get_settings
+
+    client = _client()
+    headers = _auth(api_token)
+    assert not client.get('/api/manage', headers=headers).json()['read_only']
+    request = ({'files': {'file': ('generated.jpg', make_jpeg(), 'image/jpeg')}} if path == '/api/ingest'
+               else {'json': {'amount_cents': -125, 'posted_on': '2026-01-12', 'description': 'Generated',
+                              'flow_kind': 'purchase', 'account_id': 1, 'category': 'Restaurants'}})
+    monkeypatch.setenv('READ_ONLY', 'true')
+    get_settings.cache_clear()
+    assert client.get('/api/manage', headers=headers).json()['read_only']
+    with engine.read_conn(app_env) as conn:
+        before = list(conn.iterdump())
+    response = client.post(path, headers=headers, **request)
+    assert not (tmp_path / 'data' / 'originals').exists()
+    assert response.status_code == 403
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+    monkeypatch.setenv('READ_ONLY', 'false')
+    get_settings.cache_clear()
+    assert client.post(path, headers=headers, **request).status_code == 200
+    if path == '/api/ingest':
+        assert (tmp_path / 'data' / 'originals').is_dir()
+
+
+def test_json_transaction_rejects_form_category_instead_of_booking_fallback(app_env, api_token):
+    payload = {'amount_cents': -125, 'posted_on': '2026-01-12', 'description': 'Generated',
+               'flow_kind': 'purchase', 'account_id': 1, 'category_id': 5}
+    with engine.read_conn(app_env) as conn:
+        before = list(conn.iterdump())
+    response = _client().post('/api/transactions', headers=_auth(api_token), json=payload)
+    assert response.status_code == 422
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+
+
+def test_keyed_transaction_from_discovered_choices_through_pinned_correction(app_env, api_token):
+    client = _client()
+    client.follow_redirects = False
+    client.headers.update(_auth(api_token))
+    task = client.get('/api/help').json()['workflows']['transactions']
+    ops = task['operations']
+    assert task['start'] == 'GET /api/finance/transactions'
+    assert 'GET /api/manage' in ops[task['start']] and 'GET /api/activity/views' in ops[task['start']]
+    assert 'category' in ops['POST /api/transactions'] and 'name' in ops['POST /api/transactions']
+    assert 'category_id' in ops['POST /txn/{txn_id}/edit'] and 'txn_pin' in ops['POST /txn/{txn_id}/edit']
+    assert client.get(task['start'].split()[1]).status_code == 200
+    manage = client.get('/api/manage').raise_for_status().json()
+    account = next(a for a in manage['accounts'] if a['is_active'])
+    assert not manage['read_only'] and 'purchase' in client.get('/api/activity/views').json()['flow_kinds']
+    categories = client.get('/api/finance/categories').raise_for_status().json()['rows']
+    original, revised = [c for c in categories if c['kind'] == 'expense' and c['name'] != 'Uncategorized'][:2]
+    payload = {'account_id': account['id'], 'category': original['name'], 'amount_cents': -1234,
+               'flow_kind': 'purchase', 'description': 'Generated purchase', 'posted_on': '2026-01-12',
+               'external_id': 'generated-discovery-purchase', 'notes': 'Keep this note'}
+    receipt = client.post('/api/transactions', json=payload).raise_for_status().json()
+    assert receipt['created'] and not receipt['category_fallback'] and receipt['category_id'] == original['id']
+    detail = f"/api/finance/transactions/{receipt['transaction_id']}"
+    before = client.get(detail).raise_for_status().json()
+    edit = before['edit']
+    assert not edit['blocked_by'] and {'amount', 'category_id'} <= set(edit['fields'])
+    fields = {key: before[key] for key in ('posted_on', 'description', 'counterparty', 'notes')}
+    fields.update(amount='-10.50', category_id=revised['id'])
+    assert client.post(edit['href'], data=fields).status_code == 303
+    assert client.post(edit['href'], data={**fields, 'amount': '-8.00'}).status_code == 409
+    after = client.get(detail).raise_for_status().json()
+    assert after['account_id'] == account['id'] and after['notes'] == payload['notes']
+    assert after['amount_cents'] == -1050 and after['flow_kind'] == 'purchase'
+    assert [(s['category_id'], s['amount_cents']) for s in after['splits']] == [(revised['id'], -1050)]
+
+
 def test_api_transactions_create_split_and_dedupe(app_env, api_token):
     client = _client()
     payload = {

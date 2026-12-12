@@ -97,6 +97,15 @@ def _ofx(
     </OFX>""".encode()
 
 
+def test_csv_preview_refuses_capture_pdf_magic_even_without_version(app_env):
+    with engine.read_conn(app_env) as conn:
+        before = list(conn.iterdump())
+    with pytest.raises(ValueError, match="Upload"):
+        _preview_csv(b"\xef\xbb\xbf%PDF")
+    with engine.read_conn(app_env) as conn:
+        assert list(conn.iterdump()) == before
+
+
 def test_preview_is_durable_non_llm_and_confirmation_preserves_repeated_rows(app_env):
     raw = _csv(
         ("2026-06-10", "Same fare", "-10.00", "CAD", "posted", "csv-1"),

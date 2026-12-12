@@ -140,8 +140,11 @@ def test_remote_response_is_bounded(monkeypatch):
     assert json.loads(result.stdout)['error'] == 'response exceeds 4000000 bytes'
 
 
-@pytest.mark.parametrize('payload', ['null', '[]', '{"value":NaN}'])
-def test_remote_rejects_nonobject_or_nonfinite_request_without_dispatch(monkeypatch, payload):
+@pytest.mark.parametrize('payload', [
+    'null', '[]', '{"value":NaN}', '{"confirm":false,"confirm":true}',
+    '{"filters":{"q":"first","q":"second"}}', '{"amount":1e999}',
+])
+def test_remote_rejects_nonobject_nonfinite_or_duplicate_fields_without_dispatch(monkeypatch, payload):
     monkeypatch.setenv('FN_API_URL', 'https://finance.example.invalid')
     monkeypatch.setenv('FN_API_KEY', 'generated-remote-key')
     monkeypatch.setattr(httpx, 'HTTPTransport', lambda **kwargs: pytest.fail('invalid JSON must not dispatch'))

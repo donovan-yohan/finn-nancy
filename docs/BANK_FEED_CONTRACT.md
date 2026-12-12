@@ -31,6 +31,14 @@ Use a first-class reviewed feed subject, separate from statement lines. A corrob
 
 For the initial import into an existing ledger, follow [remote history reconciliation](INITIAL_RECONCILIATION.md): explicitly map existing accounts, stage available history, match overlap, book only reviewed missing activity, retain legacy-only history and leave ambiguity unresolved rather than double-booking.
 
+## Attach a late receipt
+
+Start with `GET /api/bank-feed/late-receipts` using the household key. Pass `next_after_extraction_id` as `after_extraction_id` until null, even on empty pages. Open each `detail_href` and follow [document review](REVIEW_API.md#decide-a-receipt). Check the original and all candidate IDs, not just the selectable ones. `can_attach` requires a writable instance and open periods for both the receipt and the chosen transaction. If the matching purchase is locked, leave the receipt pending.
+
+Choose one submission path. The Bank feed page uses `POST /connections/data/receipt` with JSON `extraction_id`, `receipt_token` from the current detail, `transaction_id`, `reason` and a stable `operation_key`. Document review uses its attachment form. After either request or a timeout, reopen the same detail. Verify `sha256`, `extraction.id`, `extraction.review_status=approved`, and the exact `attachment.transaction_id` and `attachment.reason`. Queue absence does not prove attachment.
+
+Attaching a receipt is a local bookkeeping action. If `PLAID_ORIGIN` is set, open that exact address. Otherwise, use the HTTP listener’s loopback IP address and port. Other addresses show the matches without an attachment form. The server checks the origin, browser session and CSRF token on submission. This does not enable provider operations.
+
 ## Safety
 
 Production host is fixed. Disable redirects and environment proxies, bound bytes/time/pagination, validate exact cents, and sanitize errors. Check strict-local mode, read-only mode and current consent at each outbound dispatch. Credentials and access/Link tokens live only in an atomic private store outside Git, with opaque references in SQLite. Never expose them to Namako or status responses.

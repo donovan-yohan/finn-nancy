@@ -8,13 +8,16 @@ still loads (and its own logic stays testable) before that file lands.
 from __future__ import annotations
 
 import sqlite3
+from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from rapidfuzz import fuzz
 
-from ...accounting.contract import FlowKind
+from ...accounting.contract import FlowKind, currency_review_reason
+from ...accounting.flows import validate_flow_amount
+from ...api.finance_schemas import HttpId
 from ...config import get_settings
 from ...db import (
     engine,
@@ -48,10 +51,10 @@ def _require_writable_reconciliation(request: Request) -> None:
 router = APIRouter(dependencies=[Depends(_require_writable_reconciliation)])
 
 
-def _candidates(conn: sqlite3.Connection, line: sqlite3.Row) -> list[dict]:
+def match_candidates(conn: sqlite3.Connection, line: sqlite3.Row) -> list[dict]:
     """Uncleared txns on the line's account with equal amount within -7/+1 days of posted_on."""
     rows = conn.execute(
-        """SELECT t.*, a.name AS account_name FROM transactions t
+        """SELECT t.*, a.name AS account_name, a.currency AS currency FROM transactions t
            JOIN accounts a ON a.id = t.account_id
            WHERE t.recon_status='uncleared' AND t.amount_cents=? AND t.account_id IS ?
              AND t.posted_on BETWEEN date(?, '-7 days') AND date(?, '+1 days')
@@ -66,9 +69,55 @@ def _candidates(conn: sqlite3.Connection, line: sqlite3.Row) -> list[dict]:
     return out
 
 
-def _review_items(conn: sqlite3.Connection, month: str) -> list[dict]:
-    return [{"line": line, "candidates": _candidates(conn, line)}
-            for line in repo_statements.review_queue(conn, month=month)]
+class DecisionScope:
+    """Project the same eligible decisions into the page and keyed reads."""
+
+    def __init__(self, conn: sqlite3.Connection, month: str):
+        self.conn = conn
+        self.month = month
+        self.settings = get_settings()
+        self.locks: dict[str, bool] = {}
+        self.locked = bool(month) and self._locked(month)
+
+    def _locked(self, month: str) -> bool:
+        if month not in self.locks:
+            try:
+                self.locks[month] = repo_period_policy.is_month_locked(self.conn, month)
+            except repo_period_policy.PeriodPolicyError:
+                return True
+        return self.locks[month]
+
+    def writable(self, *months: str) -> bool:
+        return not (self.settings.read_only or self.locked or any(map(self._locked, months)))
+
+    def line_item(self, line: sqlite3.Row, account_currency: str | None) -> dict:
+        writable = line_available(line, self.month) and self.writable(line["posted_on"][:7])
+        bookable = writable and _bookable(line, account_currency)
+        candidates = match_candidates(self.conn, line) if line["match_status"] == "needs_review" else []
+        for candidate in candidates:
+            candidate["can_confirm"] = bookable and self.writable(candidate["txn"]["posted_on"][:7])
+        return {
+            "line": line, "candidates": candidates,
+            "can_ignore": writable and line["amount_cents"] <= 0,
+            "flow_kinds": _flow_choices(line["amount_cents"]) if bookable else [],
+        }
+
+
+def _flow_choices(amount: int) -> list[str]:
+    choices = []
+    for flow in ([FlowKind.UNKNOWN] if amount > 0 else FlowKind):
+        try:
+            choices.append(validate_flow_amount(flow, amount).value)
+        except ValueError:
+            continue
+    return choices
+
+
+def _bookable(line: sqlite3.Row, account_currency: str | None) -> bool:
+    home = get_settings().home_currency
+    return (not line["is_pending"] and line["account_id"] is not None
+            and not currency_review_reason(line["currency"], home)
+            and not currency_review_reason(account_currency, home))
 
 
 def _unresolved_docs(
@@ -133,13 +182,16 @@ def _maybe_finalize_doc(conn: sqlite3.Connection, doc_id: int) -> None:
     )
 
 
-def _line_doc_id(
-    conn: sqlite3.Connection, line_id: int, month: str | None = None
-) -> int:
+def scoped_line(
+    conn: sqlite3.Connection, line_id: int, month: str
+) -> sqlite3.Row:
     row = conn.execute(
-        """SELECT line.source_document_id,
+        """SELECT line.*, sd.original_name, account.currency AS account_currency,
+                  sd.status AS document_status,
                   COALESCE(expectation.period_month, line.statement_period) AS period_month
            FROM statement_lines line
+           JOIN source_documents sd ON sd.id=line.source_document_id
+           LEFT JOIN accounts account ON account.id=line.account_id AND account.is_active=1
            LEFT JOIN statement_expectation_documents link
              ON link.source_document_id=line.source_document_id
             AND link.status='active'
@@ -148,35 +200,94 @@ def _line_doc_id(
            WHERE line.id=? AND line.review_disposition='active'""",
         (line_id,),
     ).fetchone()
-    if row is None or (month and row["period_month"] != month):
+    if row is None or row["period_month"] != month:
         raise HTTPException(404, "statement line not found")
-    return int(row["source_document_id"])
+    return row
 
 
-def _require_doc(
-    conn: sqlite3.Connection, doc_id: int, month: str | None = None
+def line_available(line: sqlite3.Row, month: str) -> bool:
+    return (line["match_status"] == "needs_review" and line["matched_transaction_id"] is None
+            and (not line["statement_period"] or line["statement_period"] == month))
+
+
+# A legacy form without a revision can only address the initial revision, never
+# whatever version happens to be current when the request arrives.
+_INITIAL_REVISION = 1
+
+
+def _decision_line(
+    conn: sqlite3.Connection, line_id: int, month: str, expected_revision: int,
+    *, booking: bool, transaction_id: int | None = None,
 ) -> sqlite3.Row:
-    doc = repo_documents.get_document(conn, doc_id)
-    if doc is None:
+    line = scoped_line(conn, line_id, month)
+    if not line_available(line, month) or line["review_revision"] != expected_revision:
+        raise HTTPException(409, "statement line changed; review again")
+    if booking and not _bookable(line, line["account_currency"]):
+        raise HTTPException(409, "statement line is not available for booking")
+    months = {month, line["posted_on"][:7]}
+
+    if transaction_id is not None:
+        candidate = next((c["txn"] for c in match_candidates(conn, line)
+                          if c["txn"]["id"] == transaction_id), None)
+        if candidate is None:
+            raise HTTPException(400, "transaction is not a current candidate")
+        months.add(candidate["posted_on"][:7])
+    _guard_months(conn, months)
+    return line
+
+
+def _guard_months(conn: sqlite3.Connection, months: set[str] | list[str]) -> None:
+    try:
+        repo_period_policy.guard_months(conn, months)
+    except repo_period_policy.PeriodPolicyError as exc:
+        raise HTTPException(409, "period unavailable for reconciliation") from exc
+
+
+def document_scope(conn: sqlite3.Connection, doc_id: int) -> dict:
+    """Month selects a document, never a subset of the lines a command affects."""
+    rows = conn.execute('''
+        SELECT line.id, line.account_id, line.statement_period, line.match_status, line.matched_transaction_id,
+               COALESCE(expectation.period_month, line.statement_period) AS month,
+               substr(line.posted_on,1,7) AS posting, substr(t.posted_on,1,7) AS ledger
+        FROM statement_lines line
+        LEFT JOIN statement_expectation_documents link
+          ON link.source_document_id=line.source_document_id AND link.status='active'
+        LEFT JOIN account_statement_expectations expectation ON expectation.id=link.expectation_id
+        LEFT JOIN transactions t ON t.id=line.matched_transaction_id
+        WHERE line.source_document_id=? AND line.review_disposition='active'
+        ORDER BY line.posted_on, line.id''', (doc_id,)).fetchall()
+    months = {r['month'] for r in rows}
+    postings = {r['posting'] for r in rows} | {r['ledger'] for r in rows if r['ledger']}
+    declared = {r['statement_period'][:7] for r in rows if r['statement_period']}
+    return {"rows": rows, "months": sorted(months), "posting_months": sorted(postings),
+            "affected_months": sorted(months | postings | declared)}
+
+
+def _assignment_review(
+    conn: sqlite3.Connection, doc_id: int, rows: list[sqlite3.Row],
+) -> sqlite3.Row | None:
+    """Reconcile can fill a missing account, never replace an existing one."""
+    if not rows or any(row["account_id"] is not None or row["match_status"] != "unmatched"
+                       or row["matched_transaction_id"] is not None for row in rows):
+        return None
+    return conn.execute(
+        """SELECT r.id, r.revision, p.page_number FROM statement_reviews r
+           JOIN source_documents d ON d.id=r.source_document_id
+           JOIN statement_review_pages p ON p.statement_review_id=r.id
+           WHERE r.source_document_id=? AND r.account_id IS NULL
+             AND d.kind='statement' AND d.status='needs_review'
+           ORDER BY p.page_number LIMIT 1""", (doc_id,),
+    ).fetchone()
+
+
+def _require_doc(conn: sqlite3.Connection, doc_id: int, month: str) -> dict:
+    if repo_documents.get_document(conn, doc_id) is None:
         raise HTTPException(404, "document not found")
-    if month:
-        scoped = conn.execute(
-            """SELECT 1
-               FROM statement_lines line
-               LEFT JOIN statement_expectation_documents link
-                 ON link.source_document_id=line.source_document_id
-                AND link.status='active'
-               LEFT JOIN account_statement_expectations expectation
-                 ON expectation.id=link.expectation_id
-               WHERE line.source_document_id=?
-                 AND line.review_disposition='active'
-                 AND COALESCE(expectation.period_month, line.statement_period)=?
-               LIMIT 1""",
-            (doc_id, month),
-        ).fetchone()
-        if scoped is None:
-            raise HTTPException(404, "document not found for selected month")
-    return doc
+    scope = document_scope(conn, doc_id)
+    if month not in scope["months"]:
+        raise HTTPException(404, "document not found for selected month")
+    _guard_months(conn, scope["affected_months"])
+    return scope
 
 
 def _selected_month(
@@ -226,6 +337,34 @@ def _required_form_text(value: str, *, field: str, maximum: int) -> str:
     return text
 
 
+def decision_context(view: DecisionScope) -> dict:
+    """The same review inputs for the page and the keyed projection."""
+    conn, month = view.conn, view.month
+    accounts = conn.execute(
+        "SELECT id, name, kind, currency FROM accounts WHERE is_active=1 ORDER BY name"
+    ).fetchall()
+    currencies = {row["id"]: row["currency"] for row in accounts}
+    unresolved = [dict(doc) for doc in _unresolved_docs(conn, month)] if month else []
+    for doc in unresolved:
+        scope = document_scope(conn, doc["id"])
+        doc["scope"] = scope
+        review = _assignment_review(conn, doc["id"], scope["rows"])
+        doc["assignment_revision"] = (
+            review["revision"] if review and accounts and view.writable(*scope["affected_months"]) else None
+        )
+    return {
+        "review_items": [view.line_item(line, currencies.get(line["account_id"]))
+                         for line in repo_statements.review_queue(conn, month=month)] if month else [],
+        "unresolved_docs": unresolved,
+        "accounts": accounts,
+        "doc_summaries": _doc_summaries(conn, month) if month else [],
+        "positive_flow_reviews": positive_flows.list_positive_flow_reviews(
+            conn, month, include_suppressed=True,
+        ) if month else [],
+        "positive_flow_intake": positive_flows.list_positive_flow_intake(conn, month) if month else [],
+    }
+
+
 @router.get("/recon", response_class=HTMLResponse)
 def recon_review(
     request: Request,
@@ -234,15 +373,14 @@ def recon_review(
 ):
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
         selected_month, months = _selected_month(conn, month)
-        review_items = _review_items(conn, selected_month) if selected_month else []
-        unresolved_docs = (
-            _unresolved_docs(conn, selected_month) if selected_month else []
+        decisions = decision_context(DecisionScope(conn, selected_month))
+        balance_discrepancies = (
+            adjust.scan_adjustment_reviews(conn, month=selected_month) if selected_month else []
         )
-        accounts = conn.execute("SELECT * FROM accounts WHERE is_active=1 ORDER BY name").fetchall()
-        doc_summaries = (
-            _doc_summaries(conn, selected_month) if selected_month else []
-        )
+        review_items = decisions["review_items"]
+        doc_summaries = decisions["doc_summaries"]
         coverage = repo_recon_coverage.coverage_dashboard(
             conn, month=selected_month or None
         )
@@ -266,37 +404,28 @@ def recon_review(
             and int(line["source_document_id"]) in scoped_document_ids
         ] if selected_month else []
         active_proposal_count = len(repo_actions.list_proposals(conn))
-        positive_flow_reviews = (
-            positive_flows.list_positive_flow_reviews(
-                conn,
-                selected_month,
-                include_suppressed=True,
-            )
-            if selected_month
-            else []
-        )
-        positive_flow_intake = (
-            positive_flows.list_positive_flow_intake(conn, selected_month)
-            if selected_month
-            else []
-        )
     return templates.TemplateResponse(
         request,
         "recon_review.html",
         {
-            "review_items": review_items,
-            "unresolved_docs": unresolved_docs,
-            "accounts": accounts,
-            "doc_summaries": doc_summaries,
+            **decisions,
+            "balance_discrepancies": balance_discrepancies,
+            "balance_reasons": {
+                "unproven_credit_sign": "Check whether this card balance is an amount owed or a credit.",
+                "statement_evidence_changed": "The current statement no longer supports this balance.",
+                "adjustment_conflict": "The adjustment no longer matches its account, date or split.",
+                "reopen_required": "Reopen the month before adjusting this balance.",
+                "inactive_account": "This account is inactive.",
+                "ambiguous_currency": "Check the account currency.",
+                "unsupported_currency": "Adjustments require the home currency.",
+            },
+            "unmatched_count": sum(doc["counts"].get("unmatched", 0) for doc in doc_summaries),
             "coverage": coverage,
             "months": months,
             "selected_month": selected_month,
             "planning_evidence_lines": planning_evidence_lines,
             "active_proposal_count": active_proposal_count,
-            "positive_flow_reviews": positive_flow_reviews,
-            "positive_flow_intake": positive_flow_intake,
             "notice": notice,
-            "flow_kinds": list(FlowKind),
             "active": "more",
             "brand": "finn",
         },
@@ -307,17 +436,19 @@ def recon_review(
 def confirm_line(
     line_id: int,
     transaction_id: int = Form(...),
+    expected_revision: int = Form(_INITIAL_REVISION),
     month: str = Form(...),
 ):
     selected_month = _required_form_month(month)
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
-        doc_id = _line_doc_id(conn, line_id, selected_month)
+        line = _decision_line(conn, line_id, selected_month, expected_revision,
+                              booking=True, transaction_id=transaction_id)
         try:
             apply.confirm_match(conn, line_id, transaction_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        _maybe_finalize_doc(conn, doc_id)
+        _maybe_finalize_doc(conn, line["source_document_id"])
     return _recon_redirect(selected_month)
 
 
@@ -325,20 +456,16 @@ def confirm_line(
 def promote_line_route(
     line_id: int,
     flow_kind: str = Form(FlowKind.UNKNOWN.value),
+    expected_revision: int = Form(_INITIAL_REVISION),
     month: str = Form(...),
 ):
     selected_month = _required_form_month(month)
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
-        doc_id = _line_doc_id(conn, line_id, selected_month)
+        line = _decision_line(conn, line_id, selected_month, expected_revision, booking=True)
         try:
-            line = conn.execute(
-                "SELECT amount_cents FROM statement_lines WHERE id=?",
-                (line_id,),
-            ).fetchone()
             if (
-                line is not None
-                and int(line["amount_cents"]) > 0
+                int(line["amount_cents"]) > 0
                 and flow_kind != FlowKind.UNKNOWN.value
             ):
                 raise ValueError(
@@ -349,28 +476,26 @@ def promote_line_route(
             apply.promote_line(conn, line_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        _maybe_finalize_doc(conn, doc_id)
+        _maybe_finalize_doc(conn, line["source_document_id"])
     return _recon_redirect(selected_month)
 
 
 @router.post("/recon/line/{line_id}/ignore")
-def ignore_line_route(line_id: int, month: str = Form(...)):
+def ignore_line_route(
+    line_id: int, month: str = Form(...), expected_revision: int = Form(_INITIAL_REVISION),
+):
     selected_month = _required_form_month(month)
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
-        doc_id = _line_doc_id(conn, line_id, selected_month)
-        line = conn.execute(
-            "SELECT amount_cents FROM statement_lines WHERE id=?",
-            (line_id,),
-        ).fetchone()
-        if line is not None and int(line["amount_cents"]) > 0:
+        line = _decision_line(conn, line_id, selected_month, expected_revision, booking=False)
+        if int(line["amount_cents"]) > 0:
             raise HTTPException(
                 400,
                 "positive statement credits cannot be ignored; create the "
                 "transaction and explain its flow",
             )
         apply.ignore_line(conn, line_id)
-        _maybe_finalize_doc(conn, doc_id)
+        _maybe_finalize_doc(conn, line["source_document_id"])
     return _recon_redirect(selected_month)
 
 
@@ -549,34 +674,25 @@ def assign_account(
     doc_id: int,
     account_id: int = Form(...),
     month: str = Form(...),
+    expected_revision: int = Form(_INITIAL_REVISION),
 ):
     selected_month = _required_form_month(month)
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
-        _require_doc(conn, doc_id, selected_month)
+        scope = _require_doc(conn, doc_id, selected_month)
+        review = _assignment_review(conn, doc_id, scope["rows"])
+        if review is None or not conn.execute(
+            "SELECT 1 FROM accounts WHERE id=? AND is_active=1", (account_id,)
+        ).fetchone():
+            raise HTTPException(409, "statement or account unavailable; review again")
         try:
-            review = repo_statement_reviews.get_for_document(conn, doc_id)
-            if review is None:
-                raise ValueError(
-                    "statement has no canonical review envelope; re-ingest it"
-                )
-            page = conn.execute(
-                """SELECT page_number FROM statement_review_pages
-                   WHERE statement_review_id=?
-                   ORDER BY page_number LIMIT 1""",
-                (int(review["id"]),),
-            ).fetchone()
-            if page is None:
-                raise ValueError(
-                    "statement has no source page evidence; re-ingest it"
-                )
             repo_statement_reviews.update_metadata(
                 conn,
                 int(review["id"]),
-                expected_revision=int(review["revision"]),
+                expected_revision=expected_revision,
                 actor="reconcile:operator",
                 reason="operator confirmed statement account identity",
-                source_page=int(page["page_number"]),
+                source_page=int(review["page_number"]),
                 values={"account_id": account_id},
             )
         except ValueError as exc:
@@ -606,9 +722,35 @@ def _close_notice(month: str, notice: str) -> RedirectResponse:
     )
 
 
+def adjustment_fields(*, on_close: bool):
+    """Keep legacy forms intact, but never discard a submitted review or confirmation."""
+    async def parse(request: Request, assertion_id: Annotated[HttpId | None, Form()] = None,
+                    evidence_fingerprint: str | None = Form(None)) -> dict:
+        form = await request.form()
+        allowed = {"account_id", "asof_date", "assertion_id", "evidence_fingerprint", "confirm_adjustment"}
+        if on_close:
+            allowed.update({"month", "actor", "reason", "operation_key"})
+        elif "override" in form:
+            allowed.update({"override", "actor", "reason", "operation_key"})
+        if request.query_params or len(form.multi_items()) != len(form) or set(form) - allowed:
+            raise HTTPException(422, "unexpected or repeated adjustment fields")
+        if not {"assertion_id", "evidence_fingerprint"}.intersection(form) and (
+            on_close or form.get("override") == "1" or "confirm_adjustment" not in form
+        ):
+            return {}
+        if not assertion_id or not evidence_fingerprint or "override" in form:
+            raise HTTPException(422, "send the complete reviewed adjustment form without override")
+        if form.get("confirm_adjustment") != "1":
+            raise HTTPException(400, "adjustment confirmation is required")
+        return {"expected_review": (assertion_id, evidence_fingerprint)}
+
+    return parse
+
+
 @router.post("/recon/assertion/adjust")
 def adjust_assertion(
-    account_id: int = Form(...),
+    account_id: Annotated[HttpId, Form()],
+    review: dict = Depends(adjustment_fields(on_close=False)),
     asof_date: str = Form(...),
     override: str | None = Form(None),
     actor: str = Form(""),
@@ -638,16 +780,21 @@ def adjust_assertion(
             raise HTTPException(400, "adjustment confirmation is required")
     with engine.write_tx(settings.db_path) as conn:
         try:
+            if not review:
+                adjust.require_standalone_assertion(conn, account_id, asof_date)
             result = adjust.create_adjustment(
                 conn, account_id=account_id, asof_date=asof_date,
                 override=audited_override,
+                **review,
                 actor=actor,
                 override_reason=reason,
                 operation_key=operation_key,
             )
         except repo_close.MonthLockedError as exc:
-            # A locked month is a friendly, actionable message, not a raw 400 that
-            # dead-ends the user.
+            if repo_period_policy.get_state(conn, exc.month) is None:
+                return _close_notice(
+                    month, f"{exc.month} is closed. Please reopen it before adjusting the balance."
+                )
             return _close_notice(
                 month,
                 f"{exc.month} is closed — use the audited override on Close to adjust.",

@@ -167,3 +167,10 @@
   .fn-nancy .nancy-table:not(.nancy-budget-table) { min-width:36rem; }
   .fn-nancy .chat-request { padding:var(--space-3); }
 }
+
+/* Keep funding names and exact amounts together on both phone and desktop. */
+.fn-nancy .goal-source-amounts { max-width:40rem; padding:0; margin:0; list-style:none; }
+.goal-source-amounts > :is(li,div) { display:flex; justify-content:space-between; gap:var(--space-4); padding-block:var(--space-1); }
+.goal-source-amounts :is(span,dt) { overflow-wrap:anywhere; }
+.goal-source-amounts :is(dd,b) { margin:0; text-align:end; font-variant-numeric:tabular-nums; }
+.fn-nancy .goal-card-head h4 { font-size:var(--heading); overflow-wrap:anywhere; }

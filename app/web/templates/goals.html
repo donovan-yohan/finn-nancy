@@ -16,8 +16,9 @@
         <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
         {% endfor %}
       </select>
+      <noscript><button class="btn btn-outline-secondary" type="submit">Show month</button></noscript>
     </form>
-    {{ role_link('Goal close', '/goals/close?month=' ~ selected_month, 'nancy') }}
+    {{ role_link('Preview funding', '/goals/close?month=' ~ selected_month, 'nancy') }}
   </div>
 </header>
 
@@ -31,7 +32,7 @@
     {% if goals %}
     <div class="goal-grid">
       {% for goal in goals %}
-      <article class="goal-card goal-{{ goal.payoff.state }}">
+      <article id="goal-{{ goal.goal_id }}" class="goal-card goal-{{ goal.payoff.state }}" tabindex="-1">
         <div class="goal-card-head">
           <div>
             <p class="eyebrow">{{ goal.kind }} · {{ goal.status }} · {{ goal.payoff.state }}</p>
@@ -53,50 +54,44 @@
           target {{ goal.target_month or 'flexible' }}
         </p>
         <div class="fn-actions">
-          <a class="btn btn-outline-secondary" href="/goals/{{ goal.goal_id }}/edit?month={{ selected_month }}">Edit</a>
-          {% if goal.linked_transaction_id is not none %}
-          {{ role_link('Open linked transaction', '/txn/' ~ goal.linked_transaction_id ~ '/edit', 'finn') }}
+          {% if not read_only %}<a class="btn btn-outline-secondary" href="/goals/{{ goal.goal_id }}/edit?month={{ selected_month }}">Edit</a>{% endif %}
+          {% if goal.linked_incarnation %}
+          {{ role_link('Open linked transaction', '/goals/' ~ goal.goal_id ~ '/transactions/' ~ goal.linked_transaction_id ~ '?month=' ~ selected_month ~ '&incarnation=' ~ goal.linked_incarnation, 'finn', goal.name) }}
+          {% elif goal.linked_transaction_id is not none %}
+          <span>Linked transaction unavailable.</span>
           {% endif %}
-          {% if goal.status == 'active' and goal.payoff.state == 'behind' %}
-          <form method="post" action="/goals/{{ goal.goal_id }}/catch-up">
-            <input type="hidden" name="month" value="{{ selected_month }}">
-            <button class="btn btn-outline-secondary" type="submit">Catch up</button>
+          {% set labels = {'catch-up': 'Catch up', 'extend': 'Extend', 'paused': 'Pause', 'active': 'Activate'} %}
+          {% for action, fields in goal.get('plan_forms', {}).items() %}
+          <form method="post" action="/goals/{{ goal.goal_id }}/{{ action }}">
+            {% for name, value in fields.items() %}
+            <input type="hidden" name="{{ name }}" value="{{ value }}">
+            {% endfor %}
+            <button class="btn btn-outline-secondary" type="submit">{{ labels[fields.get('status', action)] }}</button>
           </form>
-          <form method="post" action="/goals/{{ goal.goal_id }}/extend">
-            <input type="hidden" name="month" value="{{ selected_month }}">
-            <button class="btn btn-outline-secondary" type="submit">Extend</button>
-          </form>
-          {% endif %}
-          {% if goal.status == 'active' %}
-          <form method="post" action="/goals/{{ goal.goal_id }}/status">
-            <input type="hidden" name="status" value="paused">
-            <button class="btn btn-outline-secondary" type="submit">Pause</button>
-          </form>
-          {% elif goal.status == 'paused' %}
-          <form method="post" action="/goals/{{ goal.goal_id }}/status">
-            <input type="hidden" name="status" value="active">
-            <button class="btn btn-outline-secondary" type="submit">Activate</button>
-          </form>
-          {% endif %}
+          {% endfor %}
         </div>
       </article>
       {% endfor %}
     </div>
     {% else %}
-    <p class="subtle">No goals yet. Create one below.</p>
+    <p class="subtle">No goals yet.{% if not read_only %} Create one below.{% endif %}</p>
     {% endif %}
   </section>
 
+  {% if not read_only %}
   <section class="nancy-section">
     <div class="nancy-section-head">
       <div>
         <h2>{{ 'Edit goal' if edit_goal else 'New goal' }}</h2>
       </div>
       {% if edit_goal %}
-      {{ role_link('New goal', '/goals', 'nancy') }}
+      {{ role_link('New goal', '/goals?month=' ~ selected_month, 'nancy') }}
       {% endif %}
     </div>
     <form class="goal-form" method="post" action="{{ '/goals/' ~ edit_goal.id if edit_goal else '/goals' }}">
+      <input type="hidden" name="month" value="{{ selected_month }}">
+      <input type="hidden" name="auto_fund_present" value="1">
+      {% if edit_goal %}<input type="hidden" name="revision" value="{{ edit_goal.revision }}">{% endif %}
       <fieldset class="nancy-goal-group span-form">
         <legend>Goal</legend>
       <label class="form-label">
@@ -116,7 +111,7 @@
         <select class="form-select" name="linked_transaction_id">
           <option value="">None</option>
           {% for txn in transactions %}
-          <option value="{{ txn.id }}" {% if edit_goal and edit_goal.linked_transaction_id == txn.id %}selected{% endif %}>
+          <option value="{{ txn.id }}:{{ txn.incarnation }}" {% if edit_goal and edit_goal.linked_transaction_id == txn.id %}selected{% endif %}>
             #{{ txn.id }} · {{ txn.posted_on }} · {{ txn.description }} · {{ txn.amount_cents | money }}
           </option>
           {% endfor %}
@@ -141,7 +136,7 @@
       </label>
       <label class="form-label">
         <span>Target month (YYYY-MM)</span>
-        <input class="form-control" name="target_month" value="{{ edit_goal.target_month if edit_goal else '' }}" pattern="[0-9]{4}-[0-9]{2}">
+        <input class="form-control" name="target_month" value="{{ edit_goal.target_month or '' if edit_goal else '' }}" pattern="[0-9]{4}-[0-9]{2}">
       </label>
       </fieldset>
       <fieldset class="nancy-goal-group span-form">
@@ -187,6 +182,7 @@
       </div>
     </form>
   </section>
+  {% endif %}
 </div>
 </div>
 {% endblock %}

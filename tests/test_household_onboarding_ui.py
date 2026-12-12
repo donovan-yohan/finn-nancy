@@ -37,7 +37,7 @@ class HouseholdTemplateTests(unittest.TestCase):
     def test_empty_household_starts_with_local_name_not_banks(self):
         html = render()
         self.assertIn('Add yourself', html)
-        self.assertIn('Add other household members next', html)
+        self.assertIn('Adding a person doesn’t create a private login or grant bank access.', html)
         self.assertIn('data-household-onboarding', html)
         self.assertIn('for="member-name"', html)
         self.assertNotIn('Sample A', html)
@@ -140,7 +140,7 @@ class HouseholdTemplateTests(unittest.TestCase):
         self.assertIn('data-draft-key="82:fixture&lt;&amp;&gt;"', html)
         self.assertIn('&lt;script&gt;bad()&lt;/script&gt;', html)
         self.assertNotIn('<script>bad()', html)
-        self.assertIn('Main source · New transactions', html)
+        self.assertIn('Main source · Record after review', html)
         self.assertIn('Matching source · Existing transactions only', html)
         self.assertIn('data-save disabled', html)
 
@@ -261,7 +261,7 @@ def test_real_backend_router_renders_empty_then_named_household_without_provider
     """Vertical application template/API proof; no moving fixture assumptions."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from app.banking.service import BankingService
+    from app.banking.service import BankingService, CONSENT_TEXT, CONSENT_VERSION
     from app.banking.web import build_router
     from app.banking.client import PlaidClient
     from app.config import Settings, get_settings
@@ -292,7 +292,11 @@ def test_real_backend_router_renders_empty_then_named_household_without_provider
             ids.append(response.json()['member_id'])
         assert len(set(ids)) == 2
         page = client.get('/connections')
-        assert 'Add family member' in page.text
+        assert 'Add household member' in page.text
+        assert 'This workspace is shared.' in page.text
+        assert 'Bank connections are optional.' in page.text
+        assert f'data-consent-version="{CONSENT_VERSION}"' in page.text
+        assert page.text.count(CONSENT_TEXT) == len(ids)
         assert 'requests up to 730 days of transactions for a new connection. Your bank may provide less.' in page.text
         for id_, name in zip(ids, ['Synthetic Avery', 'Synthetic Rowan']):
             assert f'data-member="{id_}"' in page.text

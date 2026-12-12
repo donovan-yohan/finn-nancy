@@ -52,6 +52,12 @@
     return status === 408 || status === 425 || status === 429 || status >= 500;
   }
 
+  // Removed submissions retain historical durability but have no document.
+  function isDurableCapture(payload, id) {
+    return payload?.durable === true && payload.client_capture_id === id &&
+      Number.isSafeInteger(payload.source_document_id) && payload.source_document_id > 0;
+  }
+
   function createCaptureRecord(file, metadata, idGenerator, now) {
     if (!file || typeof file.size !== "number") {
       throw new Error("capture file is required");
@@ -386,6 +392,7 @@
     nextState: nextState,
     retryDelay: retryDelay,
     isTransientStatus: isTransientStatus,
+    isDurableCapture: isDurableCapture,
     createCaptureRecord: createCaptureRecord,
     putCapture: putCapture,
     getCapture: getCapture,

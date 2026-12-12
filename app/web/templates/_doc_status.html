@@ -7,8 +7,10 @@
       + ['Saved ' ~ doc.created_at ~ ' UTC', 'File #' ~ doc.id] %}
   {% set context = context | join(' · ') %}
   <span class="fn-capture-meta">{{ context }}</span>
+  {% if processing_read_only %}Needs review{% else %}
   <a class="btn btn-outline-secondary" href="/processing/{{ doc.id }}/review/{{ doc.target.key }}#selected-file"
      aria-label="Review {{ doc.target.kind }}: {{ doc.original_name }} · {{ context }}">Review {{ doc.target.kind }}</a>
+  {% endif %}
   {% elif doc.status == 'staged' %}Processing…
   {% elif doc.booked %}Recorded in the ledger
   {% elif doc.status == 'needs_review' %}No review available
@@ -28,7 +30,7 @@
   <strong>{% if processing_read_only is defined %}Couldn't read this file.{% else %}#{{ doc.id }}: couldn't read this file.{% endif %}</strong>
   <span class="fn-muted">Tried {{ failure.attempts }} time{{ '' if failure.attempts == 1 else 's' }}.
     The original is safe.</span>
-  {% if not processing_read_only %}<button class="btn btn-outline-secondary"
+  {% if not processing_read_only and not read_only %}<button class="btn btn-outline-secondary"
           {% if processing_read_only is defined %}hx-on::after-request="if (event.detail.successful) location.reload()"{% endif %}
           hx-post="/documents/{{ doc.id }}/retry"
           hx-target="closest .doc-status"

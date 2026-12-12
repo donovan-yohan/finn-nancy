@@ -115,14 +115,20 @@ def _account(conn, evidence, scopes):
     return rows[0] if len(rows) == 1 else None
 
 
-def list_alerts(conn, source_key, cards, before_id=None, *, scopes=None):
+def list_alerts(conn, source_key, cards, before_id=None, *, scopes=None, scope='all', alert_id=None):
     scopes = _review_scopes(source_key, cards, scopes)
+    first, last = 1, before_id - 1 if before_id is not None else 2**63 - 1
+    if alert_id is not None:
+        first = last = alert_id
     rows = conn.execute('''SELECT e.id,e.authorized_on,e.card_last4,e.amount_cents,e.currency,e.merchant,
-        r.id AS review_id,r.decision,r.reason,a.name AS reviewed_account
+        r.id AS review_id,r.previous_id,r.decision,r.reason,
+        r.account_id AS reviewed_account_id,a.name AS reviewed_account
         FROM rogers_alerts e LEFT JOIN rogers_alert_reviews r ON r.id=(
             SELECT MAX(id) FROM rogers_alert_reviews WHERE alert_id=e.id)
         LEFT JOIN accounts a ON a.id=r.account_id
-        WHERE (? IS NULL OR e.id<?) ORDER BY e.id DESC LIMIT ?''', (before_id, before_id, PAGE_SIZE + 1))
+        WHERE e.id BETWEEN ? AND ? AND (?='all' OR (?='pending' AND r.id IS NULL)
+            OR (?='reviewed' AND r.id IS NOT NULL))
+        ORDER BY e.id DESC LIMIT ?''', (first, last, scope, scope, scope, PAGE_SIZE + 1))
     result = []
     for row in rows:
         account = _account(conn, row, scopes)
@@ -131,6 +137,14 @@ def list_alerts(conn, source_key, cards, before_id=None, *, scopes=None):
         item['suggested_account'] = account['name'] if account else None
         result.append(item)
     return result
+
+
+def review_at_revision(conn, alert_id, expected_review_id):
+    """The unique successor of the reviewed state, even if superseded since."""
+    row = conn.execute('''SELECT id AS review_id, COALESCE(previous_id,0) AS expected_review_id,
+            decision AS action, account_id, reason FROM rogers_alert_reviews
+        WHERE alert_id=? AND previous_id IS ?''', (alert_id, expected_review_id or None)).fetchone()
+    return dict(row) if row else None
 
 
 def decide(conn, alert_id, expected_review_id, action, account_id, reason, source_key, cards, *, scopes=None):

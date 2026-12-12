@@ -13,7 +13,8 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.db import engine
 from app.ingest import storage
-from tests.test_pdf_statement_adapter import SCOTIA_ROWS, _scotia_pdf
+from tests.test_pdf_statement_adapter import SCOTIA_ROWS, _scotia_pdf, _synthetic_card_pdf
+from tests.test_review_api import _snapshot, keyed
 
 
 def _client(db_path: str, data_dir: str, monkeypatch) -> TestClient:
@@ -103,6 +104,30 @@ def test_blocked_statement_still_shows_its_pages_and_names_the_break(
     assert "Nothing from this statement has been recorded" in body
     assert "running balance" in body
     assert f"/review/pdf/{document_id}/page/0.png" in body
+
+
+def test_read_only_pdf_inspection_never_observes_new_cards(keyed, app_env, monkeypatch):
+    raw = _synthetic_card_pdf(
+        [("9002", [("Jul 1", "Jul 2", "GENERATED SHOP", "EXAMPLE REGION", "25.00")])],
+        previous="0.00", credits="0.00", debits="25.00", closing="25.00",
+    )
+    doc = _store(app_env, raw)
+    path = f"/review/pdf/{doc}"
+    before = _snapshot(app_env)
+    monkeypatch.setenv("READ_ONLY", "true")
+    get_settings.cache_clear()
+    for client in (keyed, TestClient(keyed.app)):
+        page = client.get(path)
+        assert page.status_code == 200 and "Unnamed card" in page.text and "••9002" in page.text
+        assert client.get(f"{path}/page/0.png").status_code == 200
+        assert _snapshot(app_env) == before
+
+    monkeypatch.setenv("READ_ONLY", "false")
+    get_settings.cache_clear()
+    assert keyed.get(path).status_code == 200
+    with engine.read_conn(app_env) as conn:
+        assert conn.execute("SELECT count(*) FROM card_holders WHERE card_last4='9002' "
+                            "AND account_id IS NULL").fetchone()[0] == 1
 
 
 def test_missing_document_is_not_found(empty_db, tmp_path, monkeypatch):

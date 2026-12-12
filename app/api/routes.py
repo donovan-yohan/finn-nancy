@@ -29,7 +29,7 @@ def finance_agent_help(request: Request, response: Response) -> FinanceAgentHelp
     """Discover the daily bookkeeping guide and the current build's HTTP schema."""
     response.headers["Cache-Control"] = "no-store"
     return FinanceAgentHelp(
-        guide_version=3,
+        guide_version=9,
         workflows=WORKFLOWS,
         guide_markdown=_AGENT_GUIDE,
         openapi_path=request.app.openapi_url,
@@ -39,12 +39,15 @@ def finance_agent_help(request: Request, response: Response) -> FinanceAgentHelp
 @router.post("/ingest")
 async def ingest(request: Request, file: UploadFile = File(...)):
     raw = await file.read()
-    result = service.ingest_bytes(
-        raw=raw,
-        filename=file.filename or "upload",
-        channel="api",
-        declared_mime=file.content_type,
-    )
+    try:
+        result = service.ingest_bytes(
+            raw=raw,
+            filename=file.filename or "upload",
+            channel="api",
+            declared_mime=file.content_type,
+        )
+    except service.ReadOnlyWorkspace as exc:
+        raise HTTPException(403, str(exc)) from exc
     status_url = str(request.url_for("api_document_status", doc_id=result["doc_id"]))
     return {**result, "status_url": status_url}
 
@@ -62,6 +65,8 @@ def record_transaction(body: TransactionIn):
     """
     try:
         return service.record_transaction(**body.model_dump())
+    except service.ReadOnlyWorkspace as exc:
+        raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

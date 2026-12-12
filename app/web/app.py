@@ -10,10 +10,22 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from ..api.account_groups import router as account_groups_api_router
+from ..api.category_targets import router as category_targets_api_router
+from ..api.close_routes import router as close_api_router
 from ..api.middleware import ApiGuardMiddleware
 from ..api.authority import RequestAuthorityMiddleware, configure_server_logging, unhandled_error_response
 from ..api.routes import router as api_router
 from ..api.finance_routes import router as finance_router
+from ..api.saved_views import router as saved_views_router
+from ..api.budget_routes import router as budget_router
+from ..api.goal_routes import router as goal_api_router
+from ..api.insights import router as insights_api_router
+from ..api.manage import router as manage_api_router
+from ..api.queues import router as queues_api_router
+from ..api.structured_imports import router as structured_imports_api_router
+from ..api.reconciliation import router as reconciliation_api_router
+from ..api.review_routes import router as review_api_router
 from ..banking.auto_sync import run_auto_sync
 from ..banking.completion import run_link_completion
 from ..banking.rogers_mailbox import RogersMailbox, run_mailbox
@@ -159,7 +171,19 @@ def create_app() -> FastAPI:
     app.include_router(activity_review_router)
     app.include_router(backlog_router)
     app.include_router(api_router)
+    app.include_router(account_groups_api_router)
+    app.include_router(category_targets_api_router)
+    app.include_router(close_api_router)
     app.include_router(finance_router)
+    app.include_router(saved_views_router)
+    app.include_router(budget_router)
+    app.include_router(goal_api_router)
+    app.include_router(insights_api_router)
+    app.include_router(manage_api_router)
+    app.include_router(queues_api_router)
+    app.include_router(structured_imports_api_router)
+    app.include_router(reconciliation_api_router)
+    app.include_router(review_api_router)
     app.include_router(build_banking_router(banking, app.state.rogers_mailbox))
     app.include_router(chat_router)
     app.include_router(close_router)

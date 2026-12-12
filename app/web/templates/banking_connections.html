@@ -10,10 +10,10 @@
 {% if not overview.network_allowed %}<p class="household-setup">{{ overview.setup.message if overview.setup is defined else 'Bank connections are disabled. Ask the operator to configure access.' }}</p>{% endif %}
 <section class="household-add" data-scope="member-add">
   <h2>Your household</h2>
-  <p class="fn-muted">{{ 'Add another person, then connect banks for each member if needed.' if overview.members else 'Start with your name. Add other household members next; bank connections are optional.' }}</p>
+  <p class="fn-muted">This workspace is shared. Adding a person doesn’t create a private login or grant bank access. Bank connections are optional.</p>
   <form class="fn-editor" data-form="member-add" data-draft-key="member-add">
     {{ ui.name_field('member-name', disabled=overview.read_only) }}
-    <div class="fn-actions"><button class="btn btn-primary" type="submit"{% if overview.read_only %} disabled{% endif %}>{{ 'Add family member' if overview.members else 'Add yourself' }}</button></div>
+    <div class="fn-actions"><button class="btn btn-primary" type="submit"{% if overview.read_only %} disabled{% endif %}>{{ 'Add household member' if overview.members else 'Add yourself' }}</button></div>
   </form>
   {{ ui.feedback('member-add-feedback') }}
 </section>
@@ -84,7 +84,7 @@
           </fieldset>
           <div class="fn-field"><label class="form-label" for="{{ key }}-owner">Account owner</label><select class="form-select" id="{{ key }}-owner" name="owner" required{% if local_read_only %} disabled{% endif %}><option value=""{% if not a.ownership %} selected{% endif %}>Choose personal or shared</option><option value="shared"{% if a.ownership == 'shared' %} selected{% endif %}>Shared household account</option>{% for owner in overview.members if not owner.needs_name and owner.is_active|default(true) %}<option value="{{ owner.id }}"{% if a.ownership == 'personal' and a.owner_member_id == owner.id %} selected{% endif %}>Personal · {{ owner.name }}</option>{% endfor %}</select></div>
           <div class="fn-field"><label class="form-label" for="{{ key }}-included">Use in household review</label><select class="form-select" id="{{ key }}-included" name="included" required{% if local_read_only %} disabled{% endif %}><option value=""{% if a.included is none %} selected{% endif %}>Choose include or exclude</option><option value="include"{% if a.included %} selected{% endif %}>Include in review</option><option value="exclude"{% if a.included is not none and not a.included %} selected{% endif %}>Exclude from review</option></select></div>
-          <div class="fn-field"><label class="form-label" for="{{ key }}-role">Bank feed source</label><select class="form-select" id="{{ key }}-role" name="role" required{% if local_read_only %} disabled{% endif %}><option value=""{% if not a.role %} selected{% endif %}>Choose a source role</option><option value="primary"{% if a.role == 'primary' %} selected{% endif %}>Main source · New transactions</option><option value="secondary"{% if a.role == 'secondary' %} selected{% endif %}>Matching source · Existing transactions only</option></select><p class="form-text">Use one main source per ledger account. A second connection matches evidence without recording duplicates.</p></div>
+          <div class="fn-field"><label class="form-label" for="{{ key }}-role">Bank feed source</label><select class="form-select" id="{{ key }}-role" name="role" required{% if local_read_only %} disabled{% endif %}><option value=""{% if not a.role %} selected{% endif %}>Choose how to use this feed</option><option value="primary"{% if a.role == 'primary' %} selected{% endif %}>Main source · Record after review</option><option value="secondary"{% if a.role == 'secondary' %} selected{% endif %}>Matching source · Existing transactions only</option></select><p class="form-text">Use one main source per ledger account. A second connection matches evidence without recording duplicates.</p></div>
           <div class="fn-actions"><button class="btn btn-primary" type="submit" data-save disabled>Save changes</button><button class="btn btn-outline-secondary" type="reset"{% if local_read_only %} disabled{% endif %}>Cancel</button></div>
         </form>
       </details>
@@ -111,7 +111,7 @@
     </div>
   </details>
   {% endif %}
-  {% if member_active and m.consented %}<details class="fn-disclosure" data-disclosure-key="withdraw-{{ m.id }}"><summary>Manage consent for {{ member_label }}</summary><div data-scope="withdraw-{{ m.id }}"><p class="form-text">Disconnect banks before withdrawing to revoke provider access. Withdrawal stops further requests.</p><button class="btn btn-link" type="button" data-action="withdraw" data-member-id="{{ m.id }}" data-focus-key="withdraw-{{ m.id }}"{% if local_read_only %} disabled{% endif %}>Withdraw consent for {{ member_label }}</button>{{ ui.feedback('withdraw-' ~ m.id ~ '-feedback') }}</div></details>{% endif %}
+  {% if member_active and m.consented %}<details class="fn-disclosure" data-disclosure-key="withdraw-{{ m.id }}"><summary>Manage consent for {{ member_label }}</summary><div data-scope="withdraw-{{ m.id }}"><p class="form-text">Disconnect first to revoke bank access. Withdrawing consent only stops new requests.</p><button class="btn btn-link" type="button" data-action="withdraw" data-member-id="{{ m.id }}" data-focus-key="withdraw-{{ m.id }}"{% if local_read_only %} disabled{% endif %}>Withdraw consent for {{ member_label }}</button>{{ ui.feedback('withdraw-' ~ m.id ~ '-feedback') }}</div></details>{% endif %}
 </section>
 {% endfor %}
 <div data-active-link hidden></div>

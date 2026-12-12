@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import secrets
 import sqlite3
 import threading
@@ -15,7 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 from ..db import repo_period_policy
+from ..api.auth import require_api_token
 from ..api.authority import api_session_binding, is_api_request
+from ..api.finance_schemas import HttpId, PositiveId
+from ..api.private_json import PrivateJSONRoute
+from ..web.routes.pwa import STATIC_DIR, static_assets_version
 from ..web.templating import templates
 from .client import BankingError
 
@@ -63,8 +68,9 @@ class Decision(StrictBody):
     acknowledge_candidates: bool = False
 
 class Receipt(StrictBody):
-    extraction_id: int
-    transaction_id: int
+    extraction_id: PositiveId
+    transaction_id: PositiveId
+    receipt_token: str = Field(pattern=r'^[a-f0-9]{64}$')
     operation_key: str = Field(min_length=1,max_length=180)
     reason: str = Field(min_length=1,max_length=500)
 
@@ -77,7 +83,9 @@ class AlertReview(StrictBody):
 
 
 def build_router(service, mailbox=None):
-    router=APIRouter()
+    router = APIRouter(route_class=PrivateJSONRoute)
+    # A returning browser can still have the previous cache-first worker.
+    banking_script = f'/static/banking.js?v={static_assets_version(STATIC_DIR)}'
     sessions={}
     lock=threading.Lock()
     cookie='fn_banking_session'
@@ -120,7 +128,7 @@ def build_router(service, mailbox=None):
         # Provider operations still require the explicitly configured origin.
         return validate_browser_write(request, service.origin)
 
-    def local_write(request: Request):
+    def local_origin(request: Request):
         origin = service.origin
         if not origin and not is_api_request(request) and request.scope.get('scheme') == 'http':
             # Only server-supplied local socket metadata can establish fallback
@@ -135,7 +143,10 @@ def build_router(service, mailbox=None):
                 if address is not None and address.is_loopback and type(port) is int and 1 <= port <= 65535:
                     literal = f'[{address}]' if address.version == 6 else str(address)
                     origin = f'http://{literal}' + (f':{port}' if port != 80 else '')
-        return validate_browser_write(request, origin)
+        return origin
+
+    def local_write(request: Request):
+        return validate_browser_write(request, local_origin(request))
 
     def safe(call):
         try:
@@ -147,7 +158,8 @@ def build_router(service, mailbox=None):
             raise HTTPException(409,'account_or_evidence_conflict') from None
 
     def page(request, template, context, session=None):
-        response=templates.TemplateResponse(request,template,{'active':'more','brand':'finn',**context})
+        response=templates.TemplateResponse(request,template,{'active':'more','brand':'finn',
+            'banking_script':banking_script,**context})
         if session is None:
             ensure_session(request,response)
         response.headers['Cache-Control']='no-store'
@@ -158,8 +170,9 @@ def build_router(service, mailbox=None):
     def connections(request: Request):
         response=JSONResponse({})
         browser,_=ensure_session(request,response)
-        rendered=page(request,'banking_connections.html',{'overview':service.overview(),
-            'pending_links':service.browser_links(browser)},session=browser)
+        snapshot = service.overview(browser=browser)
+        rendered=page(request,'banking_connections.html',{'overview':snapshot,
+            'pending_links':snapshot['pending_links']},session=browser)
         for header,value in response.raw_headers:
             if header==b'set-cookie':
                 rendered.raw_headers.append((header,value))
@@ -167,7 +180,16 @@ def build_router(service, mailbox=None):
 
     @router.get('/bank-feed',response_class=HTMLResponse)
     def bank_feed(request: Request, alerts_before: int | None = Query(None, ge=1, lt=2**63)):
+        # A proxy may rewrite both Host and scheme. The browser compares its
+        # actual address; only local_write authorizes the submission.
+        receipt_origin = local_origin(request)
+        if not service.origin and receipt_origin != f'http://{request.headers.get("host", "")}':
+            receipt_origin = ''
+        # Never render credentials, paths or queries from a misconfigured URL.
+        if not re.fullmatch(r'https?://[a-zA-Z0-9.\[\]:_-]+', receipt_origin):
+            receipt_origin = ''
         return page(request,'banking_feed.html',{'rows':service.feed(),'receipts':service.pending_receipts(),
+            'receipt_origin': receipt_origin,
             'rogers':mailbox.page(alerts_before) if mailbox else None})
 
     @router.get('/bank-feed/{subject_id}',response_class=HTMLResponse)
@@ -178,7 +200,7 @@ def build_router(service, mailbox=None):
     def overview(request: Request):
         response=JSONResponse({})
         sid,csrf=ensure_session(request,response)
-        response.body=JSONResponse({**service.overview(),'csrf':csrf}).body
+        response.body=JSONResponse({**service.overview(browser=sid),'csrf':csrf}).body
         response.headers['content-length']=str(len(response.body))
         response.headers['Cache-Control']='no-store'
         return response
@@ -231,16 +253,50 @@ def build_router(service, mailbox=None):
     def decide(subject_id:int,body:Decision,_=Depends(browser_write)):
         return safe(lambda:service.decide(subject_id,**body.model_dump()))
 
+    keyed = [Depends(require_api_token)]
+
     @router.post('/connections/data/receipt')
-    def receipt(body:Receipt,_=Depends(browser_write)):
-        return safe(lambda:service.attach_receipt(**body.model_dump()))
+    def receipt(body: Receipt, _=Depends(local_write)):
+        return safe(lambda: service.attach_receipt(**body.model_dump()))
+
+    def check_filters(request: Request, *allowed: str):
+        params = request.query_params
+        if set(params) - set(allowed) or len(params.multi_items()) != len(params):
+            raise HTTPException(422, 'Unknown or repeated filter.')
+
+    @router.get('/api/bank-feed/late-receipts', dependencies=keyed)
+    def late_receipts(request: Request, after_extraction_id: HttpId | None = None):
+        check_filters(request, 'after_extraction_id')
+        receipts, cursor = service.pending_receipt_page(after_extraction_id or 0)
+        return {'read_only': service.read_only(), 'next_after_extraction_id': cursor, 'rows': [
+            {'doc_id': row['document_id'], 'sha256': row['sha256'], 'extraction_id': row['extraction_id'],
+             'merchant': row['merchant'], 'posted_on': row['posted_on'], 'amount_cents': row['amount_cents'],
+             'currency': row['currency'], 'detail_href': f"/api/review/documents/{row['document_id']}",
+             'candidates': [{k: t[k] for k in ('id', 'can_attach', 'period_locked')} for t in row['candidates']]}
+            for row in receipts
+        ]}
 
     if mailbox is not None:
+        @router.get('/api/bank-feed/alerts', dependencies=keyed)
+        def alert_page(request: Request, scope: Literal['all', 'pending', 'reviewed'] = 'all',
+                       before_id: HttpId | None = None):
+            check_filters(request, 'scope', 'before_id')
+            return mailbox.review_page(scope, before_id)
+
+        @router.get('/api/bank-feed/alerts/{alert_id}', dependencies=keyed)
+        def alert_detail(request: Request, alert_id: HttpId,
+                         expected_review_id: str | None = Query(None, pattern=r'^(0|[1-9][0-9]{0,18})$')):
+            check_filters(request, 'expected_review_id')
+            revision = int(expected_review_id) if expected_review_id is not None else None
+            if revision is not None and revision >= 2**63:
+                raise HTTPException(422, 'Invalid revision.')
+            page = mailbox.review_page(alert_id=alert_id, expected_review_id=revision)
+            if not page['rows']:
+                raise HTTPException(404, 'alert_not_found')
+            return page['rows'][0]
+
         @router.post('/connections/data/rogers-alert/{alert_id}')
-        def review_alert(alert_id: int, body: AlertReview, _=Depends(local_write)):
-            if not 0 < alert_id < 2**63:
-                raise HTTPException(404,'alert_not_found')
-            return JSONResponse(safe(lambda:mailbox.decide(alert_id, **body.model_dump())),
-                                headers={'Cache-Control':'no-store'})
+        def review_alert(alert_id: HttpId, body: AlertReview, _=Depends(local_write)):
+            return safe(lambda: mailbox.decide(alert_id, **body.model_dump()))
 
     return router

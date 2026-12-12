@@ -1,0 +1,46 @@
+{% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import original_label, role_link %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/activity.css">{% endblock %}
+{% block title %}Linked transaction · Finn Nancy{% endblock %}
+{% block content %}
+<header class="fn-page-head">
+  <div>
+    <h1>Linked transaction</h1>
+    {% if txn %}<p class="fn-muted text-break">{{ txn.goal_name }} · {{ selected_month }}</p>{% endif %}
+  </div>
+  <div class="fn-actions">
+    {{ role_link('Back to Goals · ' ~ selected_month, '/goals?month=' ~ selected_month ~ '#goal-' ~ goal_id, 'nancy') }}
+  </div>
+</header>
+{% if txn %}
+<section class="tx-evidence p-3" aria-labelledby="transaction-heading">
+  <h2 id="transaction-heading" class="text-break">{{ txn.description }}</h2>
+  <dl class="row row-cols-2 row-cols-lg-3 d-flex gap-0 gx-0 gy-3 text-break">
+    <div><dt>Amount</dt><dd class="tx-amount">{{ txn.amount_cents | money }} {{ txn.currency or 'Currency unknown' }}</dd></div>
+    <div><dt>Posted date</dt><dd>{{ txn.posted_on }}</dd></div>
+    <div><dt>Account</dt><dd>{{ txn.account_name }}</dd></div>
+    <div><dt>Transaction</dt><dd>#{{ txn.id }} · {{ txn.source }}</dd></div>
+    <div><dt>Accounting flow</dt><dd>{{ txn.flow_kind | replace('_', ' ') }}</dd></div>
+    {% if txn.counterparty %}<div><dt>Counterparty</dt><dd>{{ txn.counterparty }}</dd></div>{% endif %}
+    {% if txn.semantic_status != 'complete' %}<div><dt>Needs accounting review</dt><dd>{{ txn.semantic_reason }}</dd></div>{% endif %}
+    {% for split in txn.splits %}<div><dt>Category · {{ split.category_name }}</dt><dd>{{ split.amount_cents | money }}</dd></div>{% endfor %}
+    {% if txn.notes %}<div><dt>Notes</dt><dd>{{ txn.notes }}</dd></div>{% endif %}
+  </dl>
+  <div class="tx-originals">
+    <h3>Linked originals</h3>
+    {% if txn.originals %}<ul>
+      {% for original in txn.originals %}
+      {% set label = original_label(original, txn.originals) %}
+      <li>{% if original.original_href %}<a class="btn btn-link" href="{{ original.original_href }}">{{ label }}</a>
+      {% else %}{{ label }} (unavailable){% endif %}</li>
+      {% endfor %}
+    </ul>{% else %}<p class="fn-muted">No linked originals.</p>{% endif %}
+    {% for bank in txn.bank_sources %}<a class="btn btn-link" href="/bank-feed/{{ bank.subject_id }}">{{ 'Plaid source changed' if bank.changed else 'View Plaid source' }}</a>{% endfor %}
+  </div>
+  {% if txn.locked %}<p class="fn-muted">The posting month is closed.</p>
+  {% elif not read_only %}<div class="fn-actions">
+    <a class="btn btn-outline-secondary" href="/txn/{{ txn.id }}/edit?goal_id={{ goal_id }}&amp;month={{ selected_month }}&amp;incarnation={{ incarnation }}">Edit transaction</a>
+  </div>{% endif %}
+</section>
+{% else %}<p role="alert">This transaction is no longer linked to this goal.</p>{% endif %}
+{% endblock %}
