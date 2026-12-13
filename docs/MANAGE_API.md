@@ -54,7 +54,7 @@ Supply `effective_from_month` (`YYYY-MM`), `reason`, and `configuration_state`. 
 
 ## Verify before retrying
 
-Expect `303` and `X-FN-Caller: api`. Do not follow the redirect to HTML. Repeat `GET /api/manage`, match the same row ID, and compare every submitted value after normalization. For creates, compare IDs before and after and require exactly one new matching row. For a policy, read `?month=<effective_from_month>` and verify the new `statement_policy.id`, effective month, and configuration. The audit reason is not returned.
+Expect `303` and `X-FN-Caller: api`. Do not follow the redirect to HTML. Repeat `GET /api/manage`, match the same row ID, and compare the returned fields with the normalized values you submitted. For creates, compare IDs before and after and require exactly one new matching row. For a policy, read `?month=<effective_from_month>` and verify the new `statement_policy.id`, effective month, and configuration. The audit reason is not returned.
 
 A missing or invalid key on the read returns `401`, or `503` if API access is disabled. Invalid query fields return `400`. Forms can refuse invalid values (`400` or `422`), read-only writes (`403`), and changes across a closed period (`409`). Do not work around a refusal.
 
