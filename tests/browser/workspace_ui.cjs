@@ -213,7 +213,11 @@ async function main() {
       await cdp.eval(`(()=>{const s=document.querySelector('[data-theme-select]');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       await cdp.until(`document.documentElement.dataset.theme===${JSON.stringify(value)}&&document.documentElement.dataset.bsTheme===${JSON.stringify(value)}&&document.cookie.split(';').some(v=>v.trim()==='finn_nancy_theme='+${JSON.stringify(value)})`);
     }
-    async function settled(){await cdp.until("!document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping')");}
+    async function settled(){
+      await cdp.until("!document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping')");
+      await cdp.eval(`window.fnMotion && new Promise(resolve=>requestAnimationFrame(()=>resolve())).then(()=>
+        Promise.allSettled(document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished)).then(()=>true))`);
+    }
     async function click(selector) {
       await settled();
       const point=await cdp.eval(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n?.checkVisibility())throw Error('Invisible pointer target');n.scrollIntoView({block:'center',behavior:'instant'});const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:n.contains(document.elementFromPoint(x,y))};})()`);
@@ -355,6 +359,7 @@ async function main() {
     await cdp.until("location.search==='?month=2026-01'&&document.readyState==='complete'&&document.querySelector('#home-month')?.value==='2026-01'");
     assert.ok(await cdp.eval("document.querySelector('.home-recent a.btn-link').getAttribute('href')==='/activity?month=2026-01&mode=all'"));
     await click('.fn-more > summary');
+    await settled();
     assert.equal(await cdp.eval("document.querySelector('.fn-more').open&&[...document.querySelectorAll('.fn-more nav a')].every(n=>n.checkVisibility()&&n.getBoundingClientRect().height>=48)"),true);
     assert.equal(await cdp.eval('document.documentElement.scrollWidth<=innerWidth+1'),true);
     const ax=await cdp.call('Accessibility.getFullAXTree');

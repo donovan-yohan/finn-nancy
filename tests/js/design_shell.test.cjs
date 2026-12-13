@@ -55,6 +55,10 @@ async function key(cdp, key, code, virtual, native, text) {
   await cdp.call('Input.dispatchKeyEvent', {type:'keyUp', key, code,
     windowsVirtualKeyCode:virtual, nativeVirtualKeyCode:native});
 }
+async function settled(cdp) {
+  await cdp.eval(`new Promise(resolve=>requestAnimationFrame(()=>resolve())).then(()=>
+    Promise.allSettled(document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished)).then(()=>true))`);
+}
 async function click(cdp, selector) {
   const point = await cdp.eval(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});
     n.scrollIntoView({block:'center',behavior:'instant'});const r=n.getBoundingClientRect();
@@ -116,7 +120,7 @@ async function main() {
           const geometry = await cdp.eval(`(()=>{
             const main=document.querySelector('main'),header=document.querySelector('.fn-header'),nav=document.querySelector('.fn-nav');
             const rect=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom};};
-            const targets=[...document.querySelectorAll('.fn-nav>a,.fn-more>summary,[data-theme-select]')];
+            const targets=[...document.querySelectorAll('.fn-wordmark,.fn-nav>a,.fn-more>summary,[data-theme-select]')];
             return {theme:document.documentElement.dataset.bsTheme,overflow:document.documentElement.scrollWidth>innerWidth,
               main:rect(main),header:rect(header),position:getComputedStyle(header).position,nav:rect(nav),
               body:getComputedStyle(document.body).backgroundColor,appearanceHidden:document.querySelector('.theme-control').hidden,
@@ -134,6 +138,7 @@ async function main() {
           if(width<768) assert.equal(geometry.main.x,16);
           // Pointer toggles native More, which reflows instead of covering content.
           await click(cdp,'.fn-more>summary');
+          await settled(cdp);
           await cdp.until("document.querySelector('.fn-more').open");
           assert.equal(await cdp.eval('document.documentElement.scrollWidth>innerWidth'),false);
           assert.equal(await cdp.eval("document.querySelector('main').getBoundingClientRect().y>=document.querySelector('.fn-header').getBoundingClientRect().bottom"),true);
@@ -145,6 +150,7 @@ async function main() {
           await cdp.until("document.querySelector('.fn-more').open");
           await key(cdp,'Enter','Enter',13,36,'\r');
           await cdp.until("!document.querySelector('.fn-more').open");
+          await settled(cdp);
           await cdp.eval('scrollTo({top:0,behavior:"instant"})');
           const shot = await cdp.call('Page.captureScreenshot', {format:'png'});
           const image=`${route.slice(1)}-${width}-${theme}.png`;
@@ -182,13 +188,14 @@ async function main() {
       document.body.dispatchEvent(new Event('htmx:afterSwap',{bubbles:true}));})()`);
     assert.equal(await cdp.eval("document.activeElement.matches('[data-theme-select]')"),true);
     await cdp.eval("document.activeElement.blur()");
-    // HTMX closes an open quick-picker without removing its file/provenance hooks.
+    // An unrelated HTMX load must not dismiss the open quick-picker.
     await click(cdp,'.fn-more>summary');
     await cdp.until("document.querySelector('.fn-more').open");
+    await settled(cdp);
     await click(cdp,'.fn-quick-capture>summary');
     await cdp.until("document.querySelector('details.fab').open");
     await cdp.eval("document.body.dispatchEvent(new Event('htmx:afterOnLoad'))");
-    assert.equal(await cdp.eval("document.querySelector('details.fab').open"),false);
+    assert.equal(await cdp.eval("document.querySelector('details.fab').open"),true);
     assert.deepEqual(await cdp.eval("['capture-camera-input','capture-files-input'].map(id=>{const n=document.getElementById(id);return {source:n.dataset.source,intent:n.dataset.intent,name:n.name}})"),[
       {source:'camera',intent:'receipt',name:'files'},{source:'file',intent:'receipt',name:'files'}]);
     // Normal notices remain readable with a 48px dismiss target, not Bootstrap's hidden .toast.
@@ -197,11 +204,32 @@ async function main() {
     await cdp.eval("document.querySelector('#toast').replaceChildren()");
     await cdp.until('!!navigator.serviceWorker.controller');
     await cdp.eval('navigator.serviceWorker.ready.then(()=>true)');
-    for (const asset of ['foundation/vendor/bootstrap.min.css','foundation/tokens.css','foundation/components.css','generated.css']) {
+    for (const asset of ['foundation/vendor/bootstrap.min.css','foundation/tokens.css','foundation/components.css','foundation/motion.js','generated.css']) {
       assert.equal(await cdp.eval(`caches.match('/static/${asset}').then(Boolean)`),true,asset+' first-install precache');
     }
     await cdp.call('Network.clearBrowserCache');
     await cdp.call('Network.setCacheDisabled',{cacheDisabled:true});
+    // Recreate the preceding cache keys under the real cache-first controller.
+    // The old CSS lacks the appended motion adapter and no motion script exists.
+    const previous=await cdp.eval(`(async()=>{
+      const cache=await caches.open((await caches.keys()).find(k=>k.startsWith('finn-nancy-')));
+      const css='/static/foundation/components.css';
+      const text=await (await cache.match(css)).text();
+      await cache.put(css,new Response(text.replaceAll('--fn-presence','--previous-presence'),{headers:{'Content-Type':'text/css'}}));
+      await cache.delete('/static/foundation/motion.js');
+      return !(await (await fetch(css)).text()).includes('--fn-presence');
+    })()`);
+    assert.ok(previous);
+    await cdp.call('Page.navigate',{url:base+'/upload?upgrading=1'});
+    await cdp.until(`location.search==='?upgrading=1' && !!navigator.serviceWorker.controller &&
+      document.readyState==='complete' && typeof window.fnMotion?.begin==='function' &&
+      getComputedStyle(document.documentElement).getPropertyValue('--fn-presence')!==''`);
+    // Install the successor with fresh shell dependencies before going offline.
+    const worker=path.join(site,'sw.js');
+    fs.writeFileSync(worker,fs.readFileSync(worker,'utf8').replace('generated-design-shell','generated-shell-successor'));
+    await cdp.eval(`navigator.serviceWorker.getRegistration().then(r=>r.update()).then(()=>true)`);
+    await cdp.until(`caches.keys().then(names=>names.length===1 && names[0]==='finn-nancy-generated-shell-successor')`);
+    await cdp.until(`caches.match('/static/foundation/motion.js').then(Boolean)`);
     await stopServer();
     await cdp.call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
     await cdp.call('Page.navigate',{url:base+'/processing?offline-proof=1'});
@@ -213,6 +241,7 @@ async function main() {
     await click(cdp,'.fn-more>summary');
     await cdp.until("document.querySelector('.fn-more').open");
     assert.equal(await cdp.eval("document.querySelector('#processing-nav-count').closest('a').pathname"),'/processing');
+    assert.equal(await cdp.eval("typeof window.fnMotion?.change"),'function');
     const file = '/review/doc/1/file?original=' + 'a'.repeat(64);
     const unavailable = await cdp.eval(`fetch('${file}', {headers:{Accept:'text/html'}}).then(async r => ({
       status:r.status, cache:r.headers.get('cache-control'), body:await r.text()

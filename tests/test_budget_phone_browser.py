@@ -151,13 +151,44 @@ class _Tab:
             self.call('Input.dispatchKeyEvent', type=kind, key=key, code=code,
                       windowsVirtualKeyCode=number, modifiers=8 if shift else 0, **text)
 
-    def click(self, expr):
-        self.until(f'!!({expr})')
-        x, y = self.evaluate(f"""(() => {{const el={expr}, before=el.getBoundingClientRect();
-          if (before.top<0 || before.bottom>innerHeight) el.scrollIntoView({{block:'center',behavior:'instant'}});
-          const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
-          if (!el.contains(document.elementFromPoint(x,y))) throw Error('Action is obscured');
-          return [x,y]}})()""")
+    def click(self, expr, *, center=False):
+        self.until(f'document.readyState === "complete" && !!({expr})')
+        # Drive sampling from CDP. Pages tested with scripts disabled do not
+        # deliver requestAnimationFrame, even for a DevTools evaluation.
+        self.evaluate(f"""(() => {{
+            const locate = () => ({expr}), element = locate();
+            window.sampleClickTarget = position => {{
+                if (!element.isConnected || locate() !== element) throw Error('Action replaced');
+                const rect = element.getBoundingClientRect();
+                if (position && ({json.dumps(center)} || rect.top < 0 || rect.bottom > innerHeight))
+                    element.scrollIntoView({{block:'center', behavior:'instant'}});
+                const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
+                const hit = rect.width && rect.height && !element.matches(':disabled') &&
+                    element.contains(document.elementFromPoint(x, y));
+                return [x, y, rect.width, rect.height, hit];
+            }};
+        }})()""")
+        deadline = time.monotonic() + 2
+
+        def stable(require_hit):
+            previous = None
+            while time.monotonic() < deadline:
+                sample = self.evaluate('sampleClickTarget(false)')
+                if sample == previous and (not require_hit or sample[-1]):
+                    return sample[:2]
+                previous = sample
+                time.sleep(.05)
+            pytest.fail(f'Action is moving or obscured: {expr} {previous}')
+
+        # A native fragment scroll can start after load. Wait for it before
+        # positioning, then verify the same node owns its center before pressing.
+        try:
+            if self.evaluate('!!location.hash'):
+                stable(False)
+            self.evaluate('sampleClickTarget(true)')
+            x, y = stable(True)
+        finally:
+            self.evaluate('delete window.sampleClickTarget')
         for event in ('mousePressed', 'mouseReleased'):
             self.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
 

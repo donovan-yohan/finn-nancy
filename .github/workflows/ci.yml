@@ -74,6 +74,7 @@ jobs:
             tests/test_manage_api.py
             tests/test_recon_ui.py
             tests/test_upload_ack_browser.py
+            tests/test_workspace_review_browser.py
           )
           ./scripts/test "${browser_modules[@]/#/--ignore=}" --ci-shard="$SHARD"
           # Scope packaged Chrome to mandatory browser modules; retain other browser opt-ins.

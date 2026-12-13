@@ -504,6 +504,8 @@ def test_confirm_held_across_ledger_edit_in_chromium(app_env, keyed_client, tmp_
                    and e['params']['response']['url'] == origin + action for e in tab.events)
         recovery = f'main a[href="/recon?month=2026-01#line-{line}"]'
         assert tab.evaluate(f"document.querySelector('{recovery}')?.innerText") == "Review statement line"
+        assert tab.evaluate("!!document.querySelector('main .fn-page-head [role=alert]')")
+        assert not tab.evaluate("!!document.querySelector('[data-fn-motion=accepted]')")
         _click(tab, recovery)
         tab.until("document.querySelector('.evidence-candidates')?.innerText.includes('Different purchase')")
         assert tab.evaluate("location.hash") == f"#line-{line}"

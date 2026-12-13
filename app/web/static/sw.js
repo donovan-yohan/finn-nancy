@@ -9,6 +9,7 @@ const APP_SHELL = [
   "/static/foundation/vendor/bootstrap.min.css",
   "/static/foundation/tokens.css",
   "/static/foundation/components.css",
+  "/static/foundation/motion.js",
   "/static/theme.js",
   "/static/capture-store.js",
   "/static/capture-outbox.js",

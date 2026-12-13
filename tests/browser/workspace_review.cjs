@@ -178,7 +178,13 @@ async function main() {
       await cdp.eval(`(()=>{const n=document.querySelector('[data-theme-select]');n.value=${JSON.stringify(value)};n.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       await cdp.until(`document.documentElement.dataset.theme===${JSON.stringify(value)}&&document.documentElement.dataset.bsTheme===${JSON.stringify(value)}`);
     }
-    async function settled(){await cdp.until("!document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping')&&!document.querySelector('#tx[aria-busy=true]')");}
+    async function settled() {
+      // A native toggle or completed HTMX swap can still be changing scroll height.
+      await cdp.until(`new Promise(resolve => requestAnimationFrame(() => resolve(
+        !document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping,#tx[aria-busy=true]') &&
+        !document.getAnimations().some(a => a.id === 'fn-presence')
+      )))`);
+    }
     async function pointer(selector) {
       await settled();
       const p=await cdp.eval(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n?.checkVisibility())throw Error('Invisible pointer target');n.scrollIntoView({block:'center',behavior:'instant'});const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:n.contains(document.elementFromPoint(x,y))};})()`);

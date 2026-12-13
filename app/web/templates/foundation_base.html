@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/static/foundation/tokens.css">
   <link rel="stylesheet" href="/static/foundation/components.css">
   {% block styles %}{% endblock %}
+  <script src="/static/foundation/motion.js"></script>
   <script src="/static/htmx.min.js"></script>
   {% if not sandbox_candidate %}
   <script defer src="/static/capture-store.js"></script>
@@ -60,10 +61,6 @@
     }
     document.addEventListener('keydown', restoreFocusPaint, true);
     document.addEventListener('focusout', restoreFocusPaint, true);
-    document.body.addEventListener('htmx:afterOnLoad', function () {
-      var open = document.querySelector('details.fab[open]');
-      if (open) open.open = false;
-    });
     document.querySelectorAll('details[name="nav-sheet"]').forEach(function (details) {
       details.addEventListener('toggle', function () {
         if (!details.open) return;

@@ -248,7 +248,7 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
 
   const state = selector => cdp.eval(`(()=>{const n=document.querySelector('${selector}'),s=getComputedStyle(n);
     return {active:document.activeElement===n,visible:n.matches(':focus-visible'),
-      pressed:n.getAttribute('aria-pressed'),mark:s.textDecorationLine,bg:s.backgroundColor,shadow:s.boxShadow,
+      pressed:n.getAttribute('aria-pressed'),mark:s.borderTopWidth,decoration:s.textDecorationLine,bg:s.backgroundColor,shadow:s.boxShadow,
       ring:s.outlineColor,style:s.outlineStyle,ringWidth:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset)};})()`);
   const ring = focus => {
     assert.equal(focus.active, true);
@@ -295,7 +295,8 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
     assert.equal(selected.active, true, 'pointer selection retains DOM focus');
     assert.equal(selected.visible, false);
     assert.equal(selected.style, 'none');
-    assert.equal(selected.mark, 'underline');
+    assert.equal(selected.mark, '3px');
+    assert.equal(selected.decoration, 'none');
     const selectedContrast = contrast(roleInk, selected.bg);
     assert.ok(selectedContrast>=4.5);
     if (role === 'nancy') await shot('specimen-selected');
@@ -316,6 +317,7 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
     await key(cdp, ' ', 'Space', 32);
     ring(await state(choice));
     assert.equal((await state(choice)).pressed, 'false');
+    assert.equal((await state(choice)).mark, '1px');
     await press(choice);
     await cdp.until(`document.querySelector('${choice}').getAttribute('aria-pressed')==='true'`);
     const again = await state(choice);
@@ -358,7 +360,7 @@ async function peerRoles(cdp, base, profile, theme, viewport) {
   await tabTo(cdp, '#nancy-choice');
   const forced = await state('#nancy-choice');
   ring(forced);
-  assert.equal(forced.mark, 'underline');
+  assert.equal(forced.mark, '3px');
   assert.equal(forced.pressed, 'true');
   const forcedCanvas = await cdp.eval('getComputedStyle(document.body).backgroundColor');
   const forcedContrast = contrast(forced.ring, forcedCanvas);
@@ -375,10 +377,10 @@ async function actionStates(cdp, base, theme, capability) {
   await cdp.until(`document.readyState==='complete' && document.documentElement.dataset.theme==='${theme}'`);
   assert.equal(await cdp.eval(`Array.from(document.styleSheets).some(s=>
     s.href?.endsWith('/vendor/bootstrap.min.css') && s.cssRules.length>0)`), true);
-  for (const role of ['finn', 'nancy', 'legacy']) {
+  for (const role of ['finn', 'nancy']) {
     const selector = '#' + role + '-primary';
     const sample = async (state, mixPercent) => {
-      const ink = `var(--${role==='legacy'?'finn':role})`;
+      const ink = `var(--${role})`;
       const fillToken = capability==='modern' && mixPercent ? `color-mix(in srgb,${ink} ${mixPercent}%,var(--ink))` : ink;
       const paint = await cdp.eval(`(()=>{const n=document.querySelector('${selector}'), s=getComputedStyle(n);
         const p=document.createElement('span');n.after(p);p.style.color='${fillToken}';
