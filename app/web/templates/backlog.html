@@ -21,16 +21,18 @@
   <p class="fn-feedback" data-kind="hint">This workspace is read-only.</p>
   {% else %}
   <p class="fn-muted">Suggestions cover open months only. Categories change when you approve a suggestion.</p>
-  <div class="fn-actions align-items-end">
-    <form class="fn-actions align-items-end" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML">
+  {# Share one write slot, not the refresh. Disable only the peer to retain submitter focus. #}
+  <div class="fn-actions align-items-end" hx-sync="this:drop">
+    <form class="fn-actions align-items-end" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML"
+          hx-disabled-elt="#queue-all-suggestions">
       {% call field('suggestion-limit', 'Suggestion limit') %}
         <input class="form-control" id="suggestion-limit" type="number" name="limit" min="1" max="100000" value="{{ default_limit }}" aria-label="suggestion limit">
       {% endcall %}
-      <button class="btn btn-outline-secondary" type="submit">Queue suggestions</button>
+      <button id="queue-suggestions" class="btn btn-outline-secondary" type="submit">Queue suggestions</button>
     </form>
-    <form hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML">
+    <form hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML" hx-disabled-elt="#queue-suggestions">
       <input type="hidden" name="limit" value="all">
-      <button class="btn btn-outline-secondary" type="submit">Queue all suggestions</button>
+      <button id="queue-all-suggestions" class="btn btn-outline-secondary" type="submit">Queue all suggestions</button>
     </form>
   </div>
   {% endif %}

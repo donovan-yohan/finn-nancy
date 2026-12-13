@@ -25,6 +25,26 @@ def snapshot(db):
         return list(conn.iterdump())
 
 
+def test_policy_editors_identify_same_name_accounts_before_save(app_env, web):
+    with engine.write_tx(app_env) as conn:
+        conn.execute("UPDATE accounts SET name='Everyday', institution='Generated Bank' WHERE id IN (1, 2)")
+    manage = document(web.get('/manage'))
+    policies = one(manage, id='statement-policies')
+    for account in (1, 2):
+        path = f'/manage/accounts/{account}/statement-policy'
+        record, = [row for row in policies.find_all('details') if row.find_all('form', action=path)]
+        summary = one(record, 'summary').text
+        page = document(web.get(path, params={'month': '2026-05'}))
+        one(page, 'form', action=path + '?month=2026-05')
+        for label in ('Everyday', 'Generated Bank', f'Ledger #{account}'):
+            assert label in summary and label in one(page, 'h1').text
+
+
+def test_account_creation_discloses_currency(web):
+    form = one(document(web.get('/manage')), 'form', action='/manage/accounts')
+    assert 'Canadian dollars (CAD)' in form.text
+
+
 def blocker_link(web, month, account):
     close = document(web.get("/close", params={"month": month}))
     article = next(row for row in close.find_all("article") if row.find_all(id=f"policy-account-{account}"))

@@ -76,13 +76,14 @@ def _submit(tab, origin, endpoint, button):
     return post['requestId'], body
 
 
-def _finish_requests(tab, expected_status):
+def _finish_requests(tab, expected_statuses):
     tab.call('Fetch.disable')
     assert not any(event['method'] == 'Fetch.requestPaused' for event in tab.events)
-    write, = [e['params']['requestId'] for e in tab.events
+    writes = [e['params']['requestId'] for e in tab.events
               if e['method'] == 'Network.requestWillBeSent' and e['params']['request']['method'] == 'POST']
-    assert [e['params']['response']['status'] for e in tab.events
-            if e['method'] == 'Network.responseReceived' and e['params']['requestId'] == write] == [expected_status]
+    for write, status in zip(writes, expected_statuses, strict=True):
+        assert [e['params']['response']['status'] for e in tab.events
+                if e['method'] == 'Network.responseReceived' and e['params']['requestId'] == write] == [status]
 
 
 def _feed(tab, origin, post, button, case, *, switch_to=None):
@@ -94,8 +95,9 @@ def _feed(tab, origin, post, button, case, *, switch_to=None):
         const before = button.dataset.fnMotion;
         const next = {json.dumps(switch_to)} && document.querySelector('[value="match:{switch_to}"]');
         next?.click();
+        const alertCleared = !!document.querySelector('#banking-error[hidden]:empty');
         leavingForm(JSON.stringify([before, button.dataset.fnMotion, next?.checked,
-                                    button.disabled, button.hasAttribute('aria-busy')]));
+                                    button.disabled, button.hasAttribute('aria-busy'), alertCleared]));
     }}), {{once:true}})""")
     tab.call('Fetch.continueRequest', requestId=post)
     feed = _held(tab, 'GET', origin + '/bank-feed')
@@ -104,10 +106,10 @@ def _feed(tab, origin, post, button, case, *, switch_to=None):
     tab.until("""!window.beforeReload && location.pathname === '/bank-feed' && document.readyState === 'complete'
                  && !!document.querySelector('[data-banking=feed][data-banking-ready=true] h1')""")
     heading = tab.evaluate("document.querySelector('[data-banking] h1').dataset.fnMotion")
-    _finish_requests(tab, 200)
+    _finish_requests(tab, [409, 200] if case == 'refused' else [200])
     state, = [json.loads(e['params']['payload']) for e in tab.events if e['method'] == 'Runtime.bindingCalled']
-    expected = 'accepted' if case == 'unchanged' else None
-    assert state == ['accepted' if switch_to else expected, expected, True if switch_to else None, False, False]
+    expected = 'accepted' if case in ('unchanged', 'refused') else None
+    assert state == ['accepted' if switch_to else expected, expected, True if switch_to else None, False, False, True]
     assert heading == expected
 
 
@@ -144,8 +146,10 @@ def test_decision_confirmation(banking, app_env, tmp_path, monkeypatch, edit):
             tab.until("document.querySelector('#banking-error:not([hidden])')?.innerText.includes('equal-amount')")
             assert tab.evaluate(button + ".matches(':enabled:not([data-fn-motion]):not([aria-busy])')")
             assert service.review_plan(subject)['association'] is None
-            _finish_requests(tab, 409)
-            return
+            tab.click(f"""document.querySelector('[name=action][value="match:{first}"]')""")
+            assert tab.evaluate("document.querySelector('#banking-error').checkVisibility()")
+            post, body = _submit(tab, origin, endpoint, button)
+            assert tab.evaluate("document.querySelector('#banking-error[hidden]:empty') !== null")
         assert body['action'] == 'match' and body['transaction_id'] == first
         if edit == 'exclude':
             tab.click("document.querySelector('[value=exclude]')")

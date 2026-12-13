@@ -62,8 +62,10 @@ Choose only the requested track:
 - **Statements.** For each active `account_id`, check `statement_policy` in
   Manage for this month, not the latest version. Ask whether statements exist,
   when the choice takes effect, cadence, anchor and activity bounds. After an
-  approved append, check the new policy ID and every field at the effective
-  month. Then check the selected month again. `planned` is a projection.
+  approved append, check the new policy ID and configuration at the effective
+  month. The audit reason is not returned. If the result is ambiguous, ask
+  the household instead of submitting again. Recheck the selected month.
+  `planned` is a projection.
   A null `expectation_id` means no saved requirement. For `statement_review`,
   stop and compare the saved `prepared_policy_id` and `requirement` with the
   effective policy. Editing policy or preparing again cannot replace a snapshot.

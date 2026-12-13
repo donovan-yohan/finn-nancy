@@ -164,6 +164,8 @@ def test_guided_setup_follows_served_workflows_and_recovers_exact_effects(client
     saved = same['statement_policy']
     assert same['id'] == key and not same['prepared'] and same['requirement'] == 'required'
     assert saved['id'] != account['statement_policy']['id']
+    assert 'The audit reason is not returned' in manage['verify']
+    assert 'The audit reason is not returned' in guide['guide_markdown']
     assert saved == {k: v for k, v in policy.items() if k != 'reason'} | {
         'id': saved['id'], 'anchor_month': None, 'active_from': None, 'active_to': None}
     state = inspect(client, start)
