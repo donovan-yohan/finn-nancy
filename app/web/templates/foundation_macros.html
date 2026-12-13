@@ -78,6 +78,10 @@
 <a{% if role in ('finn', 'nancy') %} class="fn-link-{{ role }}"{% endif %} href="{{ href }}"{% if context %} aria-label="{{ label }} for {{ context }}"{% endif %}>{{ label }}</a>
 {%- endmacro %}
 
+{% macro policy_account_label(account) -%}
+  {{ account.name }}{% if account.institution %} · {{ account.institution }}{% endif %} · {{ account.kind }} · Ledger #{{ account.id }}
+{%- endmacro %}
+
 {% macro policy_date(policy) -%}
   {%- if not policy or (policy.effective_from_month == '0001-01' and policy.created_by in ('system:account-create', 'migration:030')) -%}
     No effective date set

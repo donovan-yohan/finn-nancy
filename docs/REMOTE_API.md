@@ -59,7 +59,8 @@ Explain the client's broad read and write access. Confirm how models, memory,
 tools and delegated agents handle data. Ask permission to read setup, agree on
 a goal and month, then run `fn api GET '/api/setup?month=2026-04'` with the
 chosen month. Supply one `month=YYYY-MM` and no other parameters. There is no
-wizard state. The manual page and the keyed read use the same live projection.
+wizard state. The keyed read reflects saved household records, including
+changes made manually in Manage.
 
 - `home_state` is `fresh`, `resume`, or `ready` for local records. An active
   account suffices even in an empty month. This does not certify the roster,

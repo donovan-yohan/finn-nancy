@@ -263,7 +263,7 @@ def close_statement_policy(
     _validate_review_month(month)
     with engine.read_conn(get_settings().db_path) as conn:
         conn.execute("BEGIN")  # The policy and prepared requirement describe one read snapshot.
-        account = conn.execute("SELECT id, name FROM accounts WHERE id=?", (account_id,)).fetchone()
+        account = conn.execute("SELECT id, name, institution, kind FROM accounts WHERE id=?", (account_id,)).fetchone()
         if account is None:
             raise HTTPException(404, "Account not found")
         policy = repo_statement_expectations.policy_for_month(conn, account["id"], month)
