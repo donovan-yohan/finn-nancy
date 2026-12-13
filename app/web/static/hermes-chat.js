@@ -59,7 +59,13 @@
   // line behind the new bottom before the next resize notification. Keep
   // following only if the reader hasn't scrolled away from our last position.
   function nearBottom() {
-    return list.scrollTop === pinnedTop || list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    if (list.scrollTop === pinnedTop) return true;
+    if (list.scrollHeight - list.scrollTop - list.clientHeight >= 80) return false;
+    // During expansion the list still looks short, but the last tool row is
+    // already laid out below the clip. A concurrent token must not re-pin it.
+    const steps = transcript.querySelectorAll('.chat-steps[open] > :last-child');
+    const last = steps[steps.length - 1];
+    return !last || last.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom;
   }
 
   function followBottom() {
@@ -68,11 +74,17 @@
   }
 
   list.addEventListener('scroll', () => {
-    if (!nearBottom()) pinnedTop = null;
+    if (list.scrollTop !== pinnedTop) pinnedTop = null;
+  });
+  // Native summary activation (including Enter/Space) precedes the first
+  // resize. Only incoming updates can start following again, not the first
+  // few pixels of a disclosure animation still within the bottom threshold.
+  transcript.addEventListener('click', event => {
+    if (event.target.closest('.chat-steps > summary')) pinnedTop = null;
   });
   if (window.ResizeObserver) {
     new window.ResizeObserver(() => {
-      if (nearBottom()) followBottom();
+      if (list.scrollTop === pinnedTop) followBottom();
     }).observe(transcript);
   }
 
