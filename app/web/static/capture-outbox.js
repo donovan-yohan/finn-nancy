@@ -60,6 +60,12 @@
       Number.isSafeInteger(record.serverDocumentId) && record.serverDocumentId > 0;
   }
 
+  // A removed submission retains its historical ACK, not a usable copy.
+  function removed(record) {
+    return Boolean(record.durableAt) && record.file === null &&
+      record.serverDocumentId === null && record.serverState === "failed";
+  }
+
   function element(id) {
     return document.getElementById(id);
   }
@@ -73,7 +79,7 @@
     }, 20);
   }
 
-  function notifyUpload(message, persistent, ids) {
+  function notifyUpload(message, persistent, ids, shared = false) {
     const region = element("toast");
     if (!region) return;
     window.clearTimeout(toastTimer);
@@ -99,7 +105,7 @@
     notice.addEventListener("focusin", function () { window.clearTimeout(toastTimer); });
     notice.addEventListener("pointerleave", function () { hovering = false; expire(); });
     notice.addEventListener("focusout", expire);
-    uploadToast = ids ? { ids, link, queued: message } : null;
+    uploadToast = ids ? { ids, link, queued: message, shared } : null;
     change(region, () => region.replaceChildren(notice));
     expire();
   }
@@ -121,14 +127,17 @@
     const results = element("results");
     for (const record of records) {
       const upload = uploads.get(record.id);
-      if (!upload || upload.saved) continue;
+      if (!upload || upload.removed) continue;
+      const unavailable = removed(record);
+      if (upload.saved && !unavailable) continue;
       // Both senders set durableAt and release the Blob together, only after
       // the matching POST acknowledgement. A message merely requests a reread.
       const saved = acknowledged(record);
-      const retry = !saved && (record.state === "failed" ||
+      const retry = !!record.file && (record.state === "failed" ||
         (record.state === "retry" && record.autoRetry === false));
       let label = "Pending. Queued on this device";
-      if (saved) label = "Saved on server";
+      if (unavailable) label = "File no longer available";
+      else if (saved) label = "Saved on server";
       else if (retry) label = "On this device. Retry in Processing";
       const sending = !saved && record.state === "sending";
       if (upload.progress && !sending && !saved) {
@@ -141,6 +150,7 @@
       }
       upload.label = label;
       upload.saved = saved;
+      upload.removed = unavailable;
       upload.retry = retry;
       upload.href = saved
         ? "/processing?file_id=" + record.serverDocumentId + "&capture_id=" + encodeURIComponent(record.id) + "#returned-file"
@@ -154,6 +164,7 @@
           upload.link.href = upload.href;
           upload.link.textContent = message + " · View processing";
           if (!upload.link.isConnected) results.appendChild(upload.link);
+          if (upload.removed) delete upload.link.dataset.fnMotion;
           if (sending) upload.progress = window.fnMotion?.begin(upload.link);
           if (upload.saved) {
             if (upload.progress) upload.progress.finish("accepted");
@@ -168,17 +179,21 @@
     const { ids, link, queued } = uploadToast;
     const batch = ids.map(id => uploads.get(id));
     const saved = batch.filter(item => item.saved).length;
+    const missing = batch.filter(item => item.removed).length;
+    if (uploadToast.shared && !missing) return;
     let message = queued;
     if (batch.length === 1) {
-      if (saved || batch[0].retry) message = batch[0].label;
+      if (saved || batch[0].retry || batch[0].removed) message = batch[0].label;
       link.href = batch[0].href || "/processing";
     } else {
       if (saved) message = saved + " of " + batch.length + " saved on server";
+      if (missing) message = (saved ? message + ". " : "") + missing + " no longer available";
       if (batch.some(item => item.retry)) message += ". Retry needed";
     }
     const text = message + " · View processing";
     if (link.textContent !== text) {
       change(element("toast"), () => { link.textContent = text; });
+      if (missing) delete link.dataset.fnMotion;
       if (!results && saved === batch.length) window.fnMotion?.success(link);
     }
   }
@@ -393,6 +408,7 @@
       return;
     }
     renderUploads(records);
+    records = records.filter(record => !removed(record));
     const navCount = element("processing-nav-count");
     if (navCount) {
       const unfinished = records.filter(function (record) { return record.state !== "filed"; }).length;
@@ -482,7 +498,7 @@
 
   async function mutateState(id, expected, event, patch) {
     const updated = await store.updateCapture(id, function (record) {
-      if (record.state !== expected) return record;
+      if (record.state !== expected || removed(record)) return record;
       record.state = store.nextState(record.state, event);
       return Object.assign(record, patch || {});
     });
@@ -841,9 +857,11 @@
 
   async function applyServerStatus(id, status) {
     const record = await store.getCapture(id);
-    if (!record || status.client_capture_id !== id) return false;
-    // Polling can report removal, but cannot rebind a committed acknowledgement.
-    if (status.source_document_id !== null && status.source_document_id !== record.serverDocumentId) return false;
+    if (!record || !acknowledged(record) || status.client_capture_id !== id) return false;
+    // Only a matching tombstone can retire a committed document link.
+    const unavailable = status.source_document_id === null && status.server_state === "failed" &&
+      status.durable === true && status.device_state === "saved";
+    if (!unavailable && status.source_document_id !== record.serverDocumentId) return false;
     const previousState = record.state;
     const patch = {
       serverDocumentId: status.source_document_id,
@@ -869,13 +887,15 @@
       (record.state === "saved" || record.state === "processing")
     ) {
       await mutateState(id, record.state, "FAIL", patch);
-      announce(record.name + " failed during server processing.");
+      if (!unavailable) announce(record.name + " failed during server processing.");
     } else {
       await store.updateCapture(id, function (current) {
+        if (current.serverDocumentId !== record.serverDocumentId) return current;
         return Object.assign(current, patch);
       });
     }
     const updated = await store.getCapture(id);
+    if (unavailable && updated && removed(updated)) outboxChanges?.postMessage(null);
     return Boolean(updated && updated.state !== previousState);
   }
 
@@ -908,7 +928,7 @@
       return (
         record.state === "saved" ||
         record.state === "processing" ||
-        (includeNeedsReview === true && record.state === "needs_review")
+        (includeNeedsReview === true && record.state === "needs_review" && !removed(record))
       );
     });
     if (!candidates.length) return;
@@ -921,7 +941,7 @@
             credentials: "same-origin",
             headers: { Accept: "application/json" },
           });
-          if (!response.ok) return;
+          if (response.status !== 200) return;
           changed =
             (await applyServerStatus(record.id, await response.json())) || changed;
         } catch (_error) {
@@ -1072,6 +1092,7 @@
   }
 
   async function importFallbackShareCaptures() {
+    const shared = [];
     const nodes = Array.from(document.querySelectorAll("[data-server-capture-id]"));
     for (const node of nodes) {
       const id = node.dataset.serverCaptureId;
@@ -1087,7 +1108,8 @@
         const record = await store.importDurableCapture(status);
         if (!acknowledged(record) || record.serverDocumentId !== status.source_document_id) continue;
         trackUpload(record);
-        notifyUpload("Shared files saved", false);
+        shared.push(id);
+        notifyUpload("Shared files saved", false, shared, true);
         renderUploads([record]);
       } catch (_error) {
         announce("Could not load the shared capture status.");

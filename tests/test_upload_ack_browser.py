@@ -199,6 +199,84 @@ def test_share_fallback_reload_only_restores_matching_ack(uploads, tmp_path, mak
         assert replies.empty()
 
 
+def test_share_reload_retires_only_confirmed_removal(uploads, tmp_path, make_jpeg):
+    origin, replies = uploads
+    files = [('files', ('same.jpg', make_jpeg(color=(i, 0, 0)), 'image/jpeg')) for i in (0, 160)]
+    with httpx.Client(base_url=origin, trust_env=False) as client, _browser(tmp_path) as tab:
+        redirect = client.post('/share-target', files=files)
+        assert redirect.status_code == 303
+        assert redirect.next_request is not None
+        location = redirect.next_request.url
+        removed, kept = location.params.get_list('capture_id')
+        doc, neighbor = [client.get(f'/captures/{key}').json()['source_document_id'] for key in (removed, kept)]
+        assert doc != neighbor
+        tab.call('Emulation.setDeviceMetricsOverride', width=1440, height=1000, mobile=False, deviceScaleFactor=1)
+        tab.call('Page.navigate', url=str(location))
+        tab.until('document.querySelectorAll("#results a").length === 2 && !!navigator.serviceWorker.controller')
+        tab.call('Page.reload')
+        tab.until('performance.getEntriesByType("navigation")[0].type === "reload" && '
+                  'document.querySelectorAll("#results a").length === 2')
+        tab.evaluate("""window.row = id => document.querySelector(`#results [data-capture-id="${id}"]`);
+            document.querySelector('.capture-toast-link').focus()""")
+        for key, file_id in ((removed, doc), (kept, neighbor)):
+            assert tab.evaluate(f'row("{key}").getAttribute("href")') == (
+                f'/processing?file_id={file_id}&capture_id={key}#returned-file')
+            assert 'Saved on server' in tab.evaluate(f'row("{key}").innerText')
+
+        # The neighbor's failed lookup is not evidence of removal.
+        tab.call('Network.enable')
+        tab.call('Network.setBlockedURLs', urls=[f'{origin}/captures/{kept}'])
+        _offline(tab, True)
+        assert client.post(f'/review/doc/{doc}/delete').status_code == 303
+        status = client.get(f'/captures/{removed}').raise_for_status().json()
+        assert status['client_capture_id'] == removed and status['durable'] is True
+        assert status['source_document_id'] is None and status['server_state'] == 'failed'
+        _offline(tab, False)
+        tab.until(f'FinnCaptureStore.getCapture("{removed}").then(r => '
+                  'r.serverDocumentId === null && r.serverState === "failed" && r.file === null && !!r.durableAt)')
+        tab.until('document.querySelector("#capture-announcer").textContent.includes("File no longer available")')
+        assert any(e['method'] == 'Network.loadingFailed' and e['params'].get('blockedReason') == 'inspector'
+                   for e in tab.events)
+        assert 'File no longer available' in tab.evaluate(f'row("{removed}").innerText')
+        assert not tab.evaluate(f'row("{removed}").hasAttribute("data-fn-motion")')
+        assert tab.evaluate(f'row("{removed}").getAttribute("href")') == '/processing'
+        assert '1 of 2 saved on server' in tab.evaluate('document.querySelector("#toast").innerText')
+        assert 'Saved on server' in tab.evaluate(f'row("{kept}").innerText')
+        assert tab.evaluate(f'row("{kept}").getAttribute("href")') == (
+            f'/processing?file_id={neighbor}&capture_id={kept}#returned-file')
+        tab.sample('share-removed-after-reload')
+        tab.call('Network.setBlockedURLs', urls=[])
+        _press(tab, f'#results [data-capture-id="{kept}"]', False)
+        tab.until('location.hash === "#returned-file" && '
+                  'document.querySelector("#processing-nav-count")?.textContent === "1"')
+        assert tab.evaluate('document.querySelector("#returned-file").dataset.serverDocumentId') == str(neighbor)
+        assert tab.evaluate('document.querySelector("#capture-center").hidden')
+        assert replies.empty()
+
+
+def test_upload_toast_retires_only_confirmed_removal(uploads, tmp_path, make_jpeg):
+    origin, replies = uploads
+    file = tmp_path / 'Generated.jpg'
+    file.write_bytes(make_jpeg())
+    with _browser(tmp_path) as tab:
+        _submit(tab, origin, [file], touch=False, worker=False)
+        ack, release = replies.get(timeout=8)
+        ident, doc = ack['client_capture_id'], ack['source_document_id']
+        release.set()
+        tab.until('document.querySelector(".capture-toast-link")?.innerText.includes("Saved on server")')
+        tab.evaluate('window.notice = document.querySelector(".capture-toast-link"); notice.focus()')
+        assert tab.evaluate('notice.getAttribute("href")') == (
+            f'/processing?file_id={doc}&capture_id={ident}#returned-file')
+        with httpx.Client(base_url=origin, trust_env=False) as client:
+            assert client.post(f'/review/doc/{doc}/delete').status_code == 303
+        tab.until(f'FinnCaptureStore.getCapture("{ident}").then(r => r.serverDocumentId === null && !r.file)')
+        tab.until('notice.innerText.includes("File no longer available")')
+        for link in ('notice', 'document.querySelector("#results a")'):
+            assert tab.evaluate(f'{link}.getAttribute("href")') == '/processing'
+            assert not re.search('saved|retry|pending|device', tab.evaluate(f'{link}.innerText'), re.I)
+        assert tab.evaluate('pagePosts') == 1 and replies.empty()
+
+
 @pytest.mark.parametrize('touch', [False, True])
 def test_worker_ack_replaces_pending_on_upload(uploads, tmp_path, make_jpeg, touch):
     origin, replies = uploads
