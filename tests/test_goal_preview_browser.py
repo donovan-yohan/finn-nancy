@@ -21,14 +21,14 @@ from tests.test_planning_insight_cards import _insert_category_activity
 
 
 @contextmanager
-def _server():
+def _server(*, ws="none"):
     from app.web.app import create_app
 
     # Lifespan off: no migrations, workers or external integrations. Socket stays owned.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
-        server = uvicorn.Server(uvicorn.Config(create_app(), lifespan="off", access_log=False, log_config=None, ws="none"))
+        server = uvicorn.Server(uvicorn.Config(create_app(), lifespan="off", access_log=False, log_config=None, ws=ws))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:

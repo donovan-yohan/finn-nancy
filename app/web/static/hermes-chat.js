@@ -8,6 +8,7 @@
   const form = byId('chat-form');
   const input = byId('chat-input');
   const list = byId('chat-list');
+  const transcript = byId('chat-transcript');
   const send = byId('chat-send');
   const stop = byId('chat-stop');
   const status = byId('chat-status');
@@ -25,6 +26,11 @@
   let ready = false;
   let running = false;
   let stopping = false;
+  let stopMotion;
+  let reconnectMotion;
+  let streamFrame;
+  let streamText = '';
+  let pinnedTop = 0;
   let pending = null;
   let turn = null;
   let retry = 0;
@@ -40,16 +46,70 @@
     return element;
   }
 
+  function finishStop(outcome) {
+    stopMotion?.finish(outcome);
+    stopMotion = null;
+  }
+
+  function change(region, mutate) {
+    return window.fnMotion ? window.fnMotion.change(region, mutate) : mutate();
+  }
+
+  // During animated growth the previous scroll position may be more than a
+  // line behind the new bottom before the next resize notification. Keep
+  // following only if the reader hasn't scrolled away from our last position.
+  function nearBottom() {
+    return list.scrollTop === pinnedTop || list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  }
+
+  function followBottom() {
+    list.scrollTop = list.scrollHeight;
+    pinnedTop = list.scrollTop;
+  }
+
+  list.addEventListener('scroll', () => {
+    if (!nearBottom()) pinnedTop = null;
+  });
+  if (window.ResizeObserver) {
+    new window.ResizeObserver(() => {
+      if (nearBottom()) followBottom();
+    }).observe(transcript);
+  }
+
+  function flushStream() {
+    if (streamFrame != null) window.cancelAnimationFrame(streamFrame);
+    streamFrame = null;
+    if (!streamText) return;
+    const following = nearBottom();
+    const current = assistant();
+    change(current.bubble, () => { current.body.textContent += streamText; });
+    streamText = '';
+    if (following) followBottom();
+  }
+
   function notice(element, text) {
-    element.textContent = text;
-    element.hidden = !text;
+    if (element.hidden === !text && element.textContent === text) return;
+    change(element.parentElement, () => {
+      element.textContent = text;
+      element.hidden = !text;
+    });
+  }
+
+  function finishReconnect(outcome) {
+    reconnectMotion?.finish(outcome);
+    reconnectMotion = null;
+    reconnect.disabled = false;
+    const hidden = outcome === 'ready';
+    if (hidden !== reconnect.hidden) {
+      change(reconnect.parentElement, () => { reconnect.hidden = hidden; });
+    }
   }
 
   function controls() {
     send.disabled = !ready || running || !!pending || !input.value.trim();
     stop.disabled = !ready || !running || stopping;
     input.disabled = !enabled;
-    empty.hidden = list.children.length > 0;
+    empty.hidden = transcript.children.length > 0;
     list.setAttribute('aria-busy', running ? 'true' : 'false');
     for (const request of requests.values()) {
       for (const control of request.card.querySelectorAll('button, input, textarea')) {
@@ -64,14 +124,14 @@
     const body = node('div', 'chat-text', text || '');
     bubble.append(node('p', 'chat-speaker', role === 'user' ? 'You' : 'Namako'), body);
     article.append(bubble);
-    list.append(article);
+    transcript.append(article);
     return { article, bubble, body };
   }
 
   function assistant() {
     if (turn) return turn;
     turn = message('assistant', '');
-    turn.progress = node('details', 'chat-steps');
+    turn.progress = node('details', 'fn-disclosure chat-steps');
     turn.progress.hidden = true;
     turn.progress.append(node('summary', '', 'Progress'));
     turn.steps = new Map();
@@ -106,11 +166,14 @@
     else item.output.textContent = format(event.output);
   }
 
-  function answerRequest(request, answer) {
+  function answerRequest(request, answer, control) {
     if (!request.fresh || request.sent) return;
     if (write({ type: 'answer', id: request.id, answer })) {
       request.sent = true;
-      request.note.textContent = 'Answer sent. Waiting for server confirmation…';
+      // Disabling the active button moves focus to the document before the reply.
+      request.restoreFocus = request.card.contains(document.activeElement);
+      request.motion = window.fnMotion?.begin(control, request.card);
+      request.note.textContent = 'Sending answer…';
       controls();
     }
   }
@@ -123,8 +186,8 @@
     const options = [];
     for (const choice of choices) {
       const value = typeof choice === 'string' ? choice : String(choice.value ?? choice.label ?? choice.id ?? '');
-      const label = node('label', 'chat-choice');
-      const option = node('input');
+      const label = node('label', 'fn-check');
+      const option = node('input', 'form-check-input');
       option.type = question.multi_select ? 'checkbox' : 'radio';
       option.name = name;
       option.value = value;
@@ -133,9 +196,9 @@
       field.append(label);
       options.push(option);
     }
-    const label = node('label', 'chat-answer-text');
+    const label = node('label', 'fn-field');
     label.append(node('span', '', choices.length ? 'Other answer (optional; replaces selected choices)' : 'Answer'));
-    const text = node('textarea');
+    const text = node('textarea', 'form-control');
     text.rows = 2;
     if (typeof initial === 'string' && !options.some(option => option.checked)) text.value = initial;
     label.append(text);
@@ -151,30 +214,31 @@
       if (previous.fresh) return;
       previous.fresh = true;
       previous.sent = false;
+      previous.restoreFocus = false;
       previous.note.textContent = 'Waiting for your answer.';
       return;
     }
     const params = event.params || {};
-    const card = node('section', 'chat-request');
+    const card = node('section', 'fn-section fn-stack chat-request');
     const heading = node('h2', '', event.kind === 'approval' ? 'Permission requested' : 'Namako has a question');
-    const note = node('p', 'chat-request-note', 'Waiting for your answer.');
+    const note = node('p', 'fn-muted', 'Waiting for your answer.');
     note.setAttribute('role', 'status');
     const request = { id: event.id, card, note, fresh: true, sent: false };
     card.append(heading);
     if (event.kind === 'approval') {
       card.append(node('p', 'chat-text', params.description || 'Review this command before allowing it to run.'), node('pre', 'chat-command', params.command || 'No command supplied.'));
-      const actions = node('div', 'chat-actions');
+      const actions = node('div', 'fn-actions');
       for (const choice of ['once', 'deny']) {
         // Never offer a persistent grant, including if an upstream adds one.
         if (choice === 'once' && (!params.command || !(params.choices || []).includes('once'))) continue;
-        const button = node('button', 'ghost', choice === 'once' ? 'Allow once' : 'Deny');
+        const button = node('button', 'btn btn-outline-secondary', choice === 'once' ? 'Allow once' : 'Deny');
         button.type = 'button';
-        button.addEventListener('click', () => answerRequest(request, { choice }));
+        button.addEventListener('click', () => answerRequest(request, { choice }, button));
         actions.append(button);
       }
       card.append(actions);
     } else {
-      const answerForm = node('form', 'chat-answer-form');
+      const answerForm = node('form', 'fn-editor');
       const multiple = Array.isArray(params.questions) && params.questions.length > 0;
       const questions = multiple ? params.questions : [params];
       const fields = questions.map(question => {
@@ -182,7 +246,7 @@
         answerForm.append(entry.field);
         return { qid: question.qid, ...entry };
       });
-      const button = node('button', 'ghost', 'Send answer');
+      const button = node('button', 'btn btn-nancy', 'Send answer');
       button.type = 'submit';
       answerForm.append(button);
       answerForm.addEventListener('submit', function (submitEvent) {
@@ -192,21 +256,23 @@
           return;
         }
         const answer = multiple ? { answers: Object.fromEntries(fields.map(field => [field.qid, field.value()])) } : { answer: fields[0].value() };
-        answerRequest(request, answer);
+        answerRequest(request, answer, button);
       });
       card.append(answerForm);
     }
     card.append(note);
     requests.set(event.id, request);
-    requestList.append(card);
+    change(requestList, () => requestList.append(card));
     status.textContent = 'Waiting for your answer.';
   }
 
   function cancelRequest(id) {
     const request = requests.get(id);
     if (!request) return;
-    const hadFocus = request.card.contains(document.activeElement);
-    request.card.remove();
+    const hadFocus = request.card.contains(document.activeElement) ||
+      (request.restoreFocus && document.activeElement === document.body);
+    request.motion?.finish('cancelled');
+    change(requestList, () => request.card.remove());
     requests.delete(id);
     if (hadFocus) input.focus();
     if (!requests.size) status.textContent = running ? 'Namako is working…' : 'Connected';
@@ -214,22 +280,33 @@
 
   function receive(event) {
     if (!event || typeof event.type !== 'string') return;
-    // Follow new output only when the reader is already at the bottom.
-    const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    if (event.type === 'token') {
+      if (!running) {
+        running = true;
+        controls();
+      }
+      streamText += event.text || '';
+      if (!window.requestAnimationFrame) flushStream();
+      else if (streamFrame == null) streamFrame = window.requestAnimationFrame(flushStream);
+      return;
+    }
+    // Never allow queued text to cross an interim, completion or snapshot.
+    flushStream();
+    const following = nearBottom();
     switch (event.type) {
       case 'snapshot': {
         if (Array.isArray(event.open_request_ids)) {
           const open = new Set(event.open_request_ids);
           for (const id of requests.keys()) if (!open.has(id)) cancelRequest(id);
         }
-        list.replaceChildren();
+        transcript.replaceChildren();
         const historyWindow = event.history_window;
         if (historyWindow) {
           const disclosure = node('p', 'chat-outcome', historyWindow.status === 'recent'
             ? `Showing chat messages from a recent saved-history window (up to ${historyWindow.limit} stored entries). Older history remains in Hermes; this is not the full conversation.`
             : 'Saved history is unavailable in this view. History has not been deleted from Hermes; reconnect to retry.');
           disclosure.setAttribute('role', 'status');
-          list.append(disclosure);
+          transcript.append(disclosure);
         }
         turn = null;
         const history = Array.isArray(event.messages) ? event.messages : [];
@@ -246,44 +323,51 @@
           if (live.error) current.outcome.textContent = live.error;
         }
         running = !!event.running;
+        finishStop('cancelled');
         stopping = false;
+        pending?.motion?.finish('uncertain');
         pending = null;
         ready = true;
         retry = 0;
         window.clearTimeout(connectTimer);
-        reconnect.hidden = true;
+        finishReconnect('ready');
         notice(error, '');
         status.textContent = running ? 'Namako is working…' : 'Connected';
         break;
       }
       case 'accepted':
         if (pending && event.id === pending.id) {
-          message('user', pending.text);
-          turn = null;
-          assistant();
+          pending.motion?.finish('accepted');
+          change(empty.hidden ? transcript : list.parentElement, () => {
+            empty.hidden = true;
+            message('user', pending.text);
+            turn = null;
+            assistant();
+          });
           if (input.value === pending.draft) input.value = '';
           pending = null;
           running = true;
+          notice(error, '');
           notice(uncertain, '');
           status.textContent = 'Namako is working…';
         }
         break;
-      case 'token':
-        running = true;
-        assistant().body.textContent += event.text || '';
-        break;
       case 'interim':
         // Already-streamed text moves into progress; it is not appended twice.
-        interim(event.text || (event.already_streamed && assistant().body.textContent) || '');
+        change(assistant().bubble, () => interim(event.text || (event.already_streamed && turn.body.textContent) || ''));
         break;
       case 'step_start':
       case 'step_end':
-        step(event);
+        change(assistant().bubble, () => step(event));
         break;
       case 'done': {
+        if (!turn && !running) break;
         const current = assistant();
-        if (event.message || event.status === 'complete') current.body.textContent = event.message || '';
-        current.outcome.textContent = event.status === 'error' ? 'Response failed.' : event.status === 'interrupted' ? 'Interrupted.' : '';
+        change(current.bubble, () => {
+          if (event.message || event.status === 'complete') current.body.textContent = event.message || '';
+          current.outcome.textContent = event.status === 'complete' ? '' : event.status === 'interrupted' ? 'Interrupted.' : 'Response failed.';
+        });
+        finishStop('cancelled');
         running = false;
         stopping = false;
         status.textContent = event.status === 'complete' ? 'Connected' : current.outcome.textContent;
@@ -313,8 +397,16 @@
           // close and snapshot recovery, which cannot confirm a submission UUID.
           if (['gateway_request_failed', 'gateway_disconnected', 'uncertain_send'].includes(event.code)) {
             notice(uncertain, uncertainDelivery);
+            pending.motion?.finish('uncertain');
+          } else {
+            pending.motion?.finish('refused');
           }
           pending = null; // The draft remains; no error automatically resends it.
+        }
+        finishStop('refused');
+        for (const request of requests.values()) {
+          request.motion?.finish('uncertain');
+          request.motion = null;
         }
         stopping = false;
         status.textContent = running ? 'Namako is working…' : 'Request failed.';
@@ -323,7 +415,7 @@
         break;
     }
     controls();
-    if (follow) list.scrollTop = list.scrollHeight;
+    if (following) followBottom();
   }
 
   function write(frame) {
@@ -348,8 +440,8 @@
     }
     const submission = { id: window.crypto.randomUUID(), text, draft: input.value };
     if (write({ type: 'submit', id: submission.id, message: text })) {
+      submission.motion = window.fnMotion?.begin(send);
       pending = submission;
-      notice(error, '');
       status.textContent = 'Waiting for acceptance…';
       controls();
     }
@@ -360,11 +452,16 @@
     window.clearTimeout(retryTimer);
     if (event.code === 4409) threadInUse = true;
     ready = false;
+    finishStop('uncertain');
     for (const request of requests.values()) {
+      request.motion?.finish('uncertain');
+      request.motion = null;
       request.fresh = false;
       request.note.textContent = 'Disconnected. Waiting for the server to confirm this request is still pending.';
     }
     if (pending) {
+      pending.motion?.finish('uncertain');
+      pending = null;
       notice(uncertain, uncertainDelivery);
     }
     controls();
@@ -372,7 +469,7 @@
     if (threadInUse) {
       notice(error, 'Another tab is using this conversation. Close the other tab, then reconnect, or start a new chat.');
       status.textContent = 'Conversation already open.';
-      reconnect.hidden = false;
+      finishReconnect('refused');
       return;
     }
     if (retry < retryDelays.length) {
@@ -380,13 +477,13 @@
       retryTimer = window.setTimeout(connect, retryDelays[retry++]);
     } else {
       status.textContent = 'Disconnected. Reconnect when you are ready.';
-      reconnect.hidden = false;
+      finishReconnect('refused');
     }
   }
 
   function connect() {
     ready = false;
-    reconnect.hidden = true;
+    if (!reconnect.disabled) reconnect.hidden = true;
     status.textContent = 'Connecting…';
     controls();
     let connection;
@@ -415,12 +512,15 @@
   });
   stop.addEventListener('click', function () {
     if (running && !stopping && write({ type: 'stop' })) {
+      stopMotion = window.fnMotion?.begin(stop);
       stopping = true;
       status.textContent = 'Stopping…';
       controls();
     }
   });
   reconnect.addEventListener('click', function () {
+    reconnectMotion = window.fnMotion?.begin(reconnect);
+    reconnect.disabled = true;
     window.clearTimeout(retryTimer);
     threadInUse = false;
     retry = 0;

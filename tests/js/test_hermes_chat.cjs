@@ -37,7 +37,8 @@ class Element {
 function harness({ enabled = true, seed = '' } = {}) {
   const ids = Object.fromEntries(['chat-form', 'chat-input', 'chat-list', 'chat-send',
     'chat-stop', 'chat-status', 'chat-error', 'chat-uncertain', 'chat-reconnect',
-    'chat-requests', 'chat-empty'].map(id => [id, new Element()]));
+    'chat-requests', 'chat-empty', 'chat-transcript'].map(id => [id, new Element()]));
+  ids['chat-list'].append(ids['chat-transcript']);
   const shell = new Element();
   shell.dataset = { chatEnabled: String(enabled), seedMessage: seed };
   const sockets = []; const timers = new Map(); let sequence = 0;
@@ -87,7 +88,7 @@ test('history window is disclosed without claiming completeness or offering new 
   assert.match(h.ids['chat-list'].textContent, /Saved history is unavailable/i);
   assert.doesNotMatch(h.ids['chat-list'].textContent, /Recent answer/);
   h.snapshot();
-  assert.equal(h.ids['chat-list'].children.length, 0);
+  assert.equal(h.ids['chat-transcript'].children.length, 0);
 });
 
 test('terminal errors settle the turn without treating validation errors as terminal', () => {
@@ -119,7 +120,7 @@ test('reconnect restores canonical inflight, preserves uncertain draft and never
   h.snapshot({ messages: [{ role: 'user', content: 'Synthetic send' }],
     inflight: { user: 'Synthetic send', assistant: 'Partial ', streaming: true }, running: true });
   assert.equal(h.socket.sent.length, 0);
-  assert.equal(h.ids['chat-list'].children.length, 2, 'no duplicate inflight user');
+  assert.equal(h.ids['chat-transcript'].children.length, 2, 'no duplicate inflight user');
   h.socket.receive({ type: 'token', text: 'answer' });
   assert.match(h.ids['chat-list'].textContent, /Partial answer/);
   h.socket.receive({ type: 'done', message: 'Canonical answer', status: 'complete' });
@@ -178,7 +179,7 @@ test('unconfigured chat makes no connection or fake successful transcript', () =
   h.submit('Synthetic');
   assert.equal(h.sockets.length, 0);
   assert.equal(h.ids['chat-input'].disabled, true);
-  assert.equal(h.ids['chat-list'].children.length, 0);
+  assert.equal(h.ids['chat-transcript'].children.length, 0);
 });
 
 test('approval is explicit, once-or-deny only, retained until matching cancellation', () => {
@@ -340,7 +341,7 @@ test('template exposes an accessible disabled-first shell without legacy SSE or 
   assert.match(template, /Powered by Hermes/);
   assert.match(template, /Namako/);
   assert.match(template, /role="log"/);
-  assert.match(template, /for="chat-input"/);
+  assert.match(template, /field\('chat-input', 'Message Namako'\)/);
   assert.match(template, /action="\/chat\/new"/);
   assert.match(template, /href="\/(upload|processing)"/);
   assert.match(template, /hermes-chat\.js/);
@@ -362,4 +363,57 @@ test('waits for canonical snapshot, sends only explicit submissions, clears draf
   assert.equal(h.ids['chat-input'].value, '');
   assert.match(h.ids['chat-list'].textContent, /A synthetic question/);
   assert.equal(h.ids['chat-stop'].disabled, false);
+});
+
+test('only the matching receipt acknowledges Send; replay, Stop and request removal do not', () => {
+  const h = harness();
+  const settled = [];
+  h.window.fnMotion = {
+    change: (_, mutate) => mutate(),
+    begin: control => ({finish: outcome => settled.push([control, outcome])}),
+  };
+  h.snapshot();
+  h.submit('First');
+  const id = h.socket.sent[0].id;
+  h.ids['chat-input'].value = 'Second';
+  h.socket.receive({type: 'accepted', id: 'other'});
+  assert.deepEqual(settled, []);
+  assert.equal(h.ids['chat-transcript'].children.length, 0);
+  h.socket.receive({type: 'accepted', id});
+  h.socket.receive({type: 'accepted', id});
+  assert.equal(h.ids['chat-transcript'].children.length, 2);
+  assert.equal(h.ids['chat-input'].value, 'Second');
+  assert.deepEqual(settled, [[h.ids['chat-send'], 'accepted']]);
+  h.socket.receive({type: 'request', id: 'a', kind: 'approval', params: {choices: ['deny']}});
+  const deny = descendants(h.ids['chat-requests'], 'button')[0];
+  deny.fire('click');
+  h.socket.receive({type: 'request_cancel', id: 'a'});
+  h.ids['chat-stop'].fire('click');
+  h.socket.receive({type: 'done', status: 'interrupted'});
+  assert.deepEqual(settled.slice(1), [[deny, 'cancelled'], [h.ids['chat-stop'], 'cancelled']]);
+  h.submit('Second');
+  h.socket.close();
+  h.tick();
+  h.snapshot({messages: [{role: 'user', content: 'Second'}]});
+  assert.deepEqual(settled.slice(3), [[h.ids['chat-send'], 'uncertain']]);
+  assert.equal(h.ids['chat-input'].value, 'Second');
+});
+
+
+test('manual reconnect keeps its control in place and reads a snapshot without celebrating', () => {
+  const h = harness(); h.snapshot();
+  const button = h.ids['chat-reconnect'];
+  const outcomes = [];
+  h.window.fnMotion = {
+    change: (_, mutate) => mutate(),
+    begin: control => ({finish: outcome => outcomes.push([control, outcome])}),
+  };
+  h.socket.receive({type: 'error', code: 'thread_in_use'});
+  button.fire('click');
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, true);
+  h.snapshot();
+  assert.equal(button.hidden, true);
+  assert.deepEqual(outcomes, [[button, 'ready']]);
+  assert.deepEqual(h.socket.sent, []);
 });

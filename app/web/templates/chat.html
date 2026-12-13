@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, field %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Ask Nancy · Finn Nancy{% endblock %}
 {% block content %}
@@ -7,41 +8,41 @@
          data-chat-enabled="{{ 'true' if chat_enabled else 'false' }}"
          data-seed-message="{{ seed_message | default('', true) | e }}"
          aria-labelledby="chat-title">
-  <header class="fn-page-head chat-head">
-    <div>
-      <h1 id="chat-title">Ask Nancy</h1>
-      <p class="subtle">Chat with Namako · Powered by Hermes</p>
-    </div>
+  {% call page_header('Ask Nancy', role='nancy', heading_attrs={'id': 'chat-title'},
+                      description='Chat with Namako · Powered by Hermes') %}
     <form method="post" action="/chat/new">
       <button class="btn btn-outline-secondary" type="submit">New chat</button>
     </form>
-  </header>
+  {% endcall %}
 
   <div class="chat-connection">
     <p id="chat-status" role="status" aria-live="polite" aria-atomic="true">{% if chat_enabled %}Connecting…{% else %}Chat is not configured. Connect Hermes to send messages.{% endif %}</p>
     <button id="chat-reconnect" class="btn btn-outline-secondary" type="button" hidden>Reconnect</button>
-    <p id="chat-error" class="chat-error" role="alert" hidden></p>
-    <p id="chat-uncertain" class="chat-notice" role="status" hidden></p>
+    <p id="chat-error" class="fn-feedback" role="alert" hidden></p>
+    <p id="chat-uncertain" class="fn-feedback" data-kind="notice" role="status" hidden></p>
   </div>
 
   <div class="chat-conversation">
-    <p id="chat-empty" class="subtle">{% if chat_enabled %}Your conversation will appear here once connected.{% else %}No messages can be sent until chat is configured.{% endif %}</p>
+    <p id="chat-empty" class="fn-state fn-muted">{% if chat_enabled %}Your conversation will appear here once connected.{% else %}No messages can be sent until chat is configured.{% endif %}</p>
     <div id="chat-list" class="chat-list" role="log" aria-label="Conversation with Namako"
-         aria-live="polite" aria-relevant="additions text" tabindex="0"></div>
+         aria-live="polite" aria-relevant="additions text" tabindex="0">
+      <div id="chat-transcript"></div>
+    </div>
   </div>
-  <div id="chat-requests" class="chat-requests" role="region" aria-label="Pending requests" aria-live="polite"></div>
+  <div id="chat-requests" class="fn-stack chat-requests" role="region" aria-label="Pending requests" aria-live="polite"></div>
 
-  <form id="chat-form" class="chat-form" method="post" action="/chat">
-    <label class="form-label" for="chat-input">Message Namako</label>
-    <textarea class="form-control" id="chat-input" rows="2" required disabled
+  <form id="chat-form" class="fn-section fn-stack" method="post" action="/chat">
+    {% call field('chat-input', 'Message Namako') %}
+      <textarea class="form-control" id="chat-input" rows="2" required disabled
               aria-describedby="chat-input-help" placeholder="Ask about spending, budgets, goals, or transactions"></textarea>
-    <div class="chat-actions">
-      <button id="chat-send" class="btn btn-primary chat-send" type="submit" disabled>Send</button>
+    {% endcall %}
+    <div class="fn-actions">
+      <button id="chat-send" class="btn btn-nancy" type="submit" disabled>Send</button>
       <button id="chat-stop" class="btn btn-outline-secondary" type="button" disabled>Stop</button>
     </div>
-    <p id="chat-input-help" class="subtle">Enter to send · Shift+Enter for a new line. Attachments go through <a href="/upload">Upload</a> or <a href="/processing">Processing</a>.</p>
+    <p id="chat-input-help" class="form-text">Enter to send · Shift+Enter for a new line. Attachments go through <a class="fn-link-finn" href="/upload">Upload</a> or <a class="fn-link-finn" href="/processing">Processing</a>.</p>
   </form>
-  <noscript><p class="chat-notice">JavaScript is required for chat. Upload and Processing remain available.</p></noscript>
+  <noscript><p class="fn-feedback" data-kind="notice">JavaScript is required for chat. Upload and Processing remain available.</p></noscript>
 </section>
 <script defer src="/static/hermes-chat.js"></script>
 </div>
