@@ -1,34 +1,33 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import policy_date %}
+{% from "foundation_macros.html" import page_header, policy_date, role_link, exact_money, table_region, field %}
 {% block title %}Manage · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
-<header class="fn-page-head">
-  <h1>Manage</h1>
+{% call page_header('Manage') %}
   <nav class="fn-actions" aria-label="Related work">
-    <a href="/connections">Connections</a>
-    <a href="/actions">Approvals</a>
-    <a href="/backlog">Uncategorized</a>
+    {{ role_link('Connections', '/connections', 'finn') }}
+    {{ role_link('Approvals', '/actions', 'finn') }}
+    {{ role_link('Uncategorized', '/backlog', 'nancy') }}
   </nav>
-</header>
+{% endcall %}
 
 <div class="manage-settings">
-  {% if read_only %}<p class="manage-context">Manage is read-only.</p>{% endif %}
-  <section class="manage-group" id="capture-privacy" aria-labelledby="capture-privacy-title">
-    <header class="manage-proposal-head"><h2 id="capture-privacy-title">Capture transports</h2><span class="fn-muted">{{ 'strict-local on' if strict_local_mode else 'third-party opt-in allowed' }}</span></header>
-    <p class="fn-muted manage-context">Third-party routes require acceptance of their current disclosure. Strict-local mode overrides consent.</p>
-    <div class="manage-transports" role="list" aria-label="Capture transport classifications">
+  {% if read_only %}<p class="fn-feedback" data-kind="hint">Manage is read-only.</p>{% endif %}
+  <section class="fn-section fn-stack" id="capture-privacy" aria-labelledby="capture-privacy-title">
+    <header class="fn-section-head"><h2 id="capture-privacy-title">Capture transports</h2><span class="fn-muted">{{ 'strict-local on' if strict_local_mode else 'third-party opt-in allowed' }}</span></header>
+    <p class="fn-muted fn-prose">Third-party routes require acceptance of their current disclosure. Strict-local mode overrides consent.</p>
+    <div class="fn-stack" role="list" aria-label="Capture transport classifications">
       {% for transport in capture_transports %}
-      <article class="manage-transport" role="listitem">
-        <div class="fn-actions"><h3>{{ transport.label }}</h3><span class="capture-transport-class {{ transport.classification }}">{% if transport.classification == 'local_only' %}Local-only{% elif transport.classification == 'direct_network' %}Direct network{% else %}Third-party{% endif %}</span></div>
-        <p class="fn-muted">{{ transport.disclosure }}</p>
+      <article class="fn-stack" role="listitem">
+        <div class="fn-actions"><h3>{{ transport.label }}</h3><span class="fn-muted small capture-transport-class {{ transport.classification }}">{% if transport.classification == 'local_only' %}Local-only{% elif transport.classification == 'direct_network' %}Direct network{% else %}Third-party{% endif %}</span></div>
+        <p class="fn-muted fn-prose">{{ transport.disclosure }}</p>
         {% if transport.classification == 'third_party' %}
-        <p class="manage-context" aria-live="polite">{% if strict_local_mode %}Blocked by strict-local mode.{% elif not transport.consented %}Policy blocked until the current disclosure is accepted.{% elif not transport.configured %}Allowed by consent, but Telegram credentials are incomplete.{% elif transport.running %}Allowed, configured, and running.{% else %}Allowed and configured; the poller is starting or paused.{% endif %}</p>
+        <p class="fn-feedback" data-kind="info" aria-live="polite">{% if strict_local_mode %}Blocked by strict-local mode.{% elif not transport.consented %}Policy blocked until the current disclosure is accepted.{% elif not transport.configured %}Allowed by consent, but Telegram credentials are incomplete.{% elif transport.running %}Allowed, configured, and running.{% else %}Allowed and configured; the poller is starting or paused.{% endif %}</p>
         {% endif %}
         {% if transport.channel == 'telegram' and read_only %}
         <p class="fn-muted">{{ 'Telegram consent recorded.' if transport.consented else 'No current Telegram consent.' }}</p>
         {% elif transport.channel == 'telegram' %}
-        <form method="post" action="/manage/capture-transports/telegram" class="fn-editor manage-editor">
+        <form method="post" action="/manage/capture-transports/telegram" class="fn-editor">
           {% if transport.consented %}
           <input type="hidden" name="decision" value="revoked">
           <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Revoke Telegram consent</button></div>
@@ -44,149 +43,217 @@
     </div>
     <details class="fn-disclosure manage-record">
       <summary>Capture reliability</summary>
-      <dl class="manage-metrics" aria-label="Content-free capture reliability">
-        <div><dt>Accepted</dt><dd>{{ capture_metrics.accepted }}</dd></div>
-        <div><dt>Durable</dt><dd>{{ capture_metrics.durable }}</dd></div>
-        <div><dt>Retries</dt><dd>{{ capture_metrics.retry_count }}</dd></div>
-        <div><dt>Deduplicated</dt><dd>{{ capture_metrics.dedup_count }}</dd></div>
-        <div><dt>Terminal failures</dt><dd>{{ capture_metrics.terminal_failures }}</dd></div>
-        <div><dt>Phone durable-ack p90</dt><dd>{{ capture_metrics.online_durable_ack.p90_ms ~ ' ms' if capture_metrics.online_durable_ack.p90_ms is not none else 'Not measured' }}</dd></div>
-      </dl>
-      <p class="fn-muted manage-context">Reliability telemetry contains lifecycle states, timings, and counts only. It excludes receipt text, merchants, account details, filenames, paths,
-        chat identifiers, tokens, and raw errors.</p>
+      <div class="fn-stack">
+        <dl class="fn-definition" aria-label="Content-free capture reliability">
+          <div><dt>Accepted</dt><dd>{{ capture_metrics.accepted }}</dd></div>
+          <div><dt>Durable</dt><dd>{{ capture_metrics.durable }}</dd></div>
+          <div><dt>Retries</dt><dd>{{ capture_metrics.retry_count }}</dd></div>
+          <div><dt>Deduplicated</dt><dd>{{ capture_metrics.dedup_count }}</dd></div>
+          <div><dt>Terminal failures</dt><dd>{{ capture_metrics.terminal_failures }}</dd></div>
+          <div><dt>Phone durable-ack p90</dt><dd>{{ capture_metrics.online_durable_ack.p90_ms ~ ' ms' if capture_metrics.online_durable_ack.p90_ms is not none else 'Not measured' }}</dd></div>
+        </dl>
+        <p class="fn-muted fn-prose">Reliability telemetry contains lifecycle states, timings, and counts only. It excludes receipt text, merchants, account details, filenames, paths,
+          chat identifiers, tokens, and raw errors.</p>
+      </div>
     </details>
   </section>
 
-  <details class="fn-disclosure manage-group" id="accounts" open>
-    <summary><h2>Accounts</h2><span class="fn-muted">{{ accounts | length }}</span></summary>
+  <details class="fn-disclosure manage-record" id="accounts" open>
+    <summary class="fn-actions flex-nowrap"><h2>Accounts</h2><span class="fn-muted">{{ accounts | length }}</span></summary>
     {% for a in accounts %}
     <details class="fn-disclosure manage-record">
-      <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ a.institution }} · {{ a.kind }} · {{ 'Active' if a.is_active else 'Inactive' }} · Ledger #{{ a.id }}</span></summary>
-      {% if read_only %}
-      <p class="manage-context">External reference: {{ a.external_ref or 'None' }}</p>
-      {% set opening = openings.get(a.id) %}
-      <p class="manage-context">Opening balance: {% if opening %}{{ opening.amount_cents | money }} {{ a.currency }} on {{ opening.posted_on }}{% else %}Not set{% endif %}</p>
-      {% else %}
-      <form id="acct-{{ a.id }}" action="/manage/accounts/{{ a.id }}" method="post" class="fn-editor manage-editor">
-        <div class="manage-fields">
-          <div class="fn-field"><label class="form-label" for="account-name-{{ a.id }}">Name</label><input class="form-control" id="account-name-{{ a.id }}" form="acct-{{ a.id }}" name="name" value="{{ a.name }}" required></div>
-          <div class="fn-field"><label class="form-label" for="account-institution-{{ a.id }}">Institution</label><input class="form-control" id="account-institution-{{ a.id }}" form="acct-{{ a.id }}" name="institution" value="{{ a.institution }}"></div>
-          <div class="fn-field"><label class="form-label" for="account-kind-{{ a.id }}">Kind</label><select class="form-select" id="account-kind-{{ a.id }}" form="acct-{{ a.id }}" name="kind">{% for k in account_kinds %}<option value="{{ k }}" {% if a.kind == k %}selected{% endif %}>{{ k }}</option>{% endfor %}</select></div>
-          <div class="fn-field"><label class="form-label" for="account-status-{{ a.id }}">Status</label><select class="form-select" id="account-status-{{ a.id }}" form="acct-{{ a.id }}" name="is_active"><option value="1" {% if a.is_active %}selected{% endif %}>Active</option><option value="0" {% if not a.is_active %}selected{% endif %}>Inactive</option></select></div>
-          <div class="fn-field manage-wide"><label class="form-label" for="account-ref-{{ a.id }}">External reference</label><input class="form-control" id="account-ref-{{ a.id }}" form="acct-{{ a.id }}" name="external_ref" value="{{ a.external_ref }}"></div>
-        </div>
-        <div class="fn-actions"><button class="btn btn-primary" type="submit">Save account</button></div>
-      </form>
-      <form action="/manage/accounts/{{ a.id }}/opening" method="post" class="fn-editor manage-editor">
-        <h3>Opening balance</h3>
-        <div class="manage-fields">
-          <div class="fn-field"><label class="form-label" for="opening-amount-{{ a.id }}">Amount</label><input class="form-control" id="opening-amount-{{ a.id }}" name="amount" placeholder="0.00" size="8" value="{{ '%.2f'|format(openings[a.id].amount_cents / 100) if a.id in openings else '' }}"></div>
-          <div class="fn-field"><label class="form-label" for="opening-date-{{ a.id }}">Posted on</label><input class="form-control" id="opening-date-{{ a.id }}" type="date" name="posted_on" value="{{ openings[a.id].posted_on if a.id in openings else '' }}"></div>
-        </div>
-        <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Set opening balance</button></div>
-      </form>
-      {% endif %}
+      <summary><span class="fn-actions"><strong>{{ a.name }}</strong><span class="fn-muted">{{ a.institution }} · {{ a.kind }} · {{ 'Active' if a.is_active else 'Inactive' }} · Ledger #{{ a.id }}</span></span></summary>
+      <div class="fn-stack">
+        {% if read_only %}
+        <p class="fn-prose">External reference: {{ a.external_ref or 'None' }}</p>
+        {% set opening = openings.get(a.id) %}
+        <p class="fn-prose">Opening balance: {% if opening %}<span class="fn-money">{{ exact_money(opening.amount_cents, a.currency) }}</span> on {{ opening.posted_on }}{% else %}Not set{% endif %}</p>
+        {% else %}
+        <form id="acct-{{ a.id }}" action="/manage/accounts/{{ a.id }}" method="post" class="fn-editor">
+          <div class="fn-form-grid manage-fields">
+            {% call field('account-name-' ~ a.id, 'Name') %}
+              <input class="form-control" id="account-name-{{ a.id }}" form="acct-{{ a.id }}" name="name" value="{{ a.name }}" required>
+            {% endcall %}
+            {% call field('account-institution-' ~ a.id, 'Institution') %}
+              <input class="form-control" id="account-institution-{{ a.id }}" form="acct-{{ a.id }}" name="institution" value="{{ a.institution }}">
+            {% endcall %}
+            {% call field('account-kind-' ~ a.id, 'Kind') %}
+              <select class="form-select" id="account-kind-{{ a.id }}" form="acct-{{ a.id }}" name="kind">
+                {% for k in account_kinds %}<option value="{{ k }}" {% if a.kind == k %}selected{% endif %}>{{ k }}</option>{% endfor %}
+              </select>
+            {% endcall %}
+            {% call field('account-status-' ~ a.id, 'Status') %}
+              <select class="form-select" id="account-status-{{ a.id }}" form="acct-{{ a.id }}" name="is_active">
+                <option value="1" {% if a.is_active %}selected{% endif %}>Active</option><option value="0" {% if not a.is_active %}selected{% endif %}>Inactive</option>
+              </select>
+            {% endcall %}
+            <div class="manage-wide">
+              {% call field('account-ref-' ~ a.id, 'External reference') %}
+                <input class="form-control" id="account-ref-{{ a.id }}" form="acct-{{ a.id }}" name="external_ref" value="{{ a.external_ref }}">
+              {% endcall %}
+            </div>
+          </div>
+          <div class="fn-actions"><button class="btn btn-finn" type="submit">Save account</button></div>
+        </form>
+        <form action="/manage/accounts/{{ a.id }}/opening" method="post" class="fn-editor">
+          <h3>Opening balance</h3>
+          <div class="fn-form-grid manage-fields">
+            {% call field('opening-amount-' ~ a.id, 'Amount') %}
+              <input class="form-control" id="opening-amount-{{ a.id }}" name="amount" placeholder="0.00" size="8" value="{{ '%.2f'|format(openings[a.id].amount_cents / 100) if a.id in openings else '' }}">
+            {% endcall %}
+            {% call field('opening-date-' ~ a.id, 'Posted on') %}
+              <input class="form-control" id="opening-date-{{ a.id }}" type="date" name="posted_on" value="{{ openings[a.id].posted_on if a.id in openings else '' }}">
+            {% endcall %}
+          </div>
+          <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Set opening balance</button></div>
+        </form>
+        {% endif %}
+      </div>
     </details>
     {% endfor %}
     {% if not read_only %}
     <details class="fn-disclosure manage-record">
       <summary>New account</summary>
-      <form action="/manage/accounts" method="post" class="fn-editor manage-editor">
-        <div class="manage-fields">
-          <div class="fn-field"><label class="form-label" for="new-account-name">Name</label><input class="form-control" id="new-account-name" name="name" required></div>
-          <div class="fn-field"><label class="form-label" for="new-account-institution">Institution</label><input class="form-control" id="new-account-institution" name="institution"></div>
-          <div class="fn-field"><label class="form-label" for="new-account-kind">Kind</label><select class="form-select" id="new-account-kind" name="kind">{% for k in account_kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select></div>
-          <div class="fn-field"><label class="form-label" for="new-account-ref">External reference</label><input class="form-control" id="new-account-ref" name="external_ref"></div>
-        </div>
-        <div class="fn-actions"><button class="btn btn-primary" type="submit">Add account</button></div>
-      </form>
+      <div class="fn-stack">
+        <form action="/manage/accounts" method="post" class="fn-editor">
+          <div class="fn-form-grid manage-fields">
+            {% call field('new-account-name', 'Name') %}
+              <input class="form-control" id="new-account-name" name="name" required>
+            {% endcall %}
+            {% call field('new-account-institution', 'Institution') %}
+              <input class="form-control" id="new-account-institution" name="institution">
+            {% endcall %}
+            {% call field('new-account-kind', 'Kind') %}
+              <select class="form-select" id="new-account-kind" name="kind">
+                {% for k in account_kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}
+              </select>
+            {% endcall %}
+            {% call field('new-account-ref', 'External reference') %}
+              <input class="form-control" id="new-account-ref" name="external_ref">
+            {% endcall %}
+          </div>
+          <div class="fn-actions"><button class="btn btn-finn" type="submit">Add account</button></div>
+        </form>
+      </div>
     </details>
     {% endif %}
   </details>
 
-  <details class="fn-disclosure manage-group" id="statement-policies">
-    <summary><h2>Account statement policies</h2></summary>
-    <p class="fn-muted manage-context">{% if can_edit_policy %}This won’t change requirements for months already prepared.{% else %}Statement policies are read-only.{% endif %}</p>
+  <details class="fn-disclosure manage-record" id="statement-policies">
+    <summary class="fn-actions flex-nowrap"><h2>Account statement policies</h2></summary>
+    <p class="fn-muted fn-prose mb-3">{% if can_edit_policy %}This won’t change requirements for months already prepared.{% else %}Statement policies are read-only.{% endif %}</p>
     {% for a in accounts %}
     {% set p = statement_policies.get(a.id) %}
     {% set latest = latest_statement_policies.get(a.id) %}
     <details class="fn-disclosure manage-record">
-      <summary><strong>{{ a.name }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></summary>
-      {% if p %}<p class="fn-muted manage-context">Current for {{ statement_effective_month }}: {{ p.configuration_state }}{% if p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p.cadence %} · {{ p.cadence }}{% endif %}</p>{% endif %}
-      {% if latest and latest.effective_from_month > statement_effective_month %}<p class="fn-muted manage-context">Future from {{ latest.effective_from_month }}: {{ latest.configuration_state }}{% if latest.requirement_mode %} · {{ latest.requirement_mode | replace('_', ' ') }}{% endif %}{% if latest.cadence %} · {{ latest.cadence }}{% endif %}</p>{% endif %}
-      {% if can_edit_policy %}
-      {% include "_statement_policy_form.html" %}
-      {% elif p %}
-      <p class="fn-muted manage-context">{{ policy_date(p) }}{% if p.anchor_month %} · anchor month {{ p.anchor_month }}{% endif %}{% if p.active_from %} · active from {{ p.active_from }}{% endif %}{% if p.active_to %} · active to {{ p.active_to }}{% endif %}</p>
-      {% endif %}
+      <summary><span class="fn-actions"><strong>{{ a.name }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></span></summary>
+      <div class="fn-stack">
+        {% if p %}<p class="fn-muted fn-prose">Current for {{ statement_effective_month }}: {{ p.configuration_state }}{% if p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p.cadence %} · {{ p.cadence }}{% endif %}</p>{% endif %}
+        {% if latest and latest.effective_from_month > statement_effective_month %}<p class="fn-muted fn-prose">Future from {{ latest.effective_from_month }}: {{ latest.configuration_state }}{% if latest.requirement_mode %} · {{ latest.requirement_mode | replace('_', ' ') }}{% endif %}{% if latest.cadence %} · {{ latest.cadence }}{% endif %}</p>{% endif %}
+        {% if can_edit_policy %}
+        {% include "_statement_policy_form.html" %}
+        {% elif p %}
+        <p class="fn-muted fn-prose">{{ policy_date(p) }}{% if p.anchor_month %} · anchor month {{ p.anchor_month }}{% endif %}{% if p.active_from %} · active from {{ p.active_from }}{% endif %}{% if p.active_to %} · active to {{ p.active_to }}{% endif %}</p>
+        {% endif %}
+      </div>
     </details>
     {% endfor %}
   </details>
 
-  <details class="fn-disclosure manage-group" id="cardholders">
-    <summary><h2>Cardholders</h2>{% if unnamed_card_count %}<span class="fn-muted">{{ unnamed_card_count }} unnamed</span>{% endif %}</summary>
-    <p class="fn-muted manage-context">An account-specific name takes precedence over the household default.</p>
-    {% if card_holders %}
-    <div class="table-responsive manage-table-wrap" role="region" tabindex="0" aria-label="Cardholders"><table class="table manage-table">
-      <thead><tr><th scope="col">Card</th><th scope="col">Name</th><th scope="col">Account</th><th scope="col">First seen</th><th scope="col">Status</th></tr></thead>
-      <tbody>{% for card in card_holders %}<tr>
-        <th scope="row">••{{ card.card_last4 }}</th>
-        {% set scope = 'Household default' if card.account_id is none else card.account_name ~ ' · Ledger #' ~ card.account_id %}
-        <td>
-          {% if read_only %}{{ card.display_name or 'Unnamed card' }}{% else %}
-          <form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="manage-inline-editor">
-            <input type="hidden" name="cardholder_id" value="{{ card.id }}">
-            <input type="hidden" name="account_id" value="{{ '' if card.account_id is none else card.account_id }}">
-            <div class="fn-field">
-              <label class="form-label" for="card-name-{{ card.id }}">Name for card ending {{ card.card_last4 }} <span class="visually-hidden">({{ scope }})</span></label>
-              <input class="form-control" id="card-name-{{ card.id }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card">
-            </div>
-            <button class="btn btn-outline-secondary" type="submit">Save name</button>
-          </form>
-          {% endif %}
-        </td>
-        <td>{{ scope }}</td><td>{{ card.first_seen_at }}</td><td>{{ 'Unnamed' if not card.is_named else 'Named' }}</td>
-      </tr>{% endfor %}</tbody>
-    </table></div>
-    {% if unnamed_card_count %}<p class="fn-muted manage-context">{{ unnamed_card_count }} card{{ '' if unnamed_card_count == 1 else 's' }} without a name. Spending still reports under a placeholder; nothing is blocked.</p>{% endif %}
-    {% else %}<p class="fn-muted manage-context">No cards seen yet. Cards appear here once a statement with per-card sections has been read.</p>{% endif %}
+  <details class="fn-disclosure manage-record" id="cardholders">
+    <summary class="fn-actions flex-nowrap"><h2>Cardholders</h2>{% if unnamed_card_count %}<span class="fn-muted">{{ unnamed_card_count }} unnamed</span>{% endif %}</summary>
+    <div class="fn-stack">
+      <p class="fn-muted fn-prose">An account-specific name takes precedence over the household default.</p>
+      {% if card_holders %}
+      {% call table_region('Cardholders', mode='stack') %}
+      <table class="table">
+        <thead><tr><th scope="col">Card</th><th scope="col">Name</th><th scope="col">Account</th><th scope="col">First seen</th><th scope="col">Status</th></tr></thead>
+        <tbody>{% for card in card_holders %}<tr>
+          <th scope="row" data-label="Card">••{{ card.card_last4 }}</th>
+          {% set scope = 'Household default' if card.account_id is none else card.account_name ~ ' · Ledger #' ~ card.account_id %}
+          <td data-label="Name">
+            {% if read_only %}{{ card.display_name or 'Unnamed card' }}{% else %}
+            <form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="fn-actions align-items-end manage-cardholder">
+              <input type="hidden" name="cardholder_id" value="{{ card.id }}">
+              <input type="hidden" name="account_id" value="{{ '' if card.account_id is none else card.account_id }}">
+              {% set card_label %}Name for card ending {{ card.card_last4 }} <span class="visually-hidden">({{ scope }})</span>{% endset %}
+              {% call field('card-name-' ~ card.id, card_label) %}
+                <input class="form-control" id="card-name-{{ card.id }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card">
+              {% endcall %}
+              <button class="btn btn-outline-secondary" type="submit">Save name</button>
+            </form>
+            {% endif %}
+          </td>
+          <td data-label="Account">{{ scope }}</td><td data-label="First seen">{{ card.first_seen_at }}</td><td data-label="Status">{{ 'Unnamed' if not card.is_named else 'Named' }}</td>
+        </tr>{% endfor %}</tbody>
+      </table>
+      {% endcall %}
+      {% if unnamed_card_count %}<p class="fn-muted fn-prose">{{ unnamed_card_count }} card{{ '' if unnamed_card_count == 1 else 's' }} without a name. Spending still reports under a placeholder; nothing is blocked.</p>{% endif %}
+      {% else %}<p class="fn-state fn-muted">No cards seen yet. Cards appear here once a statement with per-card sections has been read.</p>{% endif %}
+    </div>
   </details>
 
-  <details class="fn-disclosure manage-group" id="categories">
-    <summary><h2>Categories</h2><span class="fn-muted">{{ categories | length }}</span></summary>
+  <details class="fn-disclosure manage-record" id="categories">
+    <summary class="fn-actions flex-nowrap"><h2>Categories</h2><span class="fn-muted">{{ categories | length }}</span></summary>
     {% for c in categories %}
-    <details class="fn-disclosure manage-record manage-category">
-      <summary><span class="manage-color" style="background: {{ c.color }}" aria-hidden="true"></span><strong>{{ c.name }}</strong><span class="fn-muted">{{ c.kind }} · {{ c.brand_owner }}</span></summary>
-      {% if read_only %}
-      <p class="manage-context">Color: {{ c.color }}</p>
-      {% else %}
-      <form id="cat-{{ c.id }}" action="/manage/categories/{{ c.id }}" method="post" class="fn-editor manage-editor">
-        <div class="manage-fields">
-          <div class="fn-field manage-wide"><label class="form-label" for="category-name-{{ c.id }}">Name</label><input class="form-control" id="category-name-{{ c.id }}" form="cat-{{ c.id }}" name="name" value="{{ c.name }}" required></div>
-          <div class="fn-field"><label class="form-label" for="category-owner-{{ c.id }}">Owner</label><select class="form-select" id="category-owner-{{ c.id }}" form="cat-{{ c.id }}" name="brand_owner">{% for o in brand_owners %}<option value="{{ o }}" {% if c.brand_owner == o %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></div>
-          <div class="fn-field"><label class="form-label" for="category-color-{{ c.id }}">Color</label><input class="form-control form-control-color" id="category-color-{{ c.id }}" form="cat-{{ c.id }}" type="color" name="color" value="{{ c.color }}"></div>
-        </div>
-        <div class="fn-actions"><button class="btn btn-primary" type="submit">Save category</button></div>
-      </form>
-      {% endif %}
+    <details class="fn-disclosure manage-record">
+      <summary><span class="fn-actions"><span class="manage-color" style="background: {{ c.color }}" aria-hidden="true"></span><strong class="fn-role-label" data-fn-role="nancy">{{ c.name }}</strong><span class="fn-muted">{{ c.kind }} · {{ c.brand_owner }}</span></span></summary>
+      <div class="fn-stack">
+        {% if read_only %}
+        <p class="fn-prose">Color: {{ c.color }}</p>
+        {% else %}
+        <form id="cat-{{ c.id }}" action="/manage/categories/{{ c.id }}" method="post" class="fn-editor">
+          <div class="fn-form-grid manage-fields">
+            <div class="manage-wide">
+              {% call field('category-name-' ~ c.id, 'Name') %}
+                <input class="form-control" id="category-name-{{ c.id }}" form="cat-{{ c.id }}" name="name" value="{{ c.name }}" required>
+              {% endcall %}
+            </div>
+            {% call field('category-owner-' ~ c.id, 'Owner') %}
+              <select class="form-select" id="category-owner-{{ c.id }}" form="cat-{{ c.id }}" name="brand_owner">
+                {% for o in brand_owners %}<option value="{{ o }}" {% if c.brand_owner == o %}selected{% endif %}>{{ o }}</option>{% endfor %}
+              </select>
+            {% endcall %}
+            {% call field('category-color-' ~ c.id, 'Color') %}
+              <input class="form-control form-control-color" id="category-color-{{ c.id }}" form="cat-{{ c.id }}" type="color" name="color" value="{{ c.color }}">
+            {% endcall %}
+          </div>
+          <div class="fn-actions"><button class="btn btn-nancy" type="submit">Save category</button></div>
+        </form>
+        {% endif %}
+      </div>
     </details>
     {% endfor %}
     {% if not read_only %}
-    <details class="fn-disclosure manage-record manage-category">
-      <summary>New category</summary>
-      <form action="/manage/categories" method="post" class="fn-editor manage-editor">
-        <div class="manage-fields">
-          <div class="fn-field manage-wide"><label class="form-label" for="new-category-name">Name</label><input class="form-control" id="new-category-name" name="name" required></div>
-          <div class="fn-field"><label class="form-label" for="new-category-kind">Kind</label><select class="form-select" id="new-category-kind" name="kind">{% for k in category_kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select></div>
-          <div class="fn-field"><label class="form-label" for="new-category-owner">Owner</label><select class="form-select" id="new-category-owner" name="brand_owner">{% for o in brand_owners %}<option value="{{ o }}" {% if o == 'finn' %}selected{% endif %}>{{ o }}</option>{% endfor %}</select></div>
-          <div class="fn-field"><label class="form-label" for="new-category-color">Color</label><input class="form-control form-control-color" id="new-category-color" type="color" name="color" value="#4EA1FF"></div>
-        </div>
-        <div class="fn-actions"><button class="btn btn-primary" type="submit">Add category</button></div>
-      </form>
+    <details class="fn-disclosure manage-record">
+      <summary><span class="fn-role-label" data-fn-role="nancy">New category</span></summary>
+      <div class="fn-stack">
+        <form action="/manage/categories" method="post" class="fn-editor">
+          <div class="fn-form-grid manage-fields">
+            <div class="manage-wide">
+              {% call field('new-category-name', 'Name') %}
+                <input class="form-control" id="new-category-name" name="name" required>
+              {% endcall %}
+            </div>
+            {% call field('new-category-kind', 'Kind') %}
+              <select class="form-select" id="new-category-kind" name="kind">
+                {% for k in category_kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}
+              </select>
+            {% endcall %}
+            {% call field('new-category-owner', 'Owner') %}
+              <select class="form-select" id="new-category-owner" name="brand_owner">
+                {% for o in brand_owners %}<option value="{{ o }}" {% if o == 'finn' %}selected{% endif %}>{{ o }}</option>{% endfor %}
+              </select>
+            {% endcall %}
+            {% call field('new-category-color', 'Color') %}
+              <input class="form-control form-control-color" id="new-category-color" type="color" name="color" value="#4EA1FF">
+            {% endcall %}
+          </div>
+          <div class="fn-actions"><button class="btn btn-nancy" type="submit">Add category</button></div>
+        </form>
+      </div>
     </details>
     {% endif %}
   </details>
-
-
 </div>
 {% endblock %}

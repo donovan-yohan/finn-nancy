@@ -87,9 +87,10 @@ def web(app_env):
 
 def summary(text, proposal_id):
     match = re.search(r'<section class="manage-consequence"[^>]*>(.*?)</section>',
-                      before_primary(text, proposal_id), re.S)
+                      article(text, proposal_id).split("Approve as-is")[0], re.S)
     assert match is not None, "Consequence missing before primary approval"
-    return unescape(match[1])
+    # Ignore markup, including soft breaks inside extreme amounts. Decode user text last.
+    return unescape(re.sub(r"<[^>]+>", "", match[1]))
 
 
 def raw_payload(db, proposal_id, payload):
