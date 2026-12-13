@@ -8,6 +8,9 @@ required_files=(
   AGENTS.md
   docs/context-map.md
   docs/DELIVERY.md
+  docs/REMOTE_API.md
+  app/api/finance_agent_guide.md
+  tests/test_agent_help.py
   docs/delivery/fn-147-period-policy.md
   docs/delivery/fn-148-period-statements.md
   scripts/dev
@@ -67,7 +70,7 @@ if grep -Fq 'scripts/api_acceptance.sh' "$workflow"; then
   failed=1
 fi
 
-for heading in "## Intent" "## Risk seams" "## Exact-head evidence"; do
+for heading in "## Intent" "## Risk seams" "## Documentation review" "## Exact-head evidence"; do
   if ! grep -Fq "$heading" .github/pull_request_template.md; then
     echo "PR template missing heading: $heading" >&2
     failed=1

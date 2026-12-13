@@ -44,6 +44,12 @@
 - Focused re-review result:
 - Remaining P0/P1 findings:
 
+## Documentation review
+
+- Author: Finance agent guide and affected user/operator/reference docs checked:
+- Updated docs and verification, or specific reason no edits are needed:
+- Reviewer: Confirm the instructions match the reviewed revision; record any findings and their disposition:
+
 ## Exact-head evidence
 
 - Head SHA:

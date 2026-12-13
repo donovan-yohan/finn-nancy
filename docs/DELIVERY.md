@@ -25,6 +25,14 @@ Migration `050_activity_review.sql` follows `049_bank_observation_private_eviden
 
 Migration `051_goal_revisions.sql` assigns a revision to each existing goal without changing the goal or its funding rows. Goal and funding writes replace that revision. Verify existing goals and funding on the backup copy, then reload any open goal forms and funding previews after upgrade.
 
+## Documentation review
+
+Every feature, fix, and maintenance PR gets a documentation review, including internal changes. The author checks the exact diff against the supported workflows; the reviewer independently checks the affected claims and records the disposition in the PR's **Documentation review** section before sign-off. Do not require a documentation edit just to tick a box.
+
+1. Always check the [daily finance agent guide](../app/api/finance_agent_guide.md), served by `fn api GET /api/help`. Check whether the diff affects discovery, commands, route or form semantics, authorization, readback, evidence, or when the agent should stop. Update that single source, not a copy of the endpoint response.
+2. Check the affected owner documents via the [context map](context-map.md): operator/user guides and walkthroughs for changed behavior; CLI/API and configuration references for interface/default changes; release or recovery docs for changed maintenance procedures. Follow links and compare affected instructions to the implementation and tests. Run changed examples against generated state when practical; never use live financial data as review evidence.
+3. Record the documents checked, what changed, and the verification. If none needed edits, name the surfaces checked and why the change leaves their instructions accurate. Stale instructions block sign-off. `tests/test_agent_help.py` checks discovery, served source, the guide's route table against mounted OpenAPI, and repository-relative Markdown file targets. The smoke check exercises real CLI discovery. Neither replaces semantic review of the instructions.
+
 ## Deployment boundary
 
 The application UI has no app-level authentication. Supported deployments bind to loopback. Remote access requires an authenticated, access-controlled private overlay that does not provide public sharing. Do not expose the app directly to a LAN, public reverse proxy, tunnel, or the Internet.
