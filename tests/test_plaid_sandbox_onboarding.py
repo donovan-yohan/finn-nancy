@@ -20,7 +20,7 @@ def test_onboarding_cdp_keyboard_and_timeout_contract():
 
 
 @pytest.mark.parametrize("journey", [
-    "first", "accounts", "drafts", "identity", "keyboard", "lifecycle", "repair-exit", "repair-success",
+    "first", "first-sync", "accounts", "drafts", "identity", "keyboard", "lifecycle", "repair-exit", "repair-success",
     "sync-focus", "manual", "exchange", "revocation", "empty-disconnected", "empty-unconfirmed",
     "empty-disabled", "empty-login", "empty-healthy",
 ])

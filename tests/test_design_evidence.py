@@ -115,6 +115,17 @@ def save_render(name, html):
         (target / name).write_text(html)
 
 
+def assert_lens_script(html):
+    from app.web.routes.pwa import STATIC_DIR
+    from tests.test_pwa import AssetParser
+
+    parser = AssetParser()
+    parser.feed(html)
+    digest = hashlib.sha256((STATIC_DIR / 'evidence-lens.js').read_bytes()).hexdigest()[:12]
+    path = '/static/evidence-lens.js'
+    assert [src for src in parser.script_srcs if src.startswith(path)] == [f'{path}?v={digest}']
+
+
 def assert_foundation(html):
     assert '/static/foundation/vendor/bootstrap.min.css' in html
     assert '/static/foundation/evidence.css' in html
@@ -138,7 +149,7 @@ def test_receipt_decisions_keep_native_fields_and_confirmations(evidence_app):
     ids = seed_evidence(db)
     response = client.get('/review')
     assert_foundation(response.text)
-    assert response.text.count('src="/static/evidence-lens.js"') == 1
+    assert_lens_script(response.text)
     forms = Forms(response.text)
     approval = forms.at(f'/review/{ids["extraction"]}/approve')
     assert set(approval['fields']) == {'receipt_token', 'merchant', 'purchased_on', 'total',
@@ -257,7 +268,7 @@ def test_pdf_source_keeps_reciprocal_anchor_and_normalized_geometry(evidence_app
         assert f'href="#row-{number}"' in page.text
     assert 'tabindex="0" role="region" aria-label="Source pages"' in page.text
     assert '--x0:' in page.text and '--aspect:' in page.text
-    assert '/static/evidence-lens.js' in page.text
+    assert_lens_script(page.text)
     save_render('statement-source-populated.html', page.text)
 
 

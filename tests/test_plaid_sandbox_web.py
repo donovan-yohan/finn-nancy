@@ -196,8 +196,9 @@ def test_http_setup_requires_exact_origin_csrf_and_private_session(tmp_path):
             assert client.post("/api/sandbox/setup", json=setup, headers=headers).status_code == 403
         headers = {"Origin": "http://127.0.0.1:8772", "X-CSRF-Token": csrf}
         assert client.post("/api/sandbox/setup", json=setup, headers=headers).status_code == 200
-        for url in ["/connections", "/api/sandbox/state"]:
+        for url in ["/connections", "/api/sandbox/state", "/static/plaid-sandbox.js"]:
             response = client.get(url)
+            assert response.status_code == 200
             assert response.headers["cache-control"] == "no-store"
             assert "generated-secret" not in response.text
             assert "generated-client" not in response.text

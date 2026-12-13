@@ -11,8 +11,10 @@ Runtime load order in `foundation_base.html` is local Bootstrap **5.3.8**, gener
 `foundation/tokens.css`, shared `foundation/components.css`, then page composition.
 The pinned base values are `app/web/static/foundation/tokens.json`, grouped into
 `global`, `light` and `dark`. `SOURCE.json` pins the imported token/CSS/vendor
-snapshot. The retired `app.css` must not return as a dependency. No CDN, external
-font or Bootstrap JS is loaded.
+snapshot. The retired `app.css` must not return as a dependency. The shared
+foundation loads no CDN assets, external fonts, or Bootstrap JS. The separate
+Sandbox app loads Plaid Link from `https://cdn.plaid.com` only after you consent
+and start adding or repairing a bank connection.
 Native HTML, HTMX and existing feature scripts retain interaction ownership.
 
 The root `tokens.json` and `tailwind.theme.json` are portable exports from DESIGN.md,

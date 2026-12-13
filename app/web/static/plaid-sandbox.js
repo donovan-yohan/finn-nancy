@@ -541,6 +541,7 @@
     const motion = window.fnMotion?.begin(control, page);
     let result;
     busy = true; page.setAttribute('aria-busy', 'true'); lockControls();
+    if ($('sandbox-message').hasChildNodes()) change(page, () => message(''));
     try { result = await work(); }
     catch (error) {
       const safe = {revocation_uncertain: 'Revocation delivery is uncertain. Use Reconcile uncertain revocation; do not assume this connection is active or deleted.', link_completion_unverified: 'Plaid has not authenticated this Link completion. Nothing was exchanged or attributed. Verify Link event access with Plaid before creating another Item.', exchange_uncertain_do_not_replay: 'Exchange delivery is uncertain. Do not replay or relink. Check Link recovery and the Plaid Sandbox dashboard.', ITEM_LOGIN_REQUIRED: 'Bank login repair required. Use Repair connection.', sandbox_disabled: 'Sandbox network access is disabled.', member_consent_required: 'Select a member and confirm current Sandbox consent.'};

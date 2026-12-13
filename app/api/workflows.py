@@ -352,7 +352,7 @@ WORKFLOWS = {
             'POST /manage/cardholders/{card_last4}': 'Preserve leading zeros in card_last4. Send cardholder_id from the selected row id, its account_id (empty string for the household default), and display_name (up to 120 characters, blank clears). Partial or duplicate fields return 400. A missing, mismatched or ambiguous target returns 409. Recheck every row sharing those digits.',
             'POST /manage/capture-transports/telegram': 'Record only an explicit transport decision under the current disclosure. Strict-local mode still blocks external transport.',
         },
-        verify='A 303 is not proof of the edit. Reread GET /api/manage by exact row id and compare all fields. For creates compare ids before and after and require one new match. For policy use ?month=<effective_from_month> and check the new statement_policy.id and fields. On conflict or uncertain delivery reread before deciding. Never blindly replay a write. If the CLI response is too large, repeat only the GET via direct keyed HTTP on the same origin.',
+        verify='A 303 is not proof of the edit. Reread GET /api/manage by exact row id and compare the returned fields. For creates compare ids before and after and require one new match. For policy use ?month=<effective_from_month> and check the new statement_policy.id, effective month and configuration. The audit reason is not returned. On conflict or uncertain delivery reread before deciding. Never blindly replay a write. If the CLI response is too large, repeat only the GET via direct keyed HTTP on the same origin.',
         handoff='The household decides whether to grant versioned external-transport consent. Never infer consent from a bearer.',
     ),
     'connections': AgentWorkflow(

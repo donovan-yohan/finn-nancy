@@ -89,6 +89,7 @@
     if (busy) return;
     busy = true;
     confirmedForm = null;
+    if (error && !error.hidden) change(root, () => { error.hidden = true; error.textContent = ''; });
     const form = event.currentTarget;
     const button = event.submitter || form.querySelector('[type=submit]');
     const motion = window.fnMotion?.begin(button, root);
