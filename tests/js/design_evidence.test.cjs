@@ -116,16 +116,24 @@ uvicorn.run(app,host='127.0.0.1',port=int(os.environ['EVIDENCE_PORT']),lifespan=
   await poll(()=>cdp.eval('!!navigator.serviceWorker.controller'));
   const legacy='/static/evidence-lens.js';
   const marker='window.legacyLens = true;';
+  const legacyStyle='/static/foundation/evidence.css';
+  const oldStyle='.evidence-preview-image { display:block; width:100%; }';
   await cdp.eval(`(async()=>{
     const cache=await caches.open((await caches.keys())[0]);
     await cache.put('${legacy}',new Response('${marker}',{headers:{'Content-Type':'application/javascript'}}));
+    await cache.put('${legacyStyle}',new Response('${oldStyle}',{headers:{'Content-Type':'text/css'}}));
   })()`);
   assert.equal(await cdp.eval(`fetch('${legacy}').then(r=>r.text())`),marker);
+  assert.equal(await cdp.eval(`fetch('${legacyStyle}').then(r=>r.text())`),oldStyle);
   for(const [route,selector] of [['/review','.evidence-image'],[`/review/pdf/${ids.source}`,'.page-canvas']]) {
     await cdp.go(base+route);
     assert(await cdp.eval('!!navigator.serviceWorker.controller'));
     assert.equal(await cdp.eval('!!window.legacyLens'),false,route);
     assert.equal(await cdp.eval(`caches.match('${legacy}').then(r=>r.text())`),marker);
+    assert.equal(await cdp.eval(`caches.match('${legacyStyle}').then(r=>r.text())`),oldStyle);
+    const previewHeight=`document.querySelector('${selector}').getBoundingClientRect().height`;
+    const before=await cdp.eval(previewHeight);
+    assert(before>0,route);
     assert(await cdp.eval(`new Promise(resolve=>{
       const preview=document.querySelector('${selector}');
       const img=preview.querySelector('img');
@@ -133,6 +141,8 @@ uvicorn.run(app,host='127.0.0.1',port=int(os.environ['EVIDENCE_PORT']),lifespan=
         preview.querySelector('[role=status]').checkVisibility()),{once:true});
       img.src='/missing-preview.png';
     })`),route);
+    assert.equal(await cdp.eval(`getComputedStyle(document.querySelector('${selector} [role=status]')).position`),'absolute',route);
+    assert.equal(await cdp.eval(previewHeight),before,route);
   }
   await cdp.call('Network.setBypassServiceWorker',{bypass:true});
   await cdp.call('Network.setCacheDisabled',{cacheDisabled:true});
