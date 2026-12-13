@@ -1,4 +1,5 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, state_message, exact_money %}
 {% macro candidate(t) -%}
 #{{ t.id }} · {{ t.posted_on }} · {{ t.counterparty or t.description }} · {{ t.amount_cents|money }} · Account {{ t.account_id }} · {{ t.recon_status }}
 {%- endmacro %}
@@ -8,41 +9,42 @@
 {% endblock %}
 {% block content %}
 <div class="evidence-workspace">
-<header class="fn-page-head evidence-page-head">
-  <div>
-    {% if processing_back %}
-    <h1 id="selected-file" tabindex="-1">{{ items[0].doc.original_name if items else "File review unavailable" }}</h1>
-    {% if not items %}<p>This file changed or is no longer available for review.</p>{% endif %}
-    <a class="evidence-link" href="{{ processing_back }}">Back to Processing</a>
-    {% else %}<h1>Review inbox</h1>
-    <p class="fn-muted">{{ queue_count }} item{{ 's' if queue_count != 1 else '' }} {{ 'pending review' if read_only else 'waiting on you' }}.</p>
-    <p class="fn-actions fn-muted">
-      <a class="evidence-link" href="/recon">Statement reconciliation</a>
-      {% if not read_only %}<a class="evidence-link" href="/review/import">Import CSV or OFX/QFX</a>{% endif %}
-    </p>{% endif %}
-    {% if read_only %}<p class="fn-muted">This workspace is read-only.</p>{% endif %}
-  </div>
-</header>
+{% set title = (items[0].doc.original_name if items else 'File review unavailable') if processing_back else 'Review inbox' %}
+{% set description %}
+  {% if processing_back %}
+    {% if not items %}This file changed or is no longer available for review.{% endif %}
+  {% else %}
+    {{ queue_count }} item{{ 's' if queue_count != 1 else '' }} {{ 'pending review' if read_only else 'waiting on you' }}.
+  {% endif %}
+  {% if read_only %}<p>This workspace is read-only.</p>{% endif %}
+{% endset %}
+{% call page_header(title, heading_attrs={'id':'selected-file', 'tabindex':'-1'} if processing_back else {}, description=description|trim) %}
+  {% if processing_back %}
+    <a class="fn-link-finn" href="{{ processing_back }}">Back to Processing</a>
+  {% else %}
+    <a class="fn-link-finn" href="/recon">Statement reconciliation</a>
+    {% if not read_only %}<a class="fn-link-finn" href="/review/import">Import CSV or OFX/QFX</a>{% endif %}
+  {% endif %}
+{% endcall %}
 
-<div class="evidence-stack">
+<div class="fn-stack">
   {% if not items and not processing_back %}
-  <section class="evidence-section">
-    <p class="fn-muted">No items need review.</p>
-  </section>
+  {{ state_message('No items need review.') }}
   {% endif %}
 
   {% for item in items %}
-  <section class="evidence-section">
-    {% if not processing_back %}<div class="evidence-head">
+  <section class="fn-section">
+    {% if not processing_back %}<div class="fn-section-head">
       <div>
-        <p class="evidence-context">{{ item.doc.kind }}</p>
+        <p class="fn-page-context">{{ item.doc.kind }}</p>
         <h2>{{ item.doc.original_name }}</h2>
       </div>
       <span class="fn-muted">#{{ item.doc.id }} · {{ item.doc.created_at }}</span>
-    </div>{% endif %}
+    </div>
+    {% endif %}
 
     {% if item.capture_provenance %}
-    <div class="capture-provenance" aria-label="Capture provenance">
+    <div class="fn-actions fn-page-context capture-provenance mb-3" aria-label="Capture provenance">
       {% for origin in item.capture_provenance %}
       <span class="capture-transport-class {{ origin.transport_class }}">
         {{ origin.transport_label }} · {{ origin.classification_label }}
@@ -52,7 +54,7 @@
     {% endif %}
 
     {% if item.triage %}
-    <p class="evidence-action-gap fn-muted">
+    <p class="mt-3 fn-muted">
       ↻ reclassified from <strong>{{ item.triage.from }}</strong>
       to <strong>{{ item.triage.to }}</strong>
       · conf {{ "%.2f"|format(item.triage.confidence) }}
@@ -62,15 +64,18 @@
     <div class="evidence-document-layout">
       <div class="evidence-preview">
         {% if not item.original_href %}
-        <p class="fn-muted">Original unavailable</p>
+        <p class="fn-feedback" data-kind="warning">Original unavailable</p>
         {% elif item.doc.mime_type.startswith('image/') %}
-        <img class="evidence-preview-image" src="{{ item.original_href }}" alt="{{ item.doc.original_name }}">
+        <a class="evidence-image" href="{{ item.original_href }}" target="_blank" rel="noopener">
+          <img class="evidence-preview-image" src="{{ item.original_href }}" alt="{{ item.doc.original_name }}">
+          <span class="fn-feedback" role="status" hidden>Preview unavailable. Open original.</span>
+        </a>
         {% else %}
-        <a class="evidence-link" href="{{ item.original_href }}" target="_blank" rel="noopener">View original</a>
+        <a class="fn-link-finn" href="{{ item.original_href }}" target="_blank" rel="noopener">View original</a>
         {% endif %}
       </div>
 
-      <div class="evidence-document-editor">
+      <div class="fn-editor">
         {% if item.structured_import %}
         <p class="fn-muted">
           <strong>Deterministic structured import</strong>
@@ -79,11 +84,11 @@
           · {{ item.structured_import.status | replace('_', ' ') }}
         </p>
         <p>
-          <a class="btn btn-primary" href="/review/import/{{ item.structured_import.id }}">
+          <a class="btn btn-finn" href="/review/import/{{ item.structured_import.id }}">
             {{ 'View import preview and evidence' if read_only else 'Review import preview and evidence' }}
           </a>
           {% if item.structured_import.statement_review_id %}
-          · <a class="evidence-link" href="/review/statement/{{ item.doc.id }}">
+          · <a class="fn-link-finn" href="/review/statement/{{ item.doc.id }}">
             Open statement review
           </a>
           {% endif %}
@@ -97,8 +102,8 @@
         </p>
         <p class="fn-muted">
           {{ item.statement.rows | length }} row{{ 's' if item.statement.rows | length != 1 else '' }}
-          · opening {{ item.statement.opening_balance_cents | money if item.statement.opening_balance_cents is not none else "?" }}
-          · closing {{ item.statement.closing_balance_cents | money if item.statement.closing_balance_cents is not none else "?" }}
+          · opening {{ exact_money(item.statement.opening_balance_cents) if item.statement.opening_balance_cents is not none else "?" }}
+          · closing {{ exact_money(item.statement.closing_balance_cents) if item.statement.closing_balance_cents is not none else "?" }}
           · reason: {{ item.reason | replace('_', ' ') }}
         </p>
         {% if item.statement_review %}
@@ -106,19 +111,19 @@
         <p class="fn-muted">{{ item.locked_month }} is closed. This statement is read-only.</p>
         {% endif %}
         <p>
-          <a class="btn btn-primary" href="/review/statement/{{ item.doc.id }}">
+          <a class="btn btn-finn" href="/review/statement/{{ item.doc.id }}">
             {{ 'View source, metadata, and rows' if read_only or item.locked_month else 'Review source, metadata, and rows' }}
           </a>
         </p>
         {% else %}
-        <p class="evidence-notice is-warning">
+        <p class="fn-feedback" data-kind="warning">
           This legacy import has no canonical evidence envelope.{% if not read_only %} Re-ingest it before approval.{% endif %}
         </p>
         {% endif %}
 
         {% if item.statement_review and not read_only and not item.locked_month %}
-        <form class="evidence-account-form" method="post" action="/review/{{ item.extraction.id }}/approve-statement">
-          <label class="form-label">Existing account
+        <form class="fn-form-grid evidence-account-form" method="post" action="/review/{{ item.extraction.id }}/approve-statement">
+          <label class="fn-field">Existing account
             <select class="form-select" name="account_id">
               <option value="">Create new account</option>
               {% for a in accounts %}
@@ -126,14 +131,14 @@
               {% endfor %}
             </select>
           </label>
-          <p class="evidence-action-gap evidence-context">New account</p>
-          <label class="form-label">Name
+          <p class="mt-3 fn-page-context">New account</p>
+          <label class="fn-field">Name
             <input class="form-control" type="text" name="name" value="{{ (item.statement.institution ~ ' ' ~ item.statement.account_hint) | trim }}">
           </label>
-          <label class="form-label">Institution
+          <label class="fn-field">Institution
             <input class="form-control" type="text" name="institution" value="{{ item.statement.institution }}">
           </label>
-          <label class="form-label">Kind
+          <label class="fn-field">Kind
             <select class="form-select" name="kind">
               <option value="">Select kind</option>
               {% for account_kind in account_kinds %}
@@ -141,10 +146,10 @@
               {% endfor %}
             </select>
           </label>
-          <label class="form-label">External reference
+          <label class="fn-field">External reference
             <input class="form-control" type="text" name="external_ref" value="{{ item.statement.account_last4 }}">
           </label>
-          <label class="form-label">Statement cadence for a new account
+          <label class="fn-field">Statement cadence for a new account
             <select class="form-select" name="statement_cadence">
               <option value="">Select cadence</option>
               <option value="monthly">monthly</option>
@@ -152,7 +157,7 @@
               <option value="annual">annual</option>
             </select>
           </label>
-          <label class="form-label">Anchor month for quarterly or annual
+          <label class="fn-field">Anchor month for quarterly or annual
             <input class="form-control" type="number" name="statement_anchor_month" min="1" max="12"
                    value="{{ item.statement.statement_period[5:7] if item.statement.statement_period | length == 7 else '' }}">
           </label>
@@ -163,18 +168,18 @@
           <button class="btn btn-outline-secondary" type="submit">Set account, then review</button>
         </form>
 
-        <form class="evidence-action-gap" method="post" action="/review/{{ item.extraction.id }}/reject"
+        <form method="post" action="/review/{{ item.extraction.id }}/reject"
               onsubmit='return confirm({{ ("Reject " ~ item.doc.original_name ~ "? It leaves the review queue.") | tojson }})'>
-          <button class="btn btn-outline-secondary" type="submit">Reject</button>
+          <button class="btn btn-outline-danger" type="submit">Reject</button>
         </form>
         {% endif %}
         {% elif item.extraction is none or item.receipt is none %}
-        <p class="fn-muted">This {{ item.doc.kind }} could not be extracted.{% if not read_only %} Review the original before deleting an unusable document.{% endif %}</p>
+        <p class="fn-feedback" data-kind="warning">This {{ item.doc.kind }} could not be extracted.{% if not read_only %} Review the original before deleting an unusable document.{% endif %}</p>
         {% else %}
         <p class="fn-muted">
           Extracted: <strong>{{ item.receipt.merchant or "?" }}</strong>
           · {{ item.receipt.purchased_on or "?" }}
-          · {{ item.receipt.total_cents | money }} {{ item.receipt.currency or 'Currency unknown' }}
+          · {{ exact_money(item.receipt.total_cents, item.receipt.currency or 'Currency unknown') }}
           · confidence {{ (item.receipt.confidence * 100) | round | int }}%
         </p>
         {% if item.receipt.unreadable_fields %}
@@ -182,12 +187,12 @@
         {% endif %}
         {% if item.similar_transactions %}
         <div>
-          <p class="evidence-context">Similar past transactions</p>
+          <p class="fn-page-context">Similar past transactions</p>
           <ul class="evidence-neighbors fn-muted">
             {% for neighbor in item.similar_transactions %}
             <li>
               #{{ neighbor.transaction_id }} · {{ neighbor.posted_on }} · {{ neighbor.merchant }}
-              · {{ neighbor.category }} · {{ neighbor.amount_cents | money }}
+              · {{ neighbor.category }} · {{ exact_money(neighbor.amount_cents) }}
             </li>
             {% endfor %}
           </ul>
@@ -199,7 +204,7 @@
           <p class="fn-muted">Suggested category: {{ item.receipt.category_guess }}</p>
           {% endif %}
           {% if item.bank_receipt_candidates %}
-          <p class="evidence-context">Possible matches by amount</p>
+          <p class="fn-page-context">Possible matches by amount</p>
           <ul class="evidence-neighbors fn-muted">
             {% for t in item.bank_receipt_candidates %}<li>{{ candidate(t) }}</li>{% endfor %}
           </ul>
@@ -207,7 +212,7 @@
         {% else %}
         {% set draft = item.draft or item.receipt %}
         {% if item.draft %}
-        <p class="evidence-context">Possible matches for {{ draft.purchased_on }} · {{ draft.total_cents|money }} {{ draft.currency }}</p>
+        <p class="fn-page-context">Possible matches for {{ draft.purchased_on }} · {{ exact_money(draft.total_cents, draft.currency) }}</p>
         <p class="fn-muted">Nothing saved. <a href="/review">Return to the original review</a> to attach a matching purchase. If it isn’t listed there, leave this receipt in review.</p>
         <ul class="evidence-neighbors fn-muted">
           {% for t in item.bank_receipt_candidates %}<li>{{ candidate(t) }}{% if t.period_locked %} · Closed period{% endif %}</li>
@@ -221,10 +226,10 @@
         {% if choices %}
         <form method="post" action="/review/{{ item.extraction.id }}/attach">
           <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
-          <fieldset class="resolution-decision-panel">
+          <fieldset class="fn-section fn-stack resolution-decision-panel">
             <legend>Existing purchase evidence</legend>
             <p class="fn-muted">Equal amounts are candidates, not proof of a duplicate. Review every candidate and its account before attaching. Attaching does not change the purchase category.</p>
-            <label class="form-label">Attach receipt to an existing transaction
+            <label class="fn-field">Attach receipt to an existing transaction
               <select class="form-select" name="transaction_id" required>
                 <option value="">Choose reviewed transaction</option>
                 {% for t in choices %}
@@ -232,38 +237,38 @@
                 {% endfor %}
               </select>
             </label>
-            <label class="form-label">Attachment reason<textarea class="form-control" name="reason" required maxlength="500"></textarea></label>
+            <label class="fn-field">Attachment reason<textarea class="form-control" name="reason" required maxlength="500"></textarea></label>
             <button class="btn btn-outline-secondary" type="submit">Attach receipt evidence</button>
           </fieldset>
         </form>
         {% endif %}
         {% endif %}
-        <form class="resolution-review-form" method="post" action="/review/{{ item.extraction.id }}/approve">
+        <form class="fn-form-grid resolution-review-form" method="post" action="/review/{{ item.extraction.id }}/approve">
           <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
-          <fieldset class="resolution-decision-panel" data-resolution-kind="canonical_merchant">
-            <legend>Merchant identity</legend>
+          <fieldset class="fn-section fn-stack resolution-decision-panel" data-resolution-kind="canonical_merchant">
+            <legend class="fn-role-label" data-fn-role="finn">Merchant identity</legend>
             <p class="fn-muted">
               Confirm who charged you. This decision is saved independently
               from the expense category.
             </p>
-            <label class="form-label">Merchant
+            <label class="fn-field">Merchant
               <input class="form-control" type="text" name="merchant" value="{{ draft.merchant }}" required>
             </label>
           </fieldset>
-          <label class="form-label">Date
+          <label class="fn-field">Date
             <input class="form-control" type="date" name="purchased_on" value="{{ draft.purchased_on }}" required>
           </label>
-          <label class="form-label">Total · {{ item.receipt.currency or 'Currency unknown' }}
+          <label class="fn-field">Total · {{ item.receipt.currency or 'Currency unknown' }}
             <input class="form-control" type="text" name="total" inputmode="decimal"
                    value="{{ draft.total_cents // 100 }}.{{ '%02d'|format(draft.total_cents % 100) }}" required>
           </label>
-          <fieldset class="resolution-decision-panel evidence-category" data-resolution-kind="expense_category">
-            <legend>Expense category</legend>
+          <fieldset class="fn-section fn-stack resolution-decision-panel evidence-category" data-resolution-kind="expense_category">
+            <legend class="fn-role-label" data-fn-role="nancy">Expense category</legend>
             <p class="fn-muted">
               Confirm what the purchase was for. A merchant confirmation never
               silently decides this category.
             </p>
-            <label class="form-label">Category
+            <label class="fn-field">Category
               <select class="form-select" name="category_name" required>
                 {% for c in categories %}
                 <option value="{{ c.name }}" {% if c.name == draft.category_guess %}selected{% endif %}>{{ c.name }}</option>
@@ -271,7 +276,7 @@
               </select>
             </label>
           </fieldset>
-          <label class="form-label">Account
+          <label class="fn-field">Account
             <select class="form-select" name="account_id">
               <option value="">Automatic</option>
               {% for a in accounts %}
@@ -283,28 +288,28 @@
           <p class="fn-muted">Check again after changing the total or date. This won’t save the receipt.</p>
           {% if item.candidate_revision %}
           <input type="hidden" name="candidate_revision" value="{{ item.candidate_revision }}">
-          <fieldset class="resolution-decision-panel">
+          <fieldset class="fn-section fn-stack resolution-decision-panel">
             <legend>Record a separate purchase instead</legend>
-            <label class="form-label"><input class="form-check-input" type="checkbox" name="acknowledge_separate_purchase" value="true">I reviewed the equal-amount candidates. This receipt is a separate purchase.</label>
+            <label class="fn-check"><input class="form-check-input" type="checkbox" name="acknowledge_separate_purchase" value="true">I reviewed the equal-amount candidates. This receipt is a separate purchase.</label>
             <p class="fn-muted">Select an explicit account above and explain the separate purchase. This decision and the original extraction are retained in the audit history.</p>
-            <label class="form-label">Separate-purchase reason<textarea class="form-control" name="separate_purchase_reason" maxlength="500"></textarea></label>
+            <label class="fn-field">Separate-purchase reason<textarea class="form-control" name="separate_purchase_reason" maxlength="500"></textarea></label>
           </fieldset>
           {% endif %}
-          <button class="btn btn-primary" type="submit">Approve receipt</button>
+          <button class="btn btn-finn" type="submit">Approve receipt</button>
         </form>
 
-        <form class="evidence-action-gap" method="post" action="/review/{{ item.extraction.id }}/reject"
+        <form method="post" action="/review/{{ item.extraction.id }}/reject"
               onsubmit='return confirm({{ ("Reject " ~ item.doc.original_name ~ "? It leaves the review queue.") | tojson }})'>
           <input type="hidden" name="receipt_token" value="{{ item.receipt_token }}">
-          <button class="btn btn-outline-secondary" type="submit">Reject</button>
+          <button class="btn btn-outline-danger" type="submit">Reject</button>
         </form>
         {% endif %}
         {% endif %}
 
         {% if not read_only and item.statement is none and not item.structured_import %}
-        <form class="evidence-action-gap" method="post" action="/review/doc/{{ item.doc.id }}/delete"
+        <form method="post" action="/review/doc/{{ item.doc.id }}/delete"
               onsubmit='return confirm({{ ("Delete " ~ item.doc.original_name ~ "? This permanently removes the document.") | tojson }})'>
-          <button class="btn btn-outline-secondary" type="submit">Delete document</button>
+          <button class="btn btn-outline-danger" type="submit">Delete document</button>
         </form>
         {% endif %}
       </div>
@@ -313,4 +318,7 @@
   {% endfor %}
 </div>
 </div>
+{% endblock %}
+{% block scripts %}
+<script defer src="/static/evidence-lens.js"></script>
 {% endblock %}

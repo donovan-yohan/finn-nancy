@@ -1,14 +1,12 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header %}
 {% block title %}Check possible matches · finn-nancy{% endblock %}
 {% block styles %}{{ super() }}
 <link rel="stylesheet" href="/static/foundation/evidence.css">
 {% endblock %}
 {% block content %}
-<header class="fn-page-head evidence-workspace">
-  <div>
-    <h1>Check possible matches</h1>
-    <p>{{ review.message }}</p>
-    <a class="btn btn-primary" href="{{ review.href }}">{{ review.label }}</a>
-  </div>
-</header>
+{% set refusal %}<p class="fn-feedback" role="alert">{{ review.message }}</p>{% endset %}
+{% call page_header("Check possible matches", description=refusal) %}
+  <a class="btn btn-finn" href="{{ review.href }}">{{ review.label }}</a>
+{% endcall %}
 {% endblock %}

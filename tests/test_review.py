@@ -187,7 +187,7 @@ def test_review_queue_lists_item(app_env, make_jpeg, fake_llm):
     assert 'aria-label="Capture provenance"' in r.text
     assert "Web and camera · Local-only" in r.text
     assert capture_id not in r.text
-    assert 'class="resolution-review-form"' in r.text
+    assert 'class="fn-form-grid resolution-review-form"' in r.text
     assert 'data-resolution-kind="canonical_merchant"' in r.text
     assert 'data-resolution-kind="expense_category"' in r.text
     normalized_page = " ".join(r.text.split())

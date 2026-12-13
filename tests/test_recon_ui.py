@@ -29,8 +29,9 @@ from tests.test_budget_phone_browser import _browser
 from tests.test_close_api import client as keyed_client
 from tests.test_close_policy_handoff import snapshot
 from tests.test_close_statement_navigation import _visible
+from tests.test_coverage_scope_copy import seed_scope_case
 from tests.test_design_close import document, one
-from tests.test_goal_preview_browser import _server
+from tests.test_goal_preview_browser import _server, _tab_to
 from tools.sandbox.runner import reviewed_match_fields
 from tests.test_recon_adjustment import ASOF, MONTH, _account, _category, _expense, _seed_under_exception
 
@@ -142,6 +143,42 @@ def test_close_standalone_balance_in_chromium(standalone_card, tmp_path, width):
         tab.sample(f"recon-standalone-{width}")
 
 
+def test_coverage_breakdowns_keep_words_and_amounts_intact_on_phone(app_env, tmp_path):
+    seed_scope_case(app_env, "ignored", month="2026-11")
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        tab.call("Page.navigate", url=f"{origin}/recon?month=2026-11")
+        tab.until('document.readyState === "complete" && !!document.querySelector(".coverage-breakdowns")')
+        tables = tab.evaluate(r'''[...document.querySelectorAll('.coverage-breakdowns [role=region]')]
+            .map(region => {
+                const broken = [];
+                for (const cell of region.querySelectorAll('th, td')) {
+                    const nodes = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+                    for (let text; (text = nodes.nextNode());) {
+                        for (const word of text.data.matchAll(/\S+/g)) {
+                            const range = document.createRange();
+                            range.setStart(text, word.index);
+                            range.setEnd(text, word.index + word[0].length);
+                            if (range.getClientRects().length !== 1) broken.push(word[0]);
+                        }
+                    }
+                }
+                return [region.getAttribute('aria-label'), broken,
+                        [...region.querySelectorAll('tbody td.fn-money')].map(c => c.innerText)];
+            })''')
+        assert tables == [
+            [f"{name} coverage", [], ["$5.00", "$0.00", "$0.00"]]
+            for name in ("Statement", "Month", "Account", "Category", "Merchant")
+        ]
+        for label, _, _ in tables:
+            _tab_to(tab, f'.coverage-breakdowns [aria-label="{label}"]')
+            tab.until('document.activeElement.matches(":focus-visible")')
+            if tab.evaluate('document.activeElement.scrollWidth > document.activeElement.clientWidth'):
+                tab.key("ArrowRight", "ArrowRight", 39)
+                tab.until('document.activeElement.scrollLeft > 0')
+        assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_positive_flow_mobile_css_keeps_table_as_the_only_scroller(app_env):
     css = (
         Path(__file__).parents[1] / "app/web/static/foundation/evidence.css"
@@ -155,13 +192,14 @@ def test_positive_flow_mobile_css_keeps_table_as_the_only_scroller(app_env):
     assert response.status_code == 200
     assert '/static/foundation/evidence.css' in response.text
     assert 'id="positive-flow-review"' in response.text
-    assert 'class="evidence-table-wrap" tabindex="0" role="region"' in response.text
-    assert 'aria-label="Match candidates"' in response.text
+    assert 'class="fn-table-wrap fn-table-stack" role="region" aria-label="Match candidates" tabindex="0"' in response.text
     assert '.evidence-workspace .coverage-grid>* { min-width:0; }' in css
     assert '.evidence-workspace .coverage-grid { grid-template-columns:minmax(0,1fr); }' in css
-    assert '.evidence-workspace .evidence-table-wrap { position:relative; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }' in css
+    shared = (Path(__file__).parents[1] / "app/web/static/foundation/components.css").read_text()
+    assert '.fn-table-wrap {' in shared and 'overscroll-behavior-inline:contain;' in shared
+    assert 'data-label="Similarity"' in response.text and 'data-label="Amount"' in response.text
     assert '.evidence-workspace #positive-flow-review .fn-actions>form { flex:1 1 100%; }' in css
-    assert '.evidence-workspace .form-control,.evidence-workspace .form-select { width:100%; min-width:0; }' in css
+    assert '.form-control,.form-select' in shared and '<label class="fn-field">' in response.text
     # Real phone overflow, labelled controls and native decisions are exercised
     # by tests/js/design_evidence.test.cjs, not inferred from legacy selectors.
 
@@ -326,7 +364,7 @@ def test_recon_page_lists_needs_review_line_and_candidate(app_env):
     assert r.status_code == 200
     assert "jan-statement.pdf" in r.text
     assert f'id="line-{line_id}"' in r.text
-    assert "<td>Needs review</td>" in r.text and "needs_review" not in r.text
+    assert '<td data-label="Status">Needs review</td>' in r.text and "needs_review" not in r.text
     assert "SYNTHETIC MARKET" in r.text
     # Empty credit and coverage sections must not precede real work.
     for heading in ("Money in to explain", "Matched vs unmatched spend", "Planning evidence"):

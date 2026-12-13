@@ -105,7 +105,7 @@ def scope_app(empty_db, tmp_path, monkeypatch):
 
 
 def coverage_section(html: str) -> str:
-    return re.search(r'<section[^>]*>\s*<div class="evidence-head">\s*<div>\s*'
+    return re.search(r'<section[^>]*>\s*<div class="fn-section-head">\s*<div>\s*'
                      r'(?:<p[^>]*>.*?</p>\s*)?<h2>Matched vs unmatched spend</h2>'
                      r'.*?</section>', html, re.S)[0]
 
@@ -140,6 +140,15 @@ def test_staged_matching_outside_expected_coverage_is_not_claimed_absent(scope_a
     ids = seed_scope_case(db, "staged")
     response = query_only_get(client, db, monkeypatch)
     section = coverage_section(response.text)
+    # An inspection-only session sees the same evidence without write authority.
+    with monkeypatch.context() as view:
+        view.setenv("READ_ONLY", "true")
+        get_settings.cache_clear()
+        readonly = query_only_get(client, db, view)
+        assert "Generated staged line 1" in readonly.text
+        assert "Match candidates" in readonly.text and "Confirm match" not in readonly.text
+        assert coverage_section(readonly.text) == section
+    get_settings.cache_clear()
     # The actual candidate and native POST authority must remain present.
     assert "Generated staged line 1" in response.text
     assert f'action="/recon/line/{ids["line"]}/confirm"' in response.text

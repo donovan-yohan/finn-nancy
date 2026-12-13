@@ -1,6 +1,7 @@
 """Generated route/render proofs for the evidence design-system migration."""
 from __future__ import annotations
 
+import hashlib
 import os
 from html.parser import HTMLParser
 from pathlib import Path
@@ -52,7 +53,7 @@ class Forms(HTMLParser):
         return field['value']
 
 
-def seed_evidence(db_path):
+def seed_evidence(db_path, *, receipt_png=None):
     """All generated. No providers, original-data reads, worker or model calls."""
     doc, review_id = _review(db_path, _parsed())
     with engine.write_tx(db_path) as conn:
@@ -60,10 +61,11 @@ def seed_evidence(db_path):
         receipt = ExtractedReceipt(merchant="Generated market", purchased_on="2026-06-12",
                                    total_cents=1234, currency="CAD", confidence=.2,
                                    category_guess="Uncategorized")
+        name = "generated-receipt.png" if receipt_png else "generated-receipt.txt"
         receipt_doc = repo_documents.insert_source_document(
-            conn, kind="receipt", original_name="generated-receipt.txt",
-            storage_ref="generated-receipt.txt", sha256="a" * 64,
-            mime_type="text/plain", status="needs_review")
+            conn, kind="receipt", original_name=name, storage_ref=name,
+            sha256=hashlib.sha256(receipt_png).hexdigest() if receipt_png else "a" * 64,
+            mime_type="image/png" if receipt_png else "text/plain", status="needs_review")
         extraction = repo_documents.insert_extraction(
             conn, source_document_id=receipt_doc, doc_kind="receipt",
             extracted_json=receipt.model_dump_json(), confidence=.2, external_id="",
@@ -136,6 +138,7 @@ def test_receipt_decisions_keep_native_fields_and_confirmations(evidence_app):
     ids = seed_evidence(db)
     response = client.get('/review')
     assert_foundation(response.text)
+    assert response.text.count('src="/static/evidence-lens.js"') == 1
     forms = Forms(response.text)
     approval = forms.at(f'/review/{ids["extraction"]}/approve')
     assert set(approval['fields']) == {'receipt_token', 'merchant', 'purchased_on', 'total',
@@ -196,7 +199,7 @@ def test_positive_decision_uses_rendered_authority_and_exact_undo(evidence_app):
     page = client.get('/recon?month=2026-06')
     assert_foundation(page.text)
     assert page.text.index('<h2>Money in to explain</h2>') < page.text.index('<h2>Statement lines</h2>') < page.text.index('<h2>Matched vs unmatched spend</h2>')
-    assert 'tabindex="0" role="region" aria-label="Match candidates"' in page.text
+    assert 'role="region" aria-label="Match candidates" tabindex="0"' in page.text
     forms = Forms(page.text)
     accept = next(form for form in forms.forms if form['action'].endswith('/accept-classification')
                   and form['fields']['flow_kind']['value'] == 'income')
