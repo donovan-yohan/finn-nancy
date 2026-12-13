@@ -6,6 +6,7 @@ still own financial transitions, responsive geometry and adverse-state coverage.
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -140,6 +141,9 @@ def test_each_page_head_renders_effective_foundation_and_composition_assets(page
     sheets = [attrs["href"] for tag, attrs in parsed if tag == "link" and attrs.get("rel") == "stylesheet"]
     composition = next(sheet for sheet, pages in PAGE_STYLES.items() if page in pages)
     url = "/static/foundation/" + composition
+    if composition == "evidence.css":
+        digest = hashlib.sha256((STATIC / "foundation" / composition).read_bytes()).hexdigest()[:12]
+        url += f"?v={digest}"
     assert sheets == [*SHEETS, url], page
     assert all(not (tag == "script" and attrs.get("src", "").startswith("http")) for tag, attrs in parsed)
 
