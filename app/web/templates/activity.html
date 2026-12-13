@@ -1,12 +1,12 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, field, role_link %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/activity.css">{% endblock %}
 {% block title %}Activity · Finn Nancy{% endblock %}
 {% block content %}
-<header class="fn-page-head">
-  <h1>Activity</h1>
-  {% if review_saved %}<a class="btn btn-link" href="/activity">Back to Activity</a>
-  {% elif not web_capture_read_only() %}<a class="btn btn-link" href="/txn/new">Add transaction</a>{% endif %}
-</header>
+{% call page_header('Activity') %}
+  {% if review_saved %}{{ role_link('Back to Activity', '/activity', 'finn') }}
+  {% elif not web_capture_read_only() %}<a class="btn btn-finn" href="/txn/new">Add transaction</a>{% endif %}
+{% endcall %}
 {% if review_saved %}
 <p role="status">{{ 'Review saved.' if transactions else 'Activity changed since this review was saved.' }}</p>
 {% else %}
