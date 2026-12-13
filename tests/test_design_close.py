@@ -166,7 +166,9 @@ def test_close_foundation_preserves_preparation_policy_gate_and_matrix(app_env, 
     assert "Close inbox" not in root.text and "matrix" not in root.text.lower()
     one(one(root, id="close-action"), "a", href="#close-preparation")
     assert one(root, id="close-preparation").attrs["tabindex"] == "-1"
-    matrix = one(root, "table")
+    region = one(root, "div", role="region", **{"aria-label": f"Statements by account for {FIXTURE_MONTH}"})
+    assert {"fn-table-wrap", "fn-table-stack"} <= set(region.attrs["class"].split())
+    matrix = one(region, "table")
     assert "table" in matrix.attrs["class"].split()
     assert len(matrix.find_all("th", scope="col")) == 5
     assert matrix.find_all("caption")
@@ -241,7 +243,8 @@ def test_prepared_matrix_retains_labeled_waiver_editor(app_env, monkeypatch):
     assert editors
     for form in editors:
         assert [node.attrs["name"] for node in form.find_all("input") if "required" in node.attrs] == ["actor", "reason"]
-        assert len(form.find_all("label")) == 2
+        labels = form.find_all("label")
+        assert len(labels) == 2 and all("fn-field" in label.attrs["class"].split() for label in labels)
     _save("close-waivers.html", page)
 
 

@@ -681,7 +681,7 @@ def test_close_page_locked_exception_uses_audited_override_and_signed_amount(
 
 def test_close_page_renders_redirected_notice(app_env):
     _seed_locked_exception(app_env)
-    page = _full_client().get(f"/close?month={MONTH}&notice=Chequing+is+closed")
+    page = _full_client().get("/close", params={"month": MONTH, "notice": "Chequing is closed <img>"})
     assert page.status_code == 200
-    assert "Chequing is closed" in page.text
-    assert '<p class="close-report-notice" role="status">Chequing is closed</p>' in page.text
+    assert '<p class="fn-feedback" data-kind="notice" role="status">Chequing is closed &lt;img&gt;</p>' in page.text
+    assert "Chequing is closed <img>" not in page.text
