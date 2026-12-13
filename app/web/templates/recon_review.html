@@ -1,50 +1,47 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, field, table_region, exact_money %}
 {% block title %}reconcile · finn-nancy{% endblock %}
 {% block styles %}{{ super() }}
-<link rel="stylesheet" href="/static/foundation/evidence.css">
+<link rel="stylesheet" href="/static/foundation/evidence.css?v=b4a624709699">
 {% endblock %}
 {% block content %}
 <div class="evidence-workspace">
-<header class="fn-page-head evidence-page-head">
-  <div>
-    <h1>Reconciliation</h1>
-    <p class="fn-muted">{{ review_items | length }} line{{ 's' if review_items | length != 1 else '' }} in match review{% if unmatched_count %} · {{ unmatched_count }} unmatched line{{ 's' if unmatched_count != 1 else '' }}{% endif %}.</p>
-    <p class="fn-actions fn-muted">
-      <a class="evidence-link" href="/actions">Approval queue{% if active_proposal_count %} · {{ active_proposal_count }}{% endif %}</a>
-      {% if selected_month %}
-      <a class="evidence-link" href="/statements?month={{ selected_month }}">Period statement</a>
-      <a class="evidence-link" href="/close?month={{ selected_month }}">Monthly close</a>
-      {% endif %}
-    </p>
-  </div>
-  {% if months %}
-  <form class="inline-form" method="get" action="/recon">
-    <label for="recon-month" class="form-label">Statement closing month</label>
-    <select class="form-select" id="recon-month" name="month" onchange="this.form.submit()">
-      {% for m in months %}
-      <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
-      {% endfor %}
-    </select>
-  </form>
+{% set queue_summary %}{{ review_items | length }} line{{ 's' if review_items | length != 1 else '' }} in match review{% if unmatched_count %} · {{ unmatched_count }} unmatched line{{ 's' if unmatched_count != 1 else '' }}{% endif %}.{% endset %}
+{% call page_header('Reconciliation', description=queue_summary) %}
+  <a class="fn-link-finn" href="/actions">Approval queue{% if active_proposal_count %} · {{ active_proposal_count }}{% endif %}</a>
+  {% if selected_month %}
+    <a class="fn-link-finn" href="/statements?month={{ selected_month }}">Period statement</a>
+    <a class="fn-link-finn" href="/close?month={{ selected_month }}">Monthly close</a>
   {% endif %}
-</header>
+  {% if months %}
+    <form method="get" action="/recon">
+      {% call field('recon-month', 'Statement closing month') %}
+        <select class="form-select" id="recon-month" name="month" onchange="this.form.requestSubmit()">
+          {% for m in months %}
+            <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
+          {% endfor %}
+        </select>
+      {% endcall %}
+    </form>
+  {% endif %}
+{% endcall %}
 
 {% if notice %}
-<p class="evidence-notice is-warning" role="alert">{{ notice }}</p>
+<p class="fn-feedback" data-kind="warning" role="alert">{{ notice }}</p>
 {% endif %}
 
-<div class="evidence-stack">
+<div class="fn-stack">
   {% if balance_discrepancies %}
-  <section class="evidence-section" id="balance-assertions" aria-labelledby="balance-title">
+  <section class="fn-section" id="balance-assertions" aria-labelledby="balance-title">
     <h2 id="balance-title">Balances to review</h2>
     {% for review in balance_discrepancies %}
     {% set check = review.check %}
     {% set currency = (review.currency or '') | trim | upper %}
-    <article class="evidence-section" data-assertion-id="{{ check.assertion_id }}"
+    <article class="fn-section" data-assertion-id="{{ check.assertion_id }}"
              data-assertion-account-id="{{ check.account_id }}" data-assertion-asof-date="{{ check.asof_date }}"
              data-blocked-by="{{ review.blocked_by or '' }}">
       <h3>{{ check.account_name }}</h3>
-      <p class="evidence-context">{{ check.asof_date }} · {{ currency or 'Currency unknown' }}</p>
+      <p class="fn-page-context">{{ check.asof_date }} · {{ currency or 'Currency unknown' }}</p>
       {% if review.blocked_by %}
       <p>{{ balance_reasons.get(review.blocked_by, 'Check the balance evidence.') }}</p>
       {% endif %}
@@ -52,11 +49,11 @@
         {% for label, cents in [('Asserted balance', check.asserted_cents),
                                 ('Ledger balance', check.ledger_cents), ('Difference', check.delta_cents)] %}
         {% set amount = cents | money %}
-        <dt>{{ label }}</dt><dd>{{ amount if currency in ('CAD', 'USD') else amount | replace('$', '') }}</dd>
+        <dt>{{ label }}</dt><dd class="fn-money">{{ amount if currency in ('CAD', 'USD') else amount | replace('$', '') }}</dd>
         {% endfor %}
       </dl>
       {% if review.statement_evidence %}
-      <a class="evidence-link" href="/review/statement/{{ check.source_document_id }}">View statement</a>
+      <a class="fn-link-finn" href="/review/statement/{{ check.source_document_id }}">View statement</a>
       {% endif %}
     </article>
     {% endfor %}
@@ -64,17 +61,17 @@
   {% endif %}
 
   {% if unresolved_docs %}
-  <section class="evidence-section">
-    <div class="evidence-head">
+  <section class="fn-section">
+    <div class="fn-section-head">
       <div><h2>Statements needing an account</h2></div>
     </div>
     {% for doc in unresolved_docs %}
     {% if doc.assignment_revision is not none %}
-    <form class="evidence-assign-form" method="post" action="/recon/doc/{{ doc.id }}/assign-account">
+    <form class="fn-toolbar" method="post" action="/recon/doc/{{ doc.id }}/assign-account">
       <input type="hidden" name="month" value="{{ selected_month }}">
       <input type="hidden" name="expected_revision" value="{{ doc.assignment_revision }}">
       <span class="evidence-assign-name">{{ doc.original_name }}</span>
-      <label class="form-label">Account
+      <label class="fn-field">Account
       <select class="form-select" name="account_id" required>
         {% for a in accounts %}
         <option value="{{ a.id }}">{{ a.name }}</option>
@@ -91,26 +88,26 @@
   {% endif %}
 
   {% macro money_in() %}
-  <section class="evidence-section" id="positive-flow-review">
-    <div class="evidence-head">
+  <section class="fn-section" id="positive-flow-review">
+    <div class="fn-section-head">
       <div>
         <h2>Money in to explain</h2>
         <p class="fn-muted">A credit is not income until you confirm what moved. Scores rank evidence only; they never approve a decision.</p>
       </div>
       {% set positive_flow_count = (positive_flow_reviews | length) + (positive_flow_intake | length) %}
-      <span class="evidence-count">{{ positive_flow_count }} item{{ 's' if positive_flow_count != 1 else '' }}</span>
+      <span class="fn-muted fn-count evidence-count">{{ positive_flow_count }} item{{ 's' if positive_flow_count != 1 else '' }}</span>
     </div>
 
     {% if not positive_flow_reviews and not positive_flow_intake %}
-    <p class="fn-muted">{{ "Every matched statement credit has an explicit accounting meaning." if selected_month else "No statement month selected." }}</p>
+    <p class="fn-state fn-muted" data-kind="empty">{{ "Every matched statement credit has an explicit accounting meaning." if selected_month else "No statement month selected." }}</p>
     {% endif %}
 
     {% for intake in positive_flow_intake %}
     {% set line = intake.line %}
-    <article class="evidence-separated evidence-section" id="positive-intake-{{ line.statement_line_id }}">
-      <div class="evidence-head">
+    <article class="fn-section" id="positive-intake-{{ line.statement_line_id }}">
+      <div class="fn-section-head">
         <div>
-          <p class="evidence-context">statement credit needs a transaction · {{ line.match_status | replace('_', ' ') }}</p>
+          <p class="fn-page-context">statement credit needs a transaction · {{ line.match_status | replace('_', ' ') }}</p>
           <h2>{{ line.raw_description }}</h2>
           <p class="fn-muted">
             {{ line.document_name }} · {{ line.account_name or 'account unresolved' }}
@@ -120,12 +117,12 @@
             {% if line.adapter_version %} {{ line.adapter_version }}{% endif %}
           </p>
           <p>
-            <a class="evidence-link" href="/review/statement/{{ line.source_document_id }}">
+            <a class="fn-link-finn" href="/review/statement/{{ line.source_document_id }}">
               inspect source{% if line.source_anchor_id %} anchor #{{ line.source_anchor_id }}{% endif %}
             </a>
           </p>
         </div>
-        <span class="evidence-money positive">{{ line.amount_cents | money }}</span>
+        <span class="fn-money positive">{{ exact_money(line.amount_cents) }}</span>
       </div>
       <p class="fn-muted">Recover only this row into an unknown-flow transaction. It remains excluded from income until you classify or pair it below.</p>
       {% if intake.recoverable %}
@@ -137,17 +134,17 @@
         <button class="btn btn-outline-secondary" type="submit">Create unknown transaction for this row</button>
       </form>
       {% else %}
-      <p class="evidence-notice is-warning" role="alert">{{ intake.blockers | join('; ') }}.</p>
+      <p class="fn-feedback" data-kind="warning" role="alert">{{ intake.blockers | join('; ') }}.</p>
       {% endif %}
     </article>
     {% endfor %}
 
     {% for review in positive_flow_reviews %}
     {% set subject = review.subject %}
-    <article class="evidence-separated evidence-section" id="positive-flow-{{ subject.transaction_id }}">
-      <div class="evidence-head">
+    <article class="fn-section" id="positive-flow-{{ subject.transaction_id }}">
+      <div class="fn-section-head">
         <div>
-          <p class="evidence-context">{{ subject.account_name }} · {{ subject.posted_on }}</p>
+          <p class="fn-page-context">{{ subject.account_name }} · {{ subject.posted_on }}</p>
           <h2>{{ subject.raw_description }}</h2>
           <p class="fn-muted">
             {{ subject.document_name }}
@@ -156,17 +153,17 @@
             {% if subject.adapter_version %} {{ subject.adapter_version }}{% endif %}
           </p>
           <p>
-            <a class="evidence-link" href="/review/statement/{{ subject.source_document_id }}">
+            <a class="fn-link-finn" href="/review/statement/{{ subject.source_document_id }}">
               inspect source{% if subject.source_anchor_id %} anchor #{{ subject.source_anchor_id }}{% endif %}
             </a>
           </p>
         </div>
-        <span class="evidence-money positive">{{ subject.amount_cents | money }}</span>
+        <span class="fn-money positive">{{ exact_money(subject.amount_cents) }}</span>
       </div>
 
       {% if review.status == 'resolved' %}
       {% set accepted = review.acceptance %}
-      <div class="checklist-row is-complete">
+      <div class="fn-section-head checklist-row is-complete">
         <span class="checklist-mark">✓</span>
         <span>
           <b>{{ accepted.proposed_flow_kind | replace('_', ' ') }}</b>
@@ -175,7 +172,7 @@
             {{ accepted.relationship_kind | replace('_', ' ') }}
             {% if accepted.candidate %}
             with {{ accepted.candidate.account_name }} · {{ accepted.candidate.posted_on }}
-            · {{ accepted.candidate.amount_cents | money }}
+            · {{ exact_money(accepted.candidate.amount_cents) }}
             {% endif %}
           </span>
           {% endif %}
@@ -186,7 +183,7 @@
         </span>
       </div>
       <form method="post" action="/recon/positive/acceptance/{{ accepted.event_id }}/undo"
-            class="evidence-separated fn-actions"
+            class="mt-3 fn-actions"
             onsubmit='return confirm("Undo this accounting decision and restore the exact prior flow and category state?")'>
         <input type="hidden" name="month" value="{{ selected_month }}">
         <input type="hidden" name="evidence_fingerprint" value="{{ accepted.undo_fingerprint }}">
@@ -195,8 +192,8 @@
         <button class="btn btn-outline-secondary" type="submit">Undo accounting decision</button>
       </form>
       {% else %}
-      <div class="evidence-separated coverage-grid">
-        <fieldset class="evidence-section">
+      <div class="mt-3 coverage-grid">
+        <fieldset class="fn-section">
           <legend><b>Classify this credit</b></legend>
           <p class="fn-muted">Use only when your evidence proves this is new income rather than money moving back.</p>
           <div class="fn-actions">
@@ -216,17 +213,17 @@
         </fieldset>
 
         <div>
-          <p class="evidence-context">Possible money-back or transfer pairs</p>
+          <p class="fn-page-context">Possible money-back or transfer pairs</p>
           {% set available_pairs = review.proposals | selectattr('proposal_kind', 'equalto', 'pair') | selectattr('state', 'equalto', 'available') | list %}
           {% if not available_pairs %}
-          <p class="fn-muted">No deterministic pair candidates fit the amount, currency, date, and relationship rules. Classify only with evidence or leave this as a close blocker.</p>
+          <p class="fn-state fn-muted" data-kind="empty">No deterministic pair candidates fit the amount, currency, date, and relationship rules. Classify only with evidence or leave this as a close blocker.</p>
           {% endif %}
           {% for proposal in available_pairs %}
           {% set candidate = proposal.candidate %}
-          <article class="evidence-separated evidence-section">
-            <div class="evidence-head compact-head">
+          <article class="fn-section">
+            <div class="fn-section-head">
               <div>
-                <p class="evidence-context">{{ proposal.confidence_band }} evidence · {{ proposal.confidence_pct }}%</p>
+                <p class="fn-page-context">{{ proposal.confidence_band }} evidence · {{ proposal.confidence_pct }}%</p>
                 <h3>{{ candidate.description or candidate.counterparty }}</h3>
                 <p class="fn-muted">
                   {{ candidate.account_name }} · {{ candidate.posted_on }}
@@ -235,10 +232,10 @@
                   {% if candidate.source_document_name %} · {{ candidate.source_document_name }}{% endif %}
                 </p>
                 {% if candidate.source_document_id %}
-                <p><a class="evidence-link" href="/review/doc/{{ candidate.source_document_id }}/file" target="_blank" rel="noopener">inspect candidate source document</a></p>
+                <p><a class="fn-link-finn" href="/review/doc/{{ candidate.source_document_id }}/file" target="_blank" rel="noopener">inspect candidate source document</a></p>
                 {% endif %}
               </div>
-              <span class="evidence-money negative">{{ candidate.amount_cents | money }}</span>
+              <span class="fn-money negative">{{ exact_money(candidate.amount_cents) }}</span>
             </div>
             <ul class="fn-muted">
               {% for reason in proposal.reasons %}
@@ -246,26 +243,26 @@
               {% endfor %}
             </ul>
             {% if candidate.splits %}
-            <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Candidate categories">
-              <table class="table align-middle">
-                <caption class="caption-top">Candidate categories</caption>
+            {% call table_region('Candidate categories') %}
+              <table class="table">
+                <caption>Candidate categories</caption>
                 <thead>
-                  <tr><th>Candidate category</th><th>Memo</th><th class="evidence-money">Split</th></tr>
+                  <tr><th>Candidate category</th><th>Memo</th><th class="fn-money">Split</th></tr>
                 </thead>
                 <tbody>
                   {% for split in candidate.splits %}
                   <tr>
                     <td>{{ split.category_name }} · {{ split.category_kind }}</td>
                     <td>{{ split.memo or '—' }}</td>
-                    <td class="evidence-money {{ 'negative' if split.amount_cents < 0 else 'positive' }}">{{ split.amount_cents | money }}</td>
+                    <td class="fn-money {{ 'negative' if split.amount_cents < 0 else 'positive' }}">{{ exact_money(split.amount_cents) }}</td>
                   </tr>
                   {% endfor %}
                 </tbody>
               </table>
-            </div>
+            {% endcall %}
             {% endif %}
             <div class="fn-actions">
-              <form method="post" action="/recon/positive/{{ subject.transaction_id }}/accept-pair">
+              <form class="fn-stack" method="post" action="/recon/positive/{{ subject.transaction_id }}/accept-pair">
                 <input type="hidden" name="month" value="{{ selected_month }}">
                 <input type="hidden" name="proposal_key" value="{{ proposal.proposal_key }}">
                 <input type="hidden" name="evidence_fingerprint" value="{{ proposal.evidence_fingerprint }}">
@@ -273,11 +270,11 @@
                 <input type="hidden" name="reason" value="operator confirmed {{ proposal.relationship_kind | replace('_', ' ') }} from both transaction records">
                 {% if proposal.projected_effect_cents %}
                 <p class="fn-muted">
-                  Projected report effect: {{ proposal.projected_effect_cents | money }}
+                  Projected report effect: {{ exact_money(proposal.projected_effect_cents) }}
                   reduces money out in the selected expense category; neither source amount changes.
                 </p>
                 {% if proposal.requires_allocation %}
-                <label class="form-label">Expense category this credit offsets
+                <label class="fn-field">Expense category this credit offsets
                   <select class="form-select" name="selected_category_id" required>
                     <option value="">choose a category</option>
                     {% for option in proposal.allocation_options %}
@@ -289,22 +286,22 @@
                 </label>
                 {% elif proposal.automatic_category_id %}
                 {% set automatic = proposal.allocation_options[0] %}
-                <p class="fn-muted">Category effect: {{ automatic.category_name }} {{ proposal.projected_effect_cents | money }}.</p>
+                <p class="fn-muted">Category effect: {{ automatic.category_name }} {{ exact_money(proposal.projected_effect_cents) }}.</p>
                 {% else %}
-                <p class="evidence-notice is-warning" role="alert">Categorize the candidate purchase before accepting this offset.</p>
+                <p class="fn-feedback" data-kind="warning" role="alert">Categorize the candidate purchase before accepting this offset.</p>
                 {% endif %}
                 {% endif %}
                 {% if not proposal.projected_effect_cents or proposal.allocation_options %}
                 <button class="btn btn-outline-secondary" type="submit">{{ proposal.action_label }}</button>
                 {% endif %}
               </form>
-              <form method="post" action="/recon/positive/{{ subject.transaction_id }}/reject">
+              <form class="fn-stack" method="post" action="/recon/positive/{{ subject.transaction_id }}/reject">
                 <input type="hidden" name="month" value="{{ selected_month }}">
                 <input type="hidden" name="proposal_key" value="{{ proposal.proposal_key }}">
                 <input type="hidden" name="evidence_fingerprint" value="{{ proposal.evidence_fingerprint }}">
                 <input type="hidden" name="operation_key" value="{{ proposal.operation_key }}:reject">
                 <input type="hidden" name="reason" value="operator rejected only the {{ proposal.relationship_kind | replace('_', ' ') }} interpretation">
-                <button class="btn btn-outline-secondary" type="submit">{{ proposal.reject_label }}</button>
+                <button class="btn btn-outline-danger" type="submit">{{ proposal.reject_label }}</button>
                 <span class="fn-muted d-block">{{ proposal.suppression_scope_copy }}</span>
               </form>
             </div>
@@ -314,14 +311,14 @@
       </div>
 
       {% if review.suppressed_proposals %}
-      <details class="evidence-separated fn-disclosure">
+      <details class="mt-3 fn-disclosure">
         <summary>{{ review.suppressed_proposals | length }} rejected suggestion{{ 's' if review.suppressed_proposals | length != 1 else '' }}</summary>
         {% for proposal in review.suppressed_proposals %}
-        <div class="evidence-action-gap checklist-row">
+        <div class="fn-section-head mt-3 checklist-row">
           <span>
             <b>{{ proposal.reject_label }}</b>
             {% if proposal.candidate %}
-            <span class="fn-muted d-block">{{ proposal.candidate.description }} · {{ proposal.candidate.posted_on }} · {{ proposal.candidate.amount_cents | money }}</span>
+            <span class="fn-muted d-block">{{ proposal.candidate.description }} · {{ proposal.candidate.posted_on }} · {{ exact_money(proposal.candidate.amount_cents) }}</span>
             {% endif %}
             <span class="fn-muted d-block">{{ proposal.suppression_scope_copy }}</span>
           </span>
@@ -344,22 +341,22 @@
   {% endmacro %}
 
   {% macro statement_lines() %}
-  <section class="evidence-section">
-    <div class="evidence-head">
+  <section class="fn-section">
+    <div class="fn-section-head">
       <div><h2>Statement lines</h2></div>
     </div>
     {% if not review_items %}
-    <p class="fn-muted">{{ 'No lines in match review.' if unmatched_count else 'No lines need reconciliation.' }}</p>
+    <p class="fn-state fn-muted" data-kind="empty">{{ 'No lines in match review.' if unmatched_count else 'No lines need reconciliation.' }}</p>
     {% endif %}
     {% for item in review_items %}
     {% set line = item.line %}
-    <div class="evidence-separated evidence-section" id="line-{{ line.id }}">
-      <div class="evidence-head">
+    <div class="fn-section" id="line-{{ line.id }}">
+      <div class="fn-section-head">
         <div>
-          <p class="evidence-context">{{ line.original_name }}</p>
+          <p class="fn-page-context">{{ line.original_name }}</p>
           <h2>{{ line.raw_description }}</h2>
         </div>
-        <span class="evidence-money {{ 'negative' if line.amount_cents < 0 else 'positive' }}">{{ line.amount_cents | money }}</span>
+        <span class="fn-money {{ 'negative' if line.amount_cents < 0 else 'positive' }}">{{ exact_money(line.amount_cents) }}</span>
       </div>
       <p class="fn-muted">{{ line.posted_on }} · {{ line.currency or 'Currency unknown' }}{% if line.match_rationale %} · {{ line.match_rationale }}{% endif %}</p>
       {% if line.is_pending %}
@@ -367,34 +364,34 @@
       {% endif %}
 
       {% if item.candidates %}
-      <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Match candidates">
-              <table class="table align-middle evidence-candidates">
-                <caption class="caption-top">Match candidates</caption>
+      {% call table_region('Match candidates', mode='stack') %}
+        <table class="table evidence-candidates">
+          <caption class="text-nowrap">Match candidates</caption>
           <thead>
             <tr>
               <th>Date</th>
               <th>Description</th>
               <th>Account</th>
               <th>Similarity</th>
-              <th class="evidence-money">Amount</th>
+              <th class="fn-money">Amount</th>
               <th><span class="visually-hidden">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             {% for c in item.candidates %}
             <tr>
-              <td>{{ c.txn.posted_on }}</td>
-              <td>{{ c.txn.description }}</td>
-              <td>{{ c.txn.account_name }}</td>
-              <td>{{ c.score }}%</td>
-              <td class="evidence-money {{ 'negative' if c.txn.amount_cents < 0 else 'positive' }}">{{ c.txn.amount_cents | money }}</td>
-              <td>
+              <td data-label="Date">{{ c.txn.posted_on }}</td>
+              <td data-label="Description">{{ c.txn.description }}</td>
+              <td data-label="Account">{{ c.txn.account_name }}</td>
+              <td data-label="Similarity">{{ c.score }}%</td>
+              <td data-label="Amount" class="fn-money {{ 'negative' if c.txn.amount_cents < 0 else 'positive' }}">{{ exact_money(c.txn.amount_cents) }}</td>
+              <td data-label="Actions">
                 {% if c.confirm_fields %}
                 <form method="post" action="/recon/line/{{ line.id }}/confirm">
                   {% for name, value in c.confirm_fields.items() %}
                   <input type="hidden" name="{{ name }}" value="{{ value }}">
                   {% endfor %}
-                  <button class="btn btn-primary" type="submit">Confirm match</button>
+                  <button class="btn btn-finn" type="submit">Confirm match</button>
                 </form>
                 {% endif %}
               </td>
@@ -402,14 +399,14 @@
             {% endfor %}
           </tbody>
         </table>
-      </div>
+      {% endcall %}
       {% else %}
-      <p class="fn-muted">No candidate transactions in range.</p>
+      <p class="fn-state fn-muted" data-kind="empty">No candidate transactions in range.</p>
       {% endif %}
 
-      <div class="fn-actions evidence-line-actions">
+      <div class="fn-actions align-items-end mt-3">
         {% if item.flow_kinds %}
-        <form method="post" action="/recon/line/{{ line.id }}/promote">
+        <form class="fn-stack" method="post" action="/recon/line/{{ line.id }}/promote">
           <input type="hidden" name="month" value="{{ selected_month }}">
           <input type="hidden" name="expected_revision" value="{{ line.review_revision }}">
           {% if line.amount_cents > 0 %}
@@ -417,7 +414,7 @@
           <p class="fn-muted">This credit will stay excluded from income until you explain it in the queue above.</p>
           <button class="btn btn-outline-secondary" type="submit">Create for money-in review</button>
           {% else %}
-          <label class="form-label">Accounting flow
+          <label class="fn-field">Accounting flow
             <select class="form-select" name="flow_kind" aria-label="accounting flow for {{ line.raw_description }}">
               {% for flow in item.flow_kinds %}
               <option value="{{ flow }}" {{ 'selected' if line.flow_kind == flow else '' }}>
@@ -427,7 +424,7 @@
             </select>
           </label>
           <span class="fn-muted d-block">Leave unknown to send this transaction to review.</span>
-          <button class="btn btn-outline-secondary" type="submit">Create transaction</button>
+          <button class="btn btn-outline-secondary w-100" type="submit">Create transaction</button>
           {% endif %}
         </form>
         {% endif %}
@@ -446,67 +443,67 @@
   {% endmacro %}
 
   {% macro coverage_summary() %}
-  <section class="evidence-section">
-    <div class="evidence-head">
+  <section class="fn-section">
+    <div class="fn-section-head">
       <div>
         <h2>Matched vs unmatched spend</h2>
         <p class="fn-muted">{% if selected_month %}Expected-statement coverage · {{ selected_month }}{% else %}Statement coverage · no month filter{% endif %}</p>
       </div>
-      <span class="evidence-count">{% if coverage.summary.covered_spend_cents + coverage.summary.unmatched_spend_cents %}{{ coverage.summary.coverage_pct }}% covered{% else %}No eligible spend{% endif %}</span>
+      <span class="fn-muted fn-count evidence-count">{% if coverage.summary.covered_spend_cents + coverage.summary.unmatched_spend_cents %}{{ coverage.summary.coverage_pct }}% covered{% else %}No eligible spend{% endif %}</span>
     </div>
     <p class="fn-muted">{% if selected_month %}Only statement documents actively linked to expectations for {{ selected_month }} are included. Staged lines awaiting a match can exist outside this coverage.{% else %}No expected-statement month scope is applied.{% endif %} Coverage measures matched spend as a share of matched plus unmatched spend; ignored spend and credits are excluded.</p>
     {% if coverage.summary.line_count == 0 %}
-    <p class="fn-muted">{% if selected_month %}No statement lines in expected-statement coverage for {{ selected_month }}.{% else %}No statement lines in this coverage.{% endif %}</p>
+    <p class="fn-state fn-muted" data-kind="empty">{% if selected_month %}No statement lines in expected-statement coverage for {{ selected_month }}.{% else %}No statement lines in this coverage.{% endif %}</p>
     {% else %}
     <div class="coverage-strip">
       <div class="evidence-metric">
-        <p class="evidence-context">Statement spend</p>
-        <p class="evidence-metric-value">{{ coverage.summary.statement_spend_cents | money }}</p>
+        <p class="fn-page-context">Statement spend</p>
+        <p class="fn-money evidence-metric-value">{{ exact_money(coverage.summary.statement_spend_cents) }}</p>
         <p class="fn-muted">{{ coverage.summary.line_count }} line{{ 's' if coverage.summary.line_count != 1 else '' }}</p>
       </div>
       <div class="evidence-metric emphasis">
-        <p class="evidence-context">Matched</p>
-        <p class="evidence-metric-value positive">{{ coverage.summary.covered_spend_cents | money }}</p>
+        <p class="fn-page-context">Matched</p>
+        <p class="fn-money evidence-metric-value positive">{{ exact_money(coverage.summary.covered_spend_cents) }}</p>
         <p class="fn-muted">receipt or ledger backed</p>
       </div>
       <div class="evidence-metric">
-        <p class="evidence-context">Unmatched</p>
-        <p class="evidence-metric-value negative">{{ coverage.summary.unmatched_spend_cents | money }}</p>
+        <p class="fn-page-context">Unmatched</p>
+        <p class="fn-money evidence-metric-value negative">{{ exact_money(coverage.summary.unmatched_spend_cents) }}</p>
         <p class="fn-muted">needs attention</p>
       </div>
       <div class="evidence-metric">
-        <p class="evidence-context">Ignored</p>
-        <p class="evidence-metric-value">{{ coverage.summary.ignored_spend_cents | money }}</p>
+        <p class="fn-page-context">Ignored</p>
+        <p class="fn-money evidence-metric-value">{{ exact_money(coverage.summary.ignored_spend_cents) }}</p>
         <p class="fn-muted">transfers or exclusions</p>
       </div>
       <div class="evidence-metric">
-        <p class="evidence-context">Confirmed income</p>
-        <p class="evidence-metric-value positive">{{ coverage.summary.income_cents | money }}</p>
+        <p class="fn-page-context">Confirmed income</p>
+        <p class="fn-money evidence-metric-value positive">{{ exact_money(coverage.summary.income_cents) }}</p>
         <p class="fn-muted">typed income or interest</p>
       </div>
       <div class="evidence-metric">
-        <p class="evidence-context">Money in to explain</p>
-        <p class="evidence-metric-value">{{ coverage.summary.positive_review_cents | money }}</p>
+        <p class="fn-page-context">Money in to explain</p>
+        <p class="fn-money evidence-metric-value">{{ exact_money(coverage.summary.positive_review_cents) }}</p>
         <p class="fn-muted">excluded from income until reviewed</p>
       </div>
     </div>
 
     <div class="coverage-grid">
       <div>
-        <div class="evidence-head compact-head">
+        <div class="fn-section-head">
           <div><h2>Likely reasons</h2></div>
         </div>
         {% if not coverage.reasons %}
-        <p class="fn-muted">No unmatched spend needs attention.</p>
+        <p class="fn-state fn-muted" data-kind="empty">No unmatched spend needs attention.</p>
         {% else %}
-        <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Unmatched reasons">
-              <table class="table align-middle">
-                <caption class="caption-top">Unmatched reasons</caption>
+        {% call table_region('Unmatched reasons') %}
+          <table class="table">
+            <caption>Unmatched reasons</caption>
             <thead>
               <tr>
                 <th>Reason</th>
                 <th>Lines</th>
-                <th class="evidence-money">Amount</th>
+                <th class="fn-money">Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -514,31 +511,31 @@
               <tr>
                 <td>{{ row.reason }}</td>
                 <td>{{ row.line_count }}</td>
-                <td class="evidence-money {{ 'positive' if row.positive_review_cents else 'negative' }}">{{ (row.positive_review_cents or row.spend_cents) | money }}</td>
+                <td class="fn-money {{ 'positive' if row.positive_review_cents else 'negative' }}">{{ exact_money((row.positive_review_cents or row.spend_cents)) }}</td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
-        </div>
+        {% endcall %}
         {% endif %}
       </div>
 
       <div>
-        <div class="evidence-head compact-head">
+        <div class="fn-section-head">
           <div><h2>Largest lines needing attention</h2></div>
         </div>
         {% if not coverage.attention_lines %}
-        <p class="fn-muted">No evidence rows to inspect.</p>
+        <p class="fn-state fn-muted" data-kind="empty">No evidence rows to inspect.</p>
         {% else %}
-        <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Largest lines needing attention">
-              <table class="table align-middle">
-                <caption class="caption-top">Largest lines needing attention</caption>
+        {% call table_region('Largest lines needing attention') %}
+          <table class="table">
+            <caption>Largest lines needing attention</caption>
             <thead>
               <tr>
                 <th>Date</th>
                 <th>Merchant</th>
                 <th>Reason</th>
-                <th class="evidence-money">Amount</th>
+                <th class="fn-money">Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -550,28 +547,28 @@
                   <span class="fn-muted d-block">{{ line.document_name }} · {{ line.account_name }}</span>
                 </td>
                 <td>{{ line.attention_reason }}</td>
-                <td class="evidence-money negative">{{ line.amount_cents | money }}</td>
+                <td class="fn-money negative">{{ exact_money(line.amount_cents) }}</td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
-        </div>
+        {% endcall %}
         {% endif %}
       </div>
     </div>
 
     <div class="coverage-breakdowns">
       <div>
-        <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Statement coverage">
-              <table class="table align-middle">
-                <caption class="caption-top">Statement coverage</caption>
+        {% call table_region('Statement coverage') %}
+          <table class="table">
+            <caption>Statement coverage</caption>
             <thead>
               <tr>
                 <th>Statement</th>
-                <th class="evidence-money">Spend</th>
-                <th class="evidence-money">Matched</th>
-                <th class="evidence-money">Unmatched</th>
-                <th>Coverage</th>
+                <th class="fn-money">Spend</th>
+                <th class="fn-money">Matched</th>
+                <th class="fn-money">Unmatched</th>
+                <th class="text-nowrap">Coverage</th>
               </tr>
             </thead>
             <tbody>
@@ -579,68 +576,51 @@
               <tr>
                 <td>
                   {{ row.document_name }}
-                  <span class="fn-muted d-block">{{ row.first_posted_on }} – {{ row.last_posted_on }}</span>
+                  <span class="fn-muted d-block text-nowrap">{{ row.first_posted_on }} – {{ row.last_posted_on }}</span>
                 </td>
-                <td class="evidence-money">{{ row.statement_spend_cents | money }}</td>
-                <td class="evidence-money positive">{{ row.covered_spend_cents | money }}</td>
-                <td class="evidence-money negative">{{ row.unmatched_spend_cents | money }}</td>
-                <td>{% if row.covered_spend_cents + row.unmatched_spend_cents %}{{ row.coverage_pct }}%{% else %}No eligible spend{% endif %}</td>
+                <td class="fn-money">{{ exact_money(row.statement_spend_cents) }}</td>
+                <td class="fn-money positive">{{ exact_money(row.covered_spend_cents) }}</td>
+                <td class="fn-money negative">{{ exact_money(row.unmatched_spend_cents) }}</td>
+                <td class="text-nowrap">{% if row.covered_spend_cents + row.unmatched_spend_cents %}{{ row.coverage_pct }}%{% else %}No eligible spend{% endif %}</td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
-        </div>
+        {% endcall %}
       </div>
 
+      {% for coverage_label, rows in [('Month', coverage.months), ('Account', coverage.accounts),
+                                      ('Category', coverage.categories), ('Merchant', coverage.merchants)] %}
       <div>
-        <p class="evidence-context">Month</p>
-        {% with rows=coverage.months, coverage_label="Month" %}
+        {% if not rows %}<p class="fn-page-context">{{ coverage_label }}</p>{% endif %}
         {% include "_coverage_breakdown.html" %}
-        {% endwith %}
       </div>
-      <div>
-        <p class="evidence-context">Account</p>
-        {% with rows=coverage.accounts, coverage_label="Account" %}
-        {% include "_coverage_breakdown.html" %}
-        {% endwith %}
-      </div>
-      <div>
-        <p class="evidence-context">Category</p>
-        {% with rows=coverage.categories, coverage_label="Category" %}
-        {% include "_coverage_breakdown.html" %}
-        {% endwith %}
-      </div>
-      <div>
-        <p class="evidence-context">Merchant</p>
-        {% with rows=coverage.merchants, coverage_label="Merchant" %}
-        {% include "_coverage_breakdown.html" %}
-        {% endwith %}
-      </div>
+      {% endfor %}
     </div>
     {% endif %}
   </section>
   {% endmacro %}
 
   {% macro planning() %}
-  <section class="evidence-section">
-    <div class="evidence-head">
+  <section class="fn-section">
+    <div class="fn-section-head">
       <div>
         <h2>Planning evidence{% if selected_month %} · {{ selected_month }}{% endif %}</h2>
       </div>
     </div>
     {% if not planning_evidence_lines %}
-    <p class="fn-muted">No planning card statement evidence for this month.</p>
+    <p class="fn-state fn-muted" data-kind="empty">No planning card statement evidence for this month.</p>
     {% else %}
-    <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Planning statement evidence">
-              <table class="table align-middle">
-                <caption class="caption-top">Planning statement evidence</caption>
+    {% call table_region('Planning statement evidence') %}
+      <table class="table">
+        <caption>Planning statement evidence</caption>
         <thead>
           <tr>
             <th>Date</th>
             <th>Merchant</th>
             <th>Status</th>
             <th>Reason</th>
-            <th class="evidence-money">Amount</th>
+            <th class="fn-money">Amount</th>
           </tr>
         </thead>
         <tbody>
@@ -653,29 +633,29 @@
             </td>
             <td>{{ line.match_status | replace('_', ' ') }}</td>
             <td>{{ line.attention_reason or 'planning evidence' }}</td>
-            <td class="evidence-money {{ 'negative' if line.amount_cents < 0 else 'positive' }}">{{ line.amount_cents | money }}</td>
+            <td class="fn-money {{ 'negative' if line.amount_cents < 0 else 'positive' }}">{{ exact_money(line.amount_cents) }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
     {% endif %}
   </section>
   {% endmacro %}
 
 
   {% macro documents() %}
-  <section class="evidence-section">
-    <div class="evidence-head">
+  <section class="fn-section">
+    <div class="fn-section-head">
       <div><h2>Statement files</h2></div>
     </div>
     {% if not doc_summaries %}
-    <p class="fn-muted">No statement files with active lines.</p>
+    <p class="fn-state fn-muted" data-kind="empty">No statement files with active lines.</p>
     {% endif %}
     {% if doc_summaries %}
-    <div class="evidence-table-wrap" tabindex="0" role="region" aria-label="Statement files">
-              <table class="table align-middle">
-                <caption class="visually-hidden">Statement files</caption>
+    {% call table_region('Statement files', mode='stack') %}
+      <table class="table">
+        <caption class="visually-hidden">Statement files</caption>
         <thead>
           <tr>
             <th>Document</th>
@@ -691,14 +671,14 @@
         <tbody>
           {% for doc in doc_summaries %}
           <tr id="statement-doc-{{ doc.id }}">
-            <td>{{ doc.original_name }}</td>
-            <td>{{ doc.status | replace('_', ' ') | capitalize }}</td>
-            <td>{{ doc.counts.matched or 0 }}</td>
-            <td>{{ doc.counts.promoted or 0 }}</td>
-            <td>{{ doc.counts.needs_review or 0 }}</td>
-            <td>{{ doc.counts.ignored or 0 }}</td>
-            <td>{{ doc.counts.unmatched or 0 }}</td>
-            <td>
+            <td data-label="Document">{{ doc.original_name }}</td>
+            <td data-label="Status">{{ doc.status | replace('_', ' ') | capitalize }}</td>
+            <td data-label="Matched">{{ doc.counts.matched or 0 }}</td>
+            <td data-label="Promoted">{{ doc.counts.promoted or 0 }}</td>
+            <td data-label="Needs review">{{ doc.counts.needs_review or 0 }}</td>
+            <td data-label="Ignored">{{ doc.counts.ignored or 0 }}</td>
+            <td data-label="Unmatched">{{ doc.counts.unmatched or 0 }}</td>
+            <td data-label="Actions">
               <div class="fn-actions">
               <form method="post" action="/recon/doc/{{ doc.id }}/unreconcile"
                     onsubmit='return confirm({{ ("Unreconcile " ~ doc.original_name ~ "? This clears its matches.") | tojson }})'>
@@ -715,7 +695,7 @@
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
     {% endif %}
   </section>
   {% endmacro %}
@@ -732,7 +712,7 @@
   {% for populated, render in sections if not populated %}{{ render() }}{% endfor %}
 
   {% if selected_month %}
-  <section class="evidence-section period-next-actions">
+  <section class="fn-section fn-section-head period-next-actions">
     <div>
       <h2>Inspect the reconciled result</h2>
       <p class="fn-muted">
@@ -741,8 +721,8 @@
       </p>
     </div>
     <div class="fn-actions">
-      <a class="evidence-link" href="/statements?month={{ selected_month }}">Open period statement</a>
-      <a class="btn btn-primary" href="/close?month={{ selected_month }}">Review close</a>
+      <a class="fn-link-finn" href="/statements?month={{ selected_month }}">Open period statement</a>
+      <a class="btn btn-finn" href="/close?month={{ selected_month }}">Review close</a>
     </div>
   </section>
   {% endif %}

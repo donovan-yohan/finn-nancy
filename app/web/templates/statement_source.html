@@ -1,39 +1,35 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, exact_money %}
 {% block title %}statement source · finn-nancy{% endblock %}
 {% block styles %}{{ super() }}
-<link rel="stylesheet" href="/static/foundation/evidence.css">
+<link rel="stylesheet" href="/static/foundation/evidence.css?v=b4a624709699">
 {% endblock %}
 {% block content %}
 <div class="evidence-workspace">
-<header class="fn-page-head evidence-page-head">
-  <div>
-    <h1>{{ document.original_name }}</h1>
-    {% if parsed %}
-      <p class="fn-muted">
-        {{ parsed.institution }} ·
-        {% if parsed.account_last4 %}account ••{{ parsed.account_last4 }} · {% endif %}
-        {{ parsed.period_start_on }} to {{ parsed.period_end_on }} ·
-        {{ rows|length }} rows · read without a language model
-      </p>
-    {% endif %}
-    <p class="fn-actions fn-muted">
-      <a class="evidence-link" href="/review/doc/{{ document.id }}/file" target="_blank" rel="noopener">Open original</a>
-      <a class="evidence-link" href="/review">Review inbox</a>
-      <a class="evidence-link" href="/review/import">Imports</a>
-    </p>
-  </div>
-</header>
+{% set description %}
+  {% if parsed %}
+    {{ parsed.institution }} ·
+    {% if parsed.account_last4 %}account ••{{ parsed.account_last4 }} · {% endif %}
+    {{ parsed.period_start_on }} to {{ parsed.period_end_on }} ·
+    {{ rows|length }} rows · read without a language model
+  {% endif %}
+{% endset %}
+{% call page_header(document.original_name, description=description|trim) %}
+  <a class="fn-link-finn" href="/review/doc/{{ document.id }}/file" target="_blank" rel="noopener">Open original</a>
+  <a class="fn-link-finn" href="/review">Review inbox</a>
+  <a class="fn-link-finn" href="/review/import">Imports</a>
+{% endcall %}
 
 {% if blockers %}
-<section class="evidence-notice is-warning lens-gate">
-  <strong>Nothing from this statement has been recorded.</strong>
+<section class="fn-state lens-gate" data-kind="warning">
+  <h2>Nothing from this statement has been recorded.</h2>
   <p>The rows could not reproduce the totals the statement prints about itself.</p>
   <ul>
     {% for blocker in blockers %}
       <li>
         {{ blocker.message }}
         {% if blocker.row_number %}
-          <a class="evidence-link" href="#row-{{ blocker.row_number }}">Show row {{ blocker.row_number }}</a>
+          <a class="fn-link-finn" href="#row-{{ blocker.row_number }}">Show row {{ blocker.row_number }}</a>
         {% endif %}
       </li>
     {% endfor %}
@@ -43,12 +39,13 @@
 
 <section class="lens" id="lens" aria-label="Statement source and extracted rows">
   <div class="lens-pane lens-pages" id="lens-pages" tabindex="0" role="region" aria-label="Source pages">
-    <p class="evidence-context">Source · {{ pages|length }} page{{ '' if pages|length == 1 else 's' }}</p>
+    <p class="fn-page-context">Source · {{ pages|length }} page{{ '' if pages|length == 1 else 's' }}</p>
     {% for page in pages %}
       <figure class="page-canvas" id="page-{{ page.number }}" style="--aspect: {{ '%.4f'|format(page.aspect) }}">
         <img src="/review/pdf/{{ document.id }}/page/{{ page.number }}.png"
              alt="Page {{ page.label }} of the statement"
              loading="{{ 'eager' if page.number == 0 else 'lazy' }}" decoding="async">
+        <span class="fn-feedback" role="status" hidden>Page {{ page.label }} unavailable. Use Open original.</span>
         {% for row in rows %}
           {% for box in row.boxes %}
             {% if box.page == page.number %}
@@ -67,21 +64,21 @@
   </div>
 
   <div class="lens-pane lens-rows" id="lens-rows" tabindex="0" role="region" aria-label="Extracted rows">
-    <p class="evidence-context">Extracted rows</p>
+    <p class="fn-page-context">Extracted rows</p>
     <p class="fn-muted">Select a row or source region to compare evidence.</p>
     {% for section in sections %}
       <div class="lens-section">
-        <h2 class="lens-section-head">
+        <h2 class="fn-section-head">
           {% if not section.card_last4 %}
             All rows
           {% elif section.holder_named %}
             {{ section.holder }} <span class="fn-muted">••{{ section.card_last4 }}</span>
           {% else %}
             <span class="fn-muted">Unnamed card</span> ••{{ section.card_last4 }}
-            <a class="evidence-link" href="/manage#cardholders">Name cardholder</a>
+            <a class="fn-link-finn" href="/manage#cardholders">Name cardholder</a>
           {% endif %}
-          <span class="fn-muted">{{ section.rows|length }} rows ·
-            {{ section.total_cents | money }} {{ parsed.currency or 'Currency unknown' }} net</span>
+          <span class="fn-muted fn-money">{{ section.rows|length }} rows ·
+            {{ exact_money(section.total_cents, parsed.currency or 'Currency unknown') }} net</span>
         </h2>
         {% for row in section.rows %}
           <a class="lens-row{{ ' is-credit' if row.amount_cents < 0 }}"
@@ -95,17 +92,17 @@
               {% if row.locality %}<em class="fn-muted">{{ row.locality }}</em>{% endif %}
               {% if row.detail %}<em class="fn-muted">{{ row.detail }}</em>{% endif %}
             </span>
-            <span class="lens-row-amt">{{ row.amount_cents | money }} {{ parsed.currency or 'Currency unknown' }}</span>
+            <span class="fn-money lens-row-amt">{{ exact_money(row.amount_cents, parsed.currency or 'Currency unknown') }}</span>
           </a>
         {% endfor %}
       </div>
     {% endfor %}
     {% if not rows %}
-      <p class="fn-muted">No rows were extracted from this statement.</p>
+      <p class="fn-state fn-muted" data-kind="empty">No rows were extracted from this statement.</p>
     {% endif %}
   </div>
 </section>
 
-<script defer src="/static/evidence-lens.js"></script>
+<script defer src="/static/evidence-lens.js?v=da700f484ab8"></script>
 </div>
 {% endblock %}

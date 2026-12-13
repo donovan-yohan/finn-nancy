@@ -93,7 +93,8 @@ import os,json,socket
 from pathlib import Path
 from contextlib import contextmanager
 root=Path(os.environ['COVERAGE_RUNTIME'])
-os.environ.update(DB_PATH=str(root/'generated.sqlite'),DATA_DIR=str(root/'data'),STRICT_LOCAL_MODE='true',READ_ONLY='true',HOME_CURRENCY='CAD',API_TOKEN='',EMBEDDINGS_ENABLED='false',PLAID_ENABLED='false',MERCHANT_SEARCH_ENABLED='false',LOCAL_LLM_BASE='http://blocked.invalid/v1')
+# Render real candidate actions. The GET-only browser and query-only database below forbid writes.
+os.environ.update(DB_PATH=str(root/'generated.sqlite'),DATA_DIR=str(root/'data'),STRICT_LOCAL_MODE='true',READ_ONLY='false',HOME_CURRENCY='CAD',API_TOKEN='',EMBEDDINGS_ENABLED='false',PLAID_ENABLED='false',MERCHANT_SEARCH_ENABLED='false',LOCAL_LLM_BASE='http://blocked.invalid/v1')
 from app.config import Settings,get_settings
 Settings.model_config['env_file']=None
 get_settings.cache_clear()

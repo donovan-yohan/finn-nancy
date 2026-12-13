@@ -6,6 +6,20 @@
  */
 (function () {
   "use strict";
+  // A page or receipt may finish before deferred scripts run. Loading and
+  // errors belong to that preview, never to the associated review decision.
+  document.querySelectorAll(".evidence-image img, .page-canvas img").forEach(function (image) {
+    var error = image.parentElement.querySelector('[role="status"]');
+    if (!error) return;
+    function update() {
+      image.setAttribute("aria-busy", String(!image.complete));
+      error.hidden = !image.complete || !!image.naturalWidth;
+    }
+    image.addEventListener("load", update);
+    image.addEventListener("error", update);
+    update();
+  });
+
   var lens = document.getElementById("lens");
   if (!lens) return;
 

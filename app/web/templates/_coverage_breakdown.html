@@ -1,29 +1,30 @@
+{% from "foundation_macros.html" import exact_money, table_region %}
 {% if not rows %}
-<p class="fn-muted">No rows.</p>
+<p class="fn-state" data-kind="empty">No rows.</p>
 {% else %}
-<div class="evidence-table-wrap" tabindex="0" role="region" aria-label="{{ coverage_label }} coverage">
+{% call table_region(coverage_label ~ ' coverage') %}
   <table class="table align-middle">
     <caption class="caption-top">{{ coverage_label }} coverage</caption>
     <thead>
       <tr>
         <th>Group</th>
-        <th class="evidence-money">Spend</th>
-        <th class="evidence-money">Matched</th>
-        <th class="evidence-money">Unmatched</th>
+        <th class="fn-money">Spend</th>
+        <th class="fn-money">Matched</th>
+        <th class="fn-money">Unmatched</th>
         <th>Coverage</th>
       </tr>
     </thead>
     <tbody>
       {% for row in rows %}
       <tr>
-        <td>{{ row.label or 'Unassigned' }}</td>
-        <td class="evidence-money">{{ row.statement_spend_cents | money }}</td>
-        <td class="evidence-money positive">{{ row.covered_spend_cents | money }}</td>
-        <td class="evidence-money negative">{{ row.unmatched_spend_cents | money }}</td>
+        <td{% if coverage_label == 'Month' %} class="text-nowrap"{% endif %}>{{ row.label or 'Unassigned' }}</td>
+        <td class="fn-money">{{ exact_money(row.statement_spend_cents) }}</td>
+        <td class="fn-money positive">{{ exact_money(row.covered_spend_cents) }}</td>
+        <td class="fn-money negative">{{ exact_money(row.unmatched_spend_cents) }}</td>
         <td>{% if row.covered_spend_cents + row.unmatched_spend_cents %}{{ row.coverage_pct }}%{% else %}No eligible spend{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
-</div>
+{% endcall %}
 {% endif %}

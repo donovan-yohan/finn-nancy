@@ -1,45 +1,37 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, exact_money %}
 {% block title %}statement review · finn-nancy{% endblock %}
 {% block styles %}{{ super() }}
-<link rel="stylesheet" href="/static/foundation/evidence.css">
+<link rel="stylesheet" href="/static/foundation/evidence.css?v=b4a624709699">
 {% endblock %}
 {% block content %}
 {% set read_only = workspace_read_only or locked_month is not none %}
 <div class="evidence-workspace">
-<header class="fn-page-head evidence-page-head statement-review-head">
-  <div>
-    {% if processing_back %}<h1 id="selected-file" tabindex="-1">{{ doc.original_name }}</h1>
-    <a class="evidence-link" href="{{ processing_back }}">Back to Processing</a>
-    {% else %}<h1>{{ 'Statement review' if read_only else 'Review statement' }}</h1>{% endif %}
-    <p class="fn-muted">{{ "Statement" if processing_back else doc.original_name }} · revision {{ review.revision }}</p>
-    {% if workspace_read_only %}<p class="fn-muted">This workspace is read-only.</p>{% endif %}
-    {% if locked_month %}<p class="fn-muted">{{ locked_month }} is closed. This statement is read-only.</p>{% endif %}
-    <p class="fn-actions fn-muted">
-      <a class="evidence-link" href="/review">Review inbox</a>
-      {% if review.period_month %}
-      <a class="evidence-link" href="/recon?month={{ review.period_month }}">{{ 'View reconciliation' if read_only else 'Reconcile this month' }}</a>
-      <a class="evidence-link" href="/statements?month={{ review.period_month }}">Period statement</a>
-      {% endif %}
-    </p>
+{% set title = doc.original_name if processing_back else ('Statement review' if read_only else 'Review statement') %}
+{% set description %}
+  <p>{{ "Statement" if processing_back else doc.original_name }} · revision {{ review.revision }}</p>
+  {% if workspace_read_only %}<p>This workspace is read-only.</p>{% endif %}
+  {% if locked_month %}<p>{{ locked_month }} is closed. This statement is read-only.</p>{% endif %}
+  <div class="fn-actions" aria-label="Statement review state">
+    <span class="fn-status is-{{ review.review_state }}">{{ review.review_state | replace('_', ' ') }}</span>
+    {% if expectation_link %}<span class="fn-status">period {{ expectation_link.lifecycle_state }}</span>{% endif %}
   </div>
-  <div class="statement-state" aria-label="Statement review state">
-    <span class="statement-state-pill is-{{ review.review_state }}">
-      {{ review.review_state | replace('_', ' ') }}
-    </span>
-    {% if expectation_link %}
-    <span class="statement-state-pill">
-      period {{ expectation_link.lifecycle_state }}
-    </span>
-    {% endif %}
-  </div>
-</header>
+{% endset %}
+{% call page_header(title, heading_attrs={'id':'selected-file', 'tabindex':'-1'} if processing_back else {}, description=description) %}
+  {% if processing_back %}<a class="fn-link-finn" href="{{ processing_back }}">Back to Processing</a>{% endif %}
+  <a class="fn-link-finn" href="/review">Review inbox</a>
+  {% if review.period_month %}
+    <a class="fn-link-finn" href="/recon?month={{ review.period_month }}">{{ 'View reconciliation' if read_only else 'Reconcile this month' }}</a>
+    <a class="fn-link-finn" href="/statements?month={{ review.period_month }}">Period statement</a>
+  {% endif %}
+{% endcall %}
 
-<div class="statement-review-main">
+<div class="fn-stack">
   {% if notice and not read_only %}
-  <p class="evidence-notice statement-notice" role="status">{{ notice }}</p>
+  <p class="fn-feedback" data-kind="notice" role="status">{{ notice }}</p>
   {% endif %}
 
-  <section class="evidence-section statement-gate" aria-labelledby="statement-gate-title">
+  <section class="fn-section fn-section-head" aria-labelledby="statement-gate-title">
     <div>
       <h2 id="statement-gate-title">
         {% if completeness.complete %}
@@ -62,29 +54,29 @@
         · {{ completeness.excluded_row_count }} excluded
       </p>
     </div>
-    <div class="statement-blockers">
+    <div class="fn-actions">
       {% for blocker in completeness.hard_blockers %}
-      <span class="statement-blocker is-hard">{{ blocker | replace('_', ' ') }}</span>
+      <span class="fn-status" data-kind="error">{{ blocker | replace('_', ' ') }}</span>
       {% endfor %}
       {% for blocker in completeness.review_blockers %}
-      <span class="statement-blocker">{{ blocker | replace('_', ' ') }}</span>
+      <span class="fn-status" data-kind="warning">{{ blocker | replace('_', ' ') }}</span>
       {% endfor %}
       {% if completeness.complete %}
-      <span class="statement-blocker is-clear">All checks passed</span>
+      <span class="fn-status">All checks passed</span>
       {% endif %}
     </div>
   </section>
 
   <div class="statement-workspace">
-    <aside class="evidence-section statement-source" aria-labelledby="statement-source-title">
-      <div class="evidence-head">
+    <aside class="fn-section statement-source" aria-labelledby="statement-source-title">
+      <div class="fn-section-head">
         <div>
-          <p class="evidence-context">Original source</p>
+          <p class="fn-page-context">Original source</p>
           <h2 id="statement-source-title">
             {{ 'Imported row evidence' if review.source_kind == 'structured_rows' else 'Statement pages' }}
           </h2>
         </div>
-        <a class="evidence-link" href="/review/doc/{{ doc.id }}/file" target="_blank" rel="noopener">
+        <a class="fn-link-finn" href="/review/doc/{{ doc.id }}/file" target="_blank" rel="noopener">
           Open original
         </a>
       </div>
@@ -106,9 +98,9 @@
       {% endif %}
       {% else %}
       {% if pages %}
-      <nav class="statement-page-links" aria-label="Statement pages">
+      <nav class="fn-actions my-3" aria-label="Statement pages">
         {% for page in pages %}
-        <a href="/review/doc/{{ doc.id }}/file#page={{ page.page_number }}"
+        <a class="fn-link-finn" href="/review/doc/{{ doc.id }}/file#page={{ page.page_number }}"
            target="statement-source">
           Page {{ page.page_number }}
           {% if not page.included_in_extraction %}· not extracted{% endif %}
@@ -116,7 +108,7 @@
         {% endfor %}
       </nav>
       {% else %}
-      <p class="evidence-notice is-warning">
+      <p class="fn-feedback" data-kind="warning">
         This legacy import has no page anchors.{% if not read_only %} Re-ingest the source to create verifiable page evidence.{% endif %}
       </p>
       {% endif %}
@@ -129,8 +121,8 @@
       {% endif %}
     </aside>
 
-    <section class="evidence-section statement-metadata" aria-labelledby="statement-metadata-title">
-      <div class="evidence-head">
+    <section class="fn-section statement-metadata" aria-labelledby="statement-metadata-title">
+      <div class="fn-section-head">
         <div>
           <h2 id="statement-metadata-title">Metadata</h2>
         </div>
@@ -146,8 +138,8 @@
         <dt>Actual closing date</dt><dd>{{ review.period_end_on or '?' }}</dd>
         <dt>Statement issued</dt><dd>{{ review.statement_issued_on or '?' }}</dd>
         <dt>Currency</dt><dd>{{ review.currency or '?' }}</dd>
-        <dt>Opening balance</dt><dd>{{ review.opening_balance_cents | money if review.opening_balance_cents is not none else '?' }}</dd>
-        <dt>Closing balance</dt><dd>{{ review.closing_balance_cents | money if review.closing_balance_cents is not none else '?' }}</dd>
+        <dt>Opening balance</dt><dd class="fn-money">{{ exact_money(review.opening_balance_cents) if review.opening_balance_cents is not none else '?' }}</dd>
+        <dt>Closing balance</dt><dd class="fn-money">{{ exact_money(review.closing_balance_cents) if review.closing_balance_cents is not none else '?' }}</dd>
         <dt>Activity</dt><dd>{{ review.activity_kind | replace('_', ' ') }}</dd>
         {% if review.source_kind != 'structured_rows' %}
         <dt>Printed page count</dt><dd>{{ review.declared_page_count if review.declared_page_count is not none else '?' }}</dd>
@@ -156,9 +148,9 @@
       </dl>
       {% else %}
       <form method="post" action="/review/statement/{{ doc.id }}/metadata"
-            class="statement-form-grid">
+            class="fn-form-grid">
         <input type="hidden" name="expected_revision" value="{{ review.revision }}">
-        <label class="form-label">
+        <label class="fn-field">
           <span>Account</span>
           <select class="form-select" name="account_id" required>
             <option value="">select account</option>
@@ -170,42 +162,42 @@
             {% endfor %}
           </select>
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>{{ 'Source anchor' if review.source_kind == 'structured_rows' else 'Source page' }}</span>
           <input class="form-control" type="number" name="source_page" min="1"
                  max="{{ completeness.source_anchor_count or 1 }}" value="1" required>
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Period starts</span>
           <input class="form-control" type="date" name="period_start_on"
                  value="{{ review.period_start_on or '' }}">
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Actual closing date</span>
           <input class="form-control" type="date" name="period_end_on"
                  value="{{ review.period_end_on or '' }}">
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Statement issued</span>
           <input class="form-control" type="date" name="statement_issued_on"
                  value="{{ review.statement_issued_on or '' }}">
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Currency</span>
           <input class="form-control" type="text" name="currency" maxlength="3"
                  value="{{ review.currency }}" autocapitalize="characters" required>
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Opening balance</span>
           <input class="form-control" type="text" name="opening_balance" inputmode="decimal"
                  value="{{ '%.2f'|format(review.opening_balance_cents / 100) if review.opening_balance_cents is not none else '' }}">
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Closing balance</span>
           <input class="form-control" type="text" name="closing_balance" inputmode="decimal"
                  value="{{ '%.2f'|format(review.closing_balance_cents / 100) if review.closing_balance_cents is not none else '' }}">
         </label>
-        <label class="form-label">
+        <label class="fn-field">
           <span>Activity</span>
           <select class="form-select" name="activity_kind" required>
             {% for value, label in [
@@ -221,7 +213,7 @@
           </select>
         </label>
         {% if review.source_kind != 'structured_rows' %}
-        <label class="form-label">
+        <label class="fn-field">
           <span>Printed page count</span>
           <input class="form-control" type="number" name="declared_page_count" min="1"
                  value="{{ review.declared_page_count if review.declared_page_count is not none else '' }}">
@@ -229,18 +221,18 @@
         {% else %}
         <input type="hidden" name="declared_page_count" value="">
         {% endif %}
-        <label class="form-label">
+        <label class="fn-field">
           <span>Printed transaction count</span>
           <input class="form-control" type="number" name="declared_row_count" min="0"
                  value="{{ review.declared_row_count if review.declared_row_count is not none else '' }}">
         </label>
-        <label class="form-label statement-form-wide">
+        <label class="fn-field statement-form-wide">
           <span>Why are you confirming or correcting this?</span>
           <input class="form-control" type="text" name="reason"
                  placeholder="Confirmed against page 1" required>
         </label>
         <div class="statement-form-wide">
-          <button class="btn btn-primary" type="submit">Save metadata</button>
+          <button class="btn btn-finn" type="submit">Save metadata</button>
         </div>
       </form>
       {% endif %}
@@ -255,8 +247,8 @@
     </section>
   </div>
 
-  <section class="evidence-section statement-rows" aria-labelledby="statement-rows-title">
-    <div class="evidence-head">
+  <section class="fn-section statement-rows" aria-labelledby="statement-rows-title">
+    <div class="fn-section-head">
       <div>
         <h2 id="statement-rows-title">Statement rows</h2>
       </div>
@@ -276,22 +268,22 @@
               {% if line.is_pending %}· pending{% endif %}
             </span>
           </div>
-          <div class="statement-row-amount">
-            <strong>{{ line.amount_cents | money }}</strong>
+          <div class="fn-money statement-row-amount">
+            <strong>{{ exact_money(line.amount_cents) }}</strong>
             <span>
               {{ line.review_disposition }}
               · confidence {{ (line.row_confidence * 100) | round | int }}%
             </span>
           </div>
         </div>
-        <div class="statement-row-tools">
+        <div class="fn-actions statement-row-tools">
           {% if line.source_anchor_id %}
           {% if review.source_kind == 'structured_rows' %}
-          <a class="evidence-link" href="/review/doc/{{ doc.id }}/file" target="_blank"
+          <a class="fn-link-finn" href="/review/doc/{{ doc.id }}/file" target="_blank"
              rel="noopener">Raw row evidence</a>
           <span class="fn-muted">{{ line.source_locator_json }}</span>
           {% else %}
-          <a class="evidence-link"
+          <a class="fn-link-finn"
              href="/review/doc/{{ doc.id }}/file#page={{ line.source_page_number }}"
              target="statement-source">Source evidence</a>
           {% endif %}
@@ -299,45 +291,45 @@
           <span class="fn-muted">Source anchor missing</span>
           {% endif %}
           {% if read_only %}
-          {% if line.balance_cents is not none %}<span class="fn-muted">Running balance: {{ line.balance_cents | money }}</span>{% endif %}
+          {% if line.balance_cents is not none %}<span class="fn-muted">Running balance: {{ exact_money(line.balance_cents) }}</span>{% endif %}
           {% elif line.review_disposition == 'active' %}
           <details class="fn-disclosure">
             <summary>Edit row</summary>
             <form method="post"
                   action="/review/statement/{{ doc.id }}/row/{{ line.id }}"
-                  class="statement-row-form">
+                  class="fn-form-grid statement-row-form">
               <input type="hidden" name="expected_review_revision" value="{{ review.revision }}">
               <input type="hidden" name="expected_line_revision" value="{{ line.review_revision }}">
-              <label class="form-label"><span>{{ 'Source anchor' if review.source_kind == 'structured_rows' else 'Page' }}</span>
+              <label class="fn-field"><span>{{ 'Source anchor' if review.source_kind == 'structured_rows' else 'Page' }}</span>
                 <input class="form-control" type="number" name="source_page" min="1"
                        max="{{ completeness.source_anchor_count or 1 }}"
                        value="{{ line.source_anchor_ordinal if review.source_kind == 'structured_rows' else (line.source_page_number or 1) }}" required>
               </label>
-              <label class="form-label"><span>Date</span>
+              <label class="fn-field"><span>Date</span>
                 <input class="form-control" type="date" name="posted_on" value="{{ line.posted_on }}" required>
               </label>
-              <label class="form-label statement-form-wide"><span>Description</span>
+              <label class="fn-field statement-form-wide"><span>Description</span>
                 <input class="form-control" type="text" name="description"
                        value="{{ line.raw_description }}" required>
               </label>
-              <label class="form-label"><span>Signed amount</span>
+              <label class="fn-field"><span>Signed amount</span>
                 <input class="form-control" type="text" name="amount" inputmode="decimal"
                        value="{{ '%.2f'|format(line.amount_cents / 100) }}" required>
               </label>
-              <label class="form-label"><span>Currency</span>
+              <label class="fn-field"><span>Currency</span>
                 <input class="form-control" type="text" name="currency" maxlength="3"
                        value="{{ line.currency }}" required>
               </label>
-              <label class="form-label"><span>Running balance</span>
+              <label class="fn-field"><span>Running balance</span>
                 <input class="form-control" type="text" name="balance" inputmode="decimal"
                        value="{{ '%.2f'|format(line.balance_cents / 100) if line.balance_cents is not none else '' }}">
               </label>
-              <label class="form-label statement-check">
+              <label class="fn-check">
                 <input class="form-check-input" type="checkbox" name="is_pending"
                        {% if line.is_pending %}checked{% endif %}>
                 <span>Pending transaction</span>
               </label>
-              <label class="form-label statement-form-wide"><span>Correction reason</span>
+              <label class="fn-field statement-form-wide"><span>Correction reason</span>
                 <input class="form-control" type="text" name="reason"
                        placeholder="Corrected against source page" required>
               </label>
@@ -346,10 +338,10 @@
           </details>
           <form method="post"
                 action="/review/statement/{{ doc.id }}/row/{{ line.id }}/exclude"
-                class="statement-inline-action">
+                class="fn-actions align-items-end statement-inline-action">
             <input type="hidden" name="expected_review_revision" value="{{ review.revision }}">
             <input type="hidden" name="expected_line_revision" value="{{ line.review_revision }}">
-            <label class="form-label">
+            <label class="fn-field">
               <span>Reason for excluding {{ line.raw_description }}</span>
               <input class="form-control" type="text" name="reason" placeholder="Why is this not a transaction?"
                      required>
@@ -359,10 +351,10 @@
           {% else %}
           <form method="post"
                 action="/review/statement/{{ doc.id }}/row/{{ line.id }}/restore"
-                class="statement-inline-action">
+                class="fn-actions align-items-end statement-inline-action">
             <input type="hidden" name="expected_review_revision" value="{{ review.revision }}">
             <input type="hidden" name="expected_line_revision" value="{{ line.review_revision }}">
-            <label class="form-label">
+            <label class="fn-field">
               <span>Reason for restoring {{ line.raw_description }}</span>
               <input class="form-control" type="text" name="reason" placeholder="Why should this row return?"
                      required>
@@ -373,41 +365,41 @@
         </div>
       </article>
       {% else %}
-      <p class="fn-muted">No extracted rows.{% if not read_only %} Confirm explicit zero activity or add the missing rows.{% endif %}</p>
+      <p class="fn-state fn-muted" data-kind="empty">No extracted rows.{% if not read_only %} Confirm explicit zero activity or add the missing rows.{% endif %}</p>
       {% endfor %}
     </div>
 
     {% if not read_only %}
-    <details class="fn-disclosure statement-add-row">
+    <details class="fn-disclosure fn-section">
       <summary>Add a missing statement row</summary>
       <form method="post" action="/review/statement/{{ doc.id }}/row"
-            class="statement-row-form">
+            class="fn-form-grid statement-row-form">
         <input type="hidden" name="expected_review_revision" value="{{ review.revision }}">
-        <label class="form-label"><span>{{ 'Source anchor' if review.source_kind == 'structured_rows' else 'Page' }}</span>
+        <label class="fn-field"><span>{{ 'Source anchor' if review.source_kind == 'structured_rows' else 'Page' }}</span>
           <input class="form-control" type="number" name="source_page" min="1"
                  max="{{ completeness.source_anchor_count or 1 }}" value="1" required>
         </label>
-        <label class="form-label"><span>Date</span>
+        <label class="fn-field"><span>Date</span>
           <input class="form-control" type="date" name="posted_on" required>
         </label>
-        <label class="form-label statement-form-wide"><span>Description</span>
+        <label class="fn-field statement-form-wide"><span>Description</span>
           <input class="form-control" type="text" name="description" required>
         </label>
-        <label class="form-label"><span>Signed amount</span>
+        <label class="fn-field"><span>Signed amount</span>
           <input class="form-control" type="text" name="amount" inputmode="decimal" required>
         </label>
-        <label class="form-label"><span>Currency</span>
+        <label class="fn-field"><span>Currency</span>
           <input class="form-control" type="text" name="currency" maxlength="3"
                  value="{{ review.currency }}" required>
         </label>
-        <label class="form-label"><span>Running balance</span>
+        <label class="fn-field"><span>Running balance</span>
           <input class="form-control" type="text" name="balance" inputmode="decimal">
         </label>
-        <label class="form-label statement-check">
+        <label class="fn-check">
           <input class="form-check-input" type="checkbox" name="is_pending">
           <span>Pending transaction</span>
         </label>
-        <label class="form-label statement-form-wide"><span>Addition reason</span>
+        <label class="fn-field statement-form-wide"><span>Addition reason</span>
           <input class="form-control" type="text" name="reason"
                  placeholder="Missing row visible on source page" required>
         </label>
@@ -418,7 +410,7 @@
   </section>
 
   {% if not read_only %}
-  <section class="evidence-section statement-approval" aria-labelledby="statement-approval-title">
+  <section class="fn-section statement-approval" aria-labelledby="statement-approval-title">
     <div>
       <h2 id="statement-approval-title">Approve for reconciliation</h2>
       <p class="fn-muted">
@@ -428,19 +420,19 @@
       </p>
     </div>
     <form method="post" action="/review/statement/{{ doc.id }}/approve"
-          class="statement-approval-form">
+          class="fn-stack statement-approval-form">
       <input type="hidden" name="expected_revision" value="{{ review.revision }}">
-      <label class="form-label">
+      <label class="fn-field">
         <span>Approval reason</span>
         <input class="form-control" type="text" name="reason"
                value="Source pages and statement rows reviewed" required>
       </label>
-      <label class="form-label">
+      <label class="fn-field">
         <span>Override explanation</span>
         <textarea class="form-control" name="override_reason" rows="3"
                   placeholder="Required only to accept review-level blockers"></textarea>
       </label>
-      <button class="btn btn-primary" type="submit"
+      <button class="btn btn-finn" type="submit"
               {% if completeness.hard_blockers %}disabled aria-disabled="true"{% endif %}>
         Approve statement
       </button>
@@ -448,7 +440,7 @@
   </section>
 
   {% if review.period_month and review.review_state == "approved" %}
-  <section class="evidence-section statement-approval">
+  <section class="fn-section statement-approval">
     <div>
       <h2>Continue to reconciliation</h2>
       <p class="fn-muted">
@@ -456,13 +448,13 @@
         that can match or promote these rows into the ledger.
       </p>
     </div>
-    <a class="btn btn-primary" href="/recon?month={{ review.period_month }}">Reconcile {{ review.period_month }}</a>
+    <a class="btn btn-finn" href="/recon?month={{ review.period_month }}">Reconcile {{ review.period_month }}</a>
   </section>
   {% endif %}
 
   {% endif %}
 
-  <details class="fn-disclosure evidence-section statement-audit">
+  <details class="fn-disclosure fn-section statement-audit">
     <summary>Audit history · {{ audit | length }} event{{ 's' if audit | length != 1 else '' }}</summary>
     <ol>
       {% for event in audit %}
@@ -476,7 +468,7 @@
   </details>
 
   {% if not read_only %}
-  <section class="evidence-section statement-archive">
+  <section class="fn-section statement-archive">
     <div>
       <h2>Archive this source</h2>
       <p class="fn-muted">
@@ -484,9 +476,9 @@
         rows are excluded from reconciliation and reports.
       </p>
     </div>
-    <form method="post" action="/review/statement/{{ doc.id }}/archive"
+    <form class="fn-stack" method="post" action="/review/statement/{{ doc.id }}/archive"
           onsubmit="return confirm('Archive this statement while preserving its evidence?')">
-      <label class="form-label">
+      <label class="fn-field">
         <span>Archive reason</span>
         <input class="form-control" type="text" name="reason" placeholder="Why is this source unusable?"
                required>
