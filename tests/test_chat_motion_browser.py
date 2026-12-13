@@ -33,11 +33,13 @@ def test_chat_action_receipt_and_request_motion(app_env, tmp_path, monkeypatch):
             calls.put((method, params, lambda: loop.call_soon_threadsafe(gate.set)))
             await asyncio.wait_for(gate.wait(), 10)
             if method == "prompt.submit":
-                def append(text):
+                def emit(kind, **payload):
                     loop.call_soon_threadsafe(self.events.put_nowait, {"method": "event", "params": {
-                        "type": "message.delta", "session_id": "chat", "payload": {"text": text}}})
+                        "type": kind, "session_id": "chat", "payload": payload}})
 
-                streams.put(append)
+                streams.put(emit)
+                if params["text"] == "Synthetic question edited":
+                    return {}
                 await self.events.put({"method": "event", "params": {
                     "type": "message.delta", "session_id": "chat", "payload": {"text": "Checking"}}})
                 await self.events.put({"method": "event", "params": {
@@ -113,11 +115,18 @@ def test_chat_action_receipt_and_request_motion(app_env, tmp_path, monkeypatch):
 
         # Animation completion precedes ResizeObserver delivery in the final frame.
         after_layout = "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+
+        def close_progress():
+            tab.key("Enter", "Enter", 13)
+            tab.evaluate(after_layout)
+            # A finished fold can still expose the tool rows until cleanup runs.
+            tab.until("!progress.open && !progress.hasAttribute('data-fn-fold') && !progress.getAnimations().length")
+
         tab.evaluate("""window.logPane = document.querySelector('#chat-list');
             window.progress = logPane.querySelector('.chat-steps');
             logPane.scrollIntoView({block:'start', behavior:'instant'})""")
         # Opening tool output is a reading action, not a new response to follow.
-        append = streams.get(timeout=5)
+        emit = streams.get(timeout=5)
         for motion, concurrent in (("reduce", False), ("no-preference", False), ("no-preference", True)):
             tab.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": motion}])
             assert tab.evaluate("logPane.scrollHeight === logPane.clientHeight")
@@ -130,7 +139,7 @@ def test_chat_action_receipt_and_request_motion(app_env, tmp_path, monkeypatch):
             if concurrent:
                 # A token may arrive while the first frame still looks pinned.
                 tab.until("window.opening?.playState === 'paused'")
-                append(" now")
+                emit("message.delta", text=" now")
                 tab.until("logPane.innerText.includes('Checking now')")
                 tab.evaluate("if (opening.playState === 'paused') opening.play()")
             tab.until("progress.open && !document.getAnimations().some(a => a.id === 'fn-presence')")
@@ -141,18 +150,50 @@ def test_chat_action_receipt_and_request_motion(app_env, tmp_path, monkeypatch):
             assert tab.evaluate("""progress.querySelector('summary').getBoundingClientRect().top >=
                 logPane.getBoundingClientRect().top && progress.querySelector('pre:last-child')
                 .getBoundingClientRect().top < logPane.getBoundingClientRect().bottom""")
-            tab.key("Enter", "Enter", 13)
-            tab.evaluate(after_layout)
-            tab.until("!progress.open && !document.getAnimations().some(a => a.id === 'fn-presence')")
+            close_progress()
+
+        # A short open Progress in the next turn must not mask the earlier expansion.
+        emit("message.complete", text="Done", status="complete")
+        tab.until("!document.querySelector('#chat-send').disabled")
+        tab.click("document.querySelector('#chat-send')")
+        method, params, release = calls.get(timeout=5)
+        release()
+        assert method == "prompt.submit" and params["text"] == "Synthetic question edited"
+        emit = streams.get(timeout=5)
+        emit("tool.complete", tool_id="count", name="Count", summary="One")
+        tab.until("logPane.querySelectorAll('.chat-step').length === 2 && !logPane.getAnimations({subtree:true}).length")
+        tab.evaluate("""window.later = logPane.querySelectorAll('.chat-steps')[1];
+            logPane.scrollIntoView({block:'start', behavior:'instant'})""")
+        tab.click("later.querySelector('summary')")
+        tab.evaluate(after_layout)
+        tab.until("later.open && !later.getAnimations().length")
+        tab.evaluate("window.holdOpening = true; logPane.scrollTop = logPane.scrollHeight")
+        before = tab.evaluate("logPane.scrollTop")
+        tab.click("progress.querySelector('summary')")
+        tab.until("progress.open && opening.playState === 'paused'")
+        assert tab.evaluate("""progress.lastElementChild.getBoundingClientRect().bottom >
+            logPane.getBoundingClientRect().bottom && later.lastElementChild.getBoundingClientRect().bottom <=
+            logPane.getBoundingClientRect().bottom""")
+        emit("message.delta", text="Next answer")
+        tab.until("logPane.innerText.includes('Next answer')")
+        assert tab.evaluate("opening.playState === 'paused'")
+        tab.evaluate("opening.play()")
+        tab.until("!document.getAnimations().some(a => a.id === 'fn-presence')")
+        tab.evaluate(after_layout)
+        tab.sample("chat-progress-multiple")
+        assert tab.evaluate("logPane.scrollTop") == before
+        assert tab.evaluate("progress.open && later.open && logPane.scrollHeight > 2 * logPane.clientHeight")
+        close_progress()
 
         # The viewport should follow the growing answer, but not pull a reader
         # back down after they scroll away from the end of the conversation.
-        append(" synthetic line\n" * 60)
+        tab.evaluate("logPane.scrollTop = logPane.scrollHeight")
+        emit("message.delta", text=" synthetic line\n" * 60)
         tab.until("logPane.scrollTop > 100 && !document.getAnimations().some(a => a.id === 'fn-presence')")
         tab.evaluate(after_layout)
         assert tab.evaluate("logPane.scrollHeight - logPane.clientHeight - logPane.scrollTop") <= 1
         tab.evaluate("logPane.scrollTop = 0")
-        append("tail")
+        emit("message.delta", text="tail")
         tab.until("logPane.innerText.includes('tail') && !document.getAnimations().some(a => a.id === 'fn-presence')")
         tab.evaluate(after_layout)
         assert tab.evaluate("logPane.scrollTop") == 0
