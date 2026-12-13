@@ -13,7 +13,7 @@ const APP_SHELL = [
   "/static/setup.js?v=7933db02393f",
   "/static/theme.js",
   "/static/capture-store.js",
-  "/static/capture-outbox.js?v=f4f139812066",
+  "/static/capture-outbox.js?v=a503a8251a36",
   "/static/htmx.min.js",
   "/static/manifest.webmanifest",
   "/static/icon-192.png",
