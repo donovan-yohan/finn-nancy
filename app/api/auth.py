@@ -10,6 +10,7 @@ from fastapi import Header, HTTPException
 
 from ..config import get_settings
 
+API_DISABLED = "API disabled: ask the household operator to provision a named API client or enable legacy access"
 TokenCheck = Literal["ok", "disabled", "unauthorized"]
 _CLIENT_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 
@@ -51,9 +52,6 @@ def check_token(authorization: str | None) -> TokenCheck:
 def require_api_token(authorization: str | None = Header(default=None)) -> None:
     status = check_token(authorization)
     if status == "disabled":
-        raise HTTPException(
-            status_code=503,
-            detail="API disabled: set API_TOKEN to enable programmatic access",
-        )
+        raise HTTPException(status_code=503, detail=API_DISABLED)
     if status == "unauthorized":
         raise HTTPException(status_code=401, detail="invalid or missing bearer token")

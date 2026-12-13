@@ -1,12 +1,13 @@
-"""Private Manage inspection. The browser forms remain the only write path."""
+"""Private setup and Manage inspection. Writes stay with the existing handlers."""
 import sqlite3
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
 from ..config import get_settings
 from ..db import engine
 from ..db.repo_statement_expectations import normalize_month
+from ..setup import SetupStatus, setup_status
 from ..web.routes.manage import editor_context, statement_requirement
 from .auth import require_api_token
 from .private_json import PrivateJSONRoute
@@ -26,16 +27,42 @@ def _policy(row: sqlite3.Row | None) -> dict | None:
     return policy
 
 
-@router.get("/manage")
-def manage(request: Request, month: str | None = None):
-    if not request.query_params:
-        month = date.today().strftime("%Y-%m")
-    elif month is None or month != month.strip() or len(request.query_params.multi_items()) != 1:
+def _inspection_month(request: Request, month: str | None) -> str:
+    if month is None or month != month.strip() or len(request.query_params.multi_items()) != 1:
         raise HTTPException(400, "Supply one month in YYYY-MM format.")
     try:
-        month = normalize_month(month)
+        return normalize_month(month)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/setup")
+def inspect_setup(request: Request, month: str) -> SetupStatus:
+    """Inspect current household setup for one explicit YYYY-MM without changing it."""
+    month = _inspection_month(request, month)
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        return setup_status(conn, month, read_only=settings.read_only)
+
+
+@router.get("/setup/members/{member_id}")
+def setup_member(request: Request, member_id: str = Path(pattern=r"^[1-9][0-9]{0,18}$")):
+    """Verify an exact name even after an inactive recovery row leaves Connections."""
+    if request.query_params:
+        raise HTTPException(400, "Supply only the member ID in the path.")
+    with engine.read_conn(get_settings().db_path) as conn:
+        row = conn.execute(
+            "SELECT id, name, is_active, name_required FROM household_members WHERE id=?", (member_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Member not found.")
+    return {"id": row["id"], "name": row["name"], "is_active": bool(row["is_active"]),
+            "needs_name": bool(row["name_required"])}
+
+
+@router.get("/manage")
+def manage(request: Request, month: str | None = None):
+    month = _inspection_month(request, month) if request.query_params else date.today().strftime("%Y-%m")
 
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:

@@ -46,6 +46,41 @@ For [goal plan changes](GOALS_API.md), submit only the offered `plan_forms`
 with their `plan_revision`. Check each operation's instructions for the body
 format. A workflow can include both JSON requests and form submissions.
 
+### Guide or resume setup
+
+Guide version 11 adds `workflows.setup`. First run `fn api GET /api/help` from
+that agent using its own privately provisioned client. Verify 200 and `caller=api`.
+This checks access without reading the ledger. A browser visit does not verify
+an agent. For disabled access (503), a rejected client (401), or a connection
+failure, stop and ask the operator to check provisioning, that client's key, or
+the private service respectively. Do not request keys in chat.
+
+Explain the client's broad read and write access. Confirm how models, memory,
+tools and delegated agents handle data. Ask permission to read setup, agree on
+a goal and month, then run `fn api GET '/api/setup?month=2026-04'` with the
+chosen month. Supply one `month=YYYY-MM` and no other parameters. There is no
+wizard state. The manual page and the keyed read use the same live projection.
+
+- `home_state` is `fresh`, `resume`, or `ready` for local records. An active
+  account suffices even in an empty month. This does not certify the roster,
+  bank access, statement evidence, or a clean close. Capture can come first.
+- In `steps`, `accounts` and `members` count active IDs. `member_names` counts
+  identities that need names, including inactive recovery rows. Statement steps
+  count affected active account IDs. `statement_policy` counts unknown policies,
+  `statement_review` flags unknown saved requirements or a changed policy ID,
+  `statement_preparation` counts known plans not yet saved, and
+  `statement_evidence` counts unreconciled required snapshots. These sets can
+  overlap. Inspect `statements` for each plan, snapshot and lifecycle.
+- `next_step` is a suggested key or null. Ask one decision at a time for the
+  chosen goal. Follow the step's `workflow` and GET `readback` for current inputs.
+  Stop for `read_only`, period locks, stale choices, or missing authority. Future
+  months support planning, not Close. Preparation affects inactive accounts too.
+- After explicit approval follow the [served setup guide](../app/api/finance_agent_guide.md#guide-household-setup).
+  Verify exact IDs and fields after any result, including a lost response.
+  `GET /api/setup/members/{member_id}` verifies a known name even if the person
+  no longer appears in Connections. For account creates compare before and after
+  IDs, not names alone. Never retry blindly. Reload the same setup month to resume.
+
 ### Choose an account and import a statement
 
 Use [Manage](MANAGE_API.md) at `GET /api/manage?month=YYYY-MM` to check the
