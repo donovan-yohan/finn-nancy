@@ -110,6 +110,30 @@ uvicorn.run(app,host='127.0.0.1',port=int(os.environ['EVIDENCE_PORT']),lifespan=
   cdp=new CDP(targets.find(t=>t.type==='page').webSocketDebuggerUrl); await cdp.call('Page.enable');await cdp.call('Runtime.enable');
   const routes=[['review','/review'],['statement',`/review/statement/${ids.statement}`],['blocked',`/review/statement/${ids.blocked}`],['recon','/recon?month=2026-06'],['source',`/review/pdf/${ids.source}`]];
   await cdp.call('Network.enable');
+  // Cache-key probe: keep the unversioned predecessor in the controlling worker's
+  // cache through the first real visit to each preview, before bypassing it below.
+  await cdp.go(base+'/upload');
+  await poll(()=>cdp.eval('!!navigator.serviceWorker.controller'));
+  const legacy='/static/evidence-lens.js';
+  const marker='window.legacyLens = true;';
+  await cdp.eval(`(async()=>{
+    const cache=await caches.open((await caches.keys())[0]);
+    await cache.put('${legacy}',new Response('${marker}',{headers:{'Content-Type':'application/javascript'}}));
+  })()`);
+  assert.equal(await cdp.eval(`fetch('${legacy}').then(r=>r.text())`),marker);
+  for(const [route,selector] of [['/review','.evidence-image'],[`/review/pdf/${ids.source}`,'.page-canvas']]) {
+    await cdp.go(base+route);
+    assert(await cdp.eval('!!navigator.serviceWorker.controller'));
+    assert.equal(await cdp.eval('!!window.legacyLens'),false,route);
+    assert.equal(await cdp.eval(`caches.match('${legacy}').then(r=>r.text())`),marker);
+    assert(await cdp.eval(`new Promise(resolve=>{
+      const preview=document.querySelector('${selector}');
+      const img=preview.querySelector('img');
+      img.addEventListener('error',()=>resolve(img.getAttribute('aria-busy')==='false' &&
+        preview.querySelector('[role=status]').checkVisibility()),{once:true});
+      img.src='/missing-preview.png';
+    })`),route);
+  }
   await cdp.call('Network.setBypassServiceWorker',{bypass:true});
   await cdp.call('Network.setCacheDisabled',{cacheDisabled:true});
   await cdp.call('Emulation.setDeviceMetricsOverride',{width:390,height:1000,deviceScaleFactor:1,mobile:false});
@@ -278,7 +302,7 @@ uvicorn.run(app,host='127.0.0.1',port=int(os.environ['EVIDENCE_PORT']),lifespan=
   assert(await cdp.eval('document.querySelector("[action$=undo] [name=evidence_fingerprint]").value.length > 0'));
   // Readback proves acceptance. Exact Undo POST is covered in Python using the rendered authority.
   assert.equal(cdp.errors.length,0,JSON.stringify(cdp.errors));
-  const report={checks,interactions:['receipt decode','receipt error','pending receipt preview and neutral return','pending candidate geometry','edit-row collapse','reduced-motion open','edit-row disclosure','hard-blocked approval disabled','PDF reserved region geometry','source deep link','row/source paired pointer selection','ArrowDown source navigation','native candidate confirmation','native unknown-credit promotion','native accounting acceptance and resolved readback'],scaledText:{widths:[390,320],body:'30px',pageOverflow:false},runtimeErrors:cdp.errors};
+  const report={checks,interactions:['predecessor cache receipt and source errors','receipt decode','receipt error','pending receipt preview and neutral return','pending candidate geometry','edit-row collapse','reduced-motion open','edit-row disclosure','hard-blocked approval disabled','PDF reserved region geometry','source deep link','row/source paired pointer selection','ArrowDown source navigation','native candidate confirmation','native unknown-credit promotion','native accounting acceptance and resolved readback'],scaledText:{widths:[390,320],body:'30px',pageOverflow:false},runtimeErrors:cdp.errors};
   fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify({renders:checks.length,interactions:report.interactions.length,runtimeErrors:0}));
  } finally {

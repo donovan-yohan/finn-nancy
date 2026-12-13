@@ -82,7 +82,7 @@ class Cdp {
   async key(key,code,vk,native=vk) {const text=key==='Enter'?'\r':key===' '?' ':null;await this.call('Input.dispatchKeyEvent',{type:text===null?'rawKeyDown':'keyDown',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:native,...(text===null?{}:{text,unmodifiedText:text})});await this.call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:native});}
   async type(selector,text) {await this.click(selector);await this.call('Input.insertText',{text});}
 }
-async function firstRun(c,base,control) {
+async function firstRun(c,base,control,mode) {
   await c.until("document.querySelector('.sandbox-page')?.dataset.loaded==='true'");
   assert.equal(await c.eval("document.querySelector('#setup-details').open"),true,'first missing prerequisite is exposed');
   assert.equal(await c.eval("document.querySelector('#members-details').open"),false);
@@ -119,6 +119,22 @@ async function firstRun(c,base,control) {
   await c.until("document.querySelectorAll('.sandbox-connection').length===1 && !document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
   assert.equal(await c.eval("document.querySelector('#sandbox-message a')?.textContent"),'Review accounts');
   assert.equal(await c.eval("document.activeElement===document.querySelector('#sandbox-message a')"),true,'successful add focuses Review accounts');
+  if(mode==='first-sync') {
+    const sync='.sandbox-connection [data-action=sync]';
+    assert.match(await c.eval("document.querySelector('#sandbox-message').innerText"),/Bank connected\./);
+    await control({hold:'sync'});await c.click(sync);
+    for(const stage of ['sync','overview']) {
+      await c.until(`fetch('/__fixture').then(r=>r.json()).then(s=>s.waiting==='${stage}')`);
+      assert.equal(await c.eval(`document.querySelector('${sync}').matches(':disabled[aria-busy=true][data-fn-motion=pending]')`),true,stage);
+      assert.equal(await c.eval("document.querySelector('#sandbox-message').innerHTML"),'',`previous receipt and link during ${stage}`);
+      await control({release:true,hold:stage==='sync'?'overview':''});
+    }
+    await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+    assert.equal(await c.eval(`document.querySelector('${sync}').dataset.fnMotion`),'accepted');
+    assert.equal(await c.eval("document.querySelector('#sandbox-message').innerHTML"),'');
+    assert.deepEqual((await control()).counts,{'enable-private-file':1,member:2,link:2,exchange:1,sync:2});
+    return;
+  }
   await c.click('#sandbox-message a');await c.until("location.pathname==='/accounts' && document.querySelectorAll('.sandbox-account').length===1");
   assert.equal(await c.eval("document.querySelector('.sandbox-account').innerText.includes('Unassigned')"),true,'connecting member does not infer mapping');
   assert.deepEqual((await control()).counts,{'enable-private-file':1,member:2,link:2,exchange:1,sync:1});
@@ -429,7 +445,7 @@ async function main() {
     c.listeners.push(m=>{if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);if(m.method==='Network.requestWillBeSent'&&/^https?:/.test(m.params.request.url)&&!m.params.request.url.startsWith(base))external.push(m.params.request.url);if(m.method==='Fetch.requestPaused'){assert.equal(m.params.request.url,'https://cdn.plaid.com/link/v2/stable/link-initialize.js');c.call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/javascript'}],body:Buffer.from(stub).toString('base64')});}});
     await c.call('Fetch.enable',{patterns:[{urlPattern:'https://*',requestStage:'Request'}]});
     await c.call('Page.navigate',{url:base+(['accounts','drafts','identity','keyboard'].includes(mode)?'/accounts':'/connections')});
-    if(mode==='first')await firstRun(c,base,control);
+    if(mode==='first'||mode==='first-sync')await firstRun(c,base,control,mode);
     if(mode==='accounts')await accountJourney(c,base,control);
     if(mode==='drafts')await draftJourney(c,base,control);
     if(mode==='identity')await identityJourney(c,base,control);
