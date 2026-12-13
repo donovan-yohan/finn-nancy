@@ -44,7 +44,7 @@ Choose **Set up manually**, add a cash account, then choose **Return to setup**.
 <details>
 <summary>Match a receipt without recording a second expense</summary>
 
-The fictional household already has a CAD 68.42 Cedar Market expense. Compare the date, amount, and account with the staged statement line, then choose **Confirm match**.
+The fictional household already has a CAD 68.42 Cedar Market expense in **Household expenses**. The statement is for that same account. Compare the date and amount with the staged line, then choose **Confirm match**.
 
 ![Reconciliation offers the existing Cedar Market purchase for the June 12 statement line.](docs/media/reconciliation-desktop.png)
 

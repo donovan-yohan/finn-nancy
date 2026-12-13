@@ -18,7 +18,7 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 <details id="household-setup">
 <summary>Start with your agent or set up manually</summary>
 
-1. On a new **Home** screen, choose **Use my agent**. For an existing household, open **More → Setup**. Check the period.
+1. On a new **Home** screen, choose **Use my agent**. For an existing household, open **More → Setup**, then choose **Use my agent**. Check the period.
 2. Review the agent’s access. Give [each trusted client its own private configuration](API_CLIENT_ACCESS.md#credential-lifecycle). Use **Copy instructions** to share the request, never the key.
 3. Ask your agent to check access, then agree on what it may inspect. Ask what’s missing for that month. Approve changes one at a time.
 4. To take over, choose **Set up manually**. In **Manage**, check existing accounts before adding one. You can also start here without an agent.
