@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import socket
 import threading
 import time
@@ -10,7 +11,7 @@ from queue import Queue
 
 import pytest
 import uvicorn
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from websockets.sync.client import connect
 
@@ -18,7 +19,12 @@ from tests.test_budget_phone_browser import _Tab, _browser
 
 
 @pytest.fixture
-def uploads(app_env):
+def legacy_assets():
+    return {}
+
+
+@pytest.fixture
+def uploads(app_env, legacy_assets):
     from app.web.app import create_app
 
     app = create_app()
@@ -27,6 +33,9 @@ def uploads(app_env):
 
     @app.middleware('http')
     async def delay_ack(request, call_next):
+        if request.url.path in legacy_assets and not request.url.query:
+            return Response(legacy_assets[request.url.path], media_type='application/javascript',
+                            headers={'Cache-Control': 'no-store'})
         response = await call_next(request)
         if request.method != 'POST' or request.url.path != '/captures':
             return response
@@ -58,12 +67,23 @@ def uploads(app_env):
 
 
 def _press(tab, selector, touch):
-    x, y = tab.evaluate(f'''(() => {{
-        const target = document.querySelector({json.dumps(selector)});
-        const rect = target.getBoundingClientRect();
-        const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
-        if (!target.contains(document.elementFromPoint(x,y))) throw Error('Target obscured');
-        return [x,y];
+    # A row's text can update while the opening results region still clips it.
+    x, y = tab.evaluate(f'''(async () => {{
+        const selector = {json.dumps(selector)}, target = document.querySelector(selector);
+        const deadline = performance.now() + 2000;
+        let previous;
+        while (performance.now() < deadline) {{
+            await new Promise(requestAnimationFrame);
+            if (!target || target !== document.querySelector(selector)) throw Error('Target replaced');
+            const rect = target.getBoundingClientRect();
+            const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
+            const ready = !target.matches(':disabled') && rect.width && rect.height &&
+                target.contains(document.elementFromPoint(x,y));
+            if (ready && previous?.x === x && previous.y === y &&
+                previous.width === rect.width && previous.height === rect.height) return [x,y];
+            previous = ready ? {{x, y, width:rect.width, height:rect.height}} : null;
+        }}
+        throw Error('Target obscured or moving');
     }})()''')
     if touch:
         tab.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[{'x': x, 'y': y}])
@@ -90,9 +110,20 @@ def _submit(tab, origin, paths, touch, worker, peer=False):
         tab.call('Page.addScriptToEvaluateOnNewDocument', source='''
             Object.defineProperty(window, 'FinnCaptureStore', {set(store) {
                 Object.defineProperty(window, 'FinnCaptureStore', {value: {
-                    ...store, claimDueCapture: async () => null
+                    ...store, claimDueCapture: async () => null,
+                    async putCapture(record) {
+                        if (window.holdStorage) await new Promise(resolve => { window.releaseStorage = resolve });
+                        return store.putCapture(record);
+                    }
                 }});
             }, configurable: true});
+        ''')
+    if peer:
+        # Pause before the real IndexedDB commit, separately from the HTTP ACK.
+        tab.call('Page.addScriptToEvaluateOnNewDocument', source='''
+            window.holdStorage = true;
+            window.boxes = () => [...document.querySelectorAll('[data-capture-form] :is(input, button, p)')]
+              .map(el => {const {x,y,width,height} = el.getBoundingClientRect(); return [x,y,width,height]});
         ''')
     if not worker:
         _disable_sync(tab)
@@ -113,7 +144,16 @@ def _submit(tab, origin, paths, touch, worker, peer=False):
     root = tab.call('DOM.getDocument')['root']['nodeId']
     field = tab.call('DOM.querySelector', nodeId=root, selector='#capture-page-files')['nodeId']
     tab.call('DOM.setFileInputFiles', nodeId=field, files=[str(path) for path in paths])
+    if peer:
+        before = tab.evaluate('boxes()')
     _press(tab, '[data-capture-form] button[type=submit]', touch)
+    if peer:
+        tab.until('!!window.releaseStorage')
+        assert tab.evaluate('boxes()') == before
+        assert tab.evaluate('document.querySelector("main button[aria-busy=true]")?.innerText') == 'Upload'
+        assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted], #results a")')
+        tab.sample('upload-storing')
+        tab.evaluate('releaseStorage()')
     tab.until('document.querySelector(".capture-toast-link")?.innerText.includes("queued")')
 
 
@@ -131,6 +171,7 @@ def test_worker_ack_replaces_pending_on_upload(uploads, tmp_path, make_jpeg, tou
         assert 'Saved' not in tab.evaluate('document.querySelector("#toast").innerText')
         assert 'Queued on this device' in tab.evaluate('document.querySelector("#results").innerText')
         assert tab.evaluate('document.querySelector("#capture-announcer[role=status][aria-live=polite]") !== null')
+        assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted]")')
         tab.sample(f'upload-{touch}-pending')
         release.set()
         tab.until('workerUpdates > 0')
@@ -142,6 +183,7 @@ def test_worker_ack_replaces_pending_on_upload(uploads, tmp_path, make_jpeg, tou
         assert 'Saved on server' in tab.evaluate(f'document.querySelector(\'{row}\').innerText')
         assert 'Saved on server' in tab.evaluate('document.querySelector("#toast").innerText')
         assert tab.evaluate('document.querySelector(".capture-toast-link").href === document.querySelector("#results a").href')
+        assert tab.evaluate('!!document.querySelector("#results a[data-fn-motion=accepted]")')
         tab.sample(f'upload-{touch}-ack')
         _press(tab, row, touch)
         tab.until('location.hash === "#returned-file" && !!document.querySelector("#returned-file")')
@@ -240,14 +282,313 @@ def test_partial_ack_matches_capture_not_document(uploads, tmp_path, make_jpeg, 
         tab.until('document.querySelector("#capture-announcer").textContent.includes("Retry in Processing")')
         assert held_name in tab.evaluate('document.querySelector("#capture-announcer").textContent')
         assert 'Saved' not in tab.evaluate(f'document.querySelector(\'{held_row}\').innerText')
+        assert not tab.evaluate(f'document.querySelector(\'{held_row}\').hasAttribute("data-fn-motion")')
         assert '1 of 2 saved on server' in tab.evaluate('document.querySelector("#toast").innerText')
         assert tab.evaluate(f'FinnCaptureStore.getCapture("{held}").then(r => r.file.size)') == len(raw)
         _press(tab, held_row, touch)
         retry = f'#capture-status-list [data-capture-id="{held}"] button'
         tab.until(f'!!document.querySelector(\'{retry}\')')
+        assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted]")')
         _press(tab, retry, touch)
         replay, release = replies.get(timeout=8)
         assert replay['replayed'] and replay['client_capture_id'] == held
+        assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted]")')
+        assert tab.evaluate(f'FinnCaptureStore.getCapture("{held}").then(r => r.file.size)') == len(raw)
         release.set()
         tab.until(f'FinnCaptureStore.getCapture("{held}").then(r => r.file === null)')
+        tab.until('!!document.querySelector("#server-document-list [data-fn-motion=accepted]")')
+        assert tab.evaluate('document.querySelector("#capture-center").hidden')
         assert replies.empty()
+
+
+def _offline(tab, offline):
+    tab.call('Network.emulateNetworkConditions', offline=offline, latency=0,
+             downloadThroughput=-1, uploadThroughput=-1)
+    tab.until('!navigator.onLine' if offline else 'navigator.onLine')
+
+
+def _open_cached(tab, origin, path):
+    # Chrome's controller fetches navigations in its own network context.
+    worker, = [t for t in tab.call('Target.getTargets')['targetInfos']
+               if t['type'] == 'service_worker' and t['url'] == origin + '/sw.js']
+    port = tab.socket.remote_address[1]
+    with connect(f'ws://127.0.0.1:{port}/devtools/page/{worker["targetId"]}', proxy=None, open_timeout=5) as sock:
+        controller = _Tab(sock)
+        controller.call('Network.enable')
+        _offline(controller, True)
+        _offline(tab, True)
+        tab.call('Page.navigate', url=origin + path)
+        tab.until(f'location.pathname === "{path}" && document.readyState === "complete"')
+        assert not controller.evaluate('navigator.onLine')
+        request, = [e['params']['requestId'] for e in controller.events if e['method'] == 'Network.requestWillBeSent'
+                    and e['params']['request']['url'] == origin + path]
+        assert any(e['method'] == 'Network.loadingFailed' and e['params']['requestId'] == request and
+                   e['params']['errorText'] == 'net::ERR_INTERNET_DISCONNECTED' for e in controller.events)
+
+
+def test_offline_processing_recovers_review_once_on_reconnect(uploads, app_env, tmp_path, make_jpeg):
+    from app.db import engine, repo_documents
+    from app.ingest.schemas import ExtractedReceipt
+
+    origin, replies = uploads
+    file = tmp_path / 'Generated.jpg'
+    file.write_bytes(make_jpeg())
+    with _browser(tmp_path) as tab:
+        # Install the empty Processing shell before committing the capture.
+        _submit(tab, origin, [file], touch=False, worker=False)
+        ack, release = replies.get(timeout=8)
+        doc, ident = ack['source_document_id'], ack['client_capture_id']
+        with engine.write_tx(app_env) as conn:
+            conn.execute("UPDATE source_documents SET status='needs_review' WHERE id=?", (doc,))
+            receipt = ExtractedReceipt(merchant='Generated', currency='CAD', total_cents=125,
+                                       purchased_on='2026-06-13')
+            repo_documents.insert_extraction(
+                conn, source_document_id=doc, doc_kind='receipt', extracted_json=receipt.model_dump_json(),
+                confidence=.5, external_id='', proposed_account_id=None, proposed_category_id=None,
+                review_status='pending',
+            )
+        release.set()
+        tab.until(f'FinnCaptureStore.getCapture("{ident}").then(r => !r.file && r.state === "needs_review")')
+        tab.call('Network.enable')
+        tab.call('Network.setCacheDisabled', cacheDisabled=True)
+        tab.call('Page.addScriptToEvaluateOnNewDocument', source='''
+            window.reads = [];
+            document.addEventListener('htmx:beforeSend', ({detail}) => {
+                detail.xhr.addEventListener('loadend', () => reads.push([detail.pathInfo.requestPath, detail.xhr.status]));
+            });
+        ''')
+        _open_cached(tab, origin, '/processing')
+        tab.until('window.reads?.length > 0')
+        status = f'/processing/{doc}/status?capture_id={ident}'
+        assert tab.evaluate('reads') == [[status, 0]]
+        assert not tab.evaluate('!!document.querySelector("[data-server-document-id]")')
+        assert 'Review status unavailable' in tab.evaluate('document.querySelector("#capture-status-list").innerText')
+        _offline(tab, False)
+        tab.until(f'performance.getEntriesByName("{origin}/captures/{ident}").length > 0')
+        tab.until('document.querySelector("#capture-status-list a")?.innerText === "Review receipt"')
+        assert tab.evaluate('window.review = document.querySelector("#capture-status-list a"); review.pathname').startswith(
+            f'/processing/{doc}/review/'
+        )
+        _offline(tab, True)
+        _offline(tab, False)
+        # A second reconnect and a full poll interval must leave the resolved row alone.
+        tab.evaluate('new Promise(resolve => setTimeout(resolve, 2200))')
+        assert tab.evaluate('reads') == [[status, 0], [status, 200]]
+        assert tab.evaluate('review === document.querySelector("#capture-status-list a")')
+        assert tab.evaluate(f'FinnCaptureStore.getCapture("{ident}").then(r => r.state)') == 'needs_review'
+        assert replies.empty()
+
+
+def _predecessor_assets():
+    from app.web.routes.pwa import STATIC_DIR
+
+    # Portable cache-key regression, without a checkout of an older build.
+    worker = (STATIC_DIR / 'sw.js').read_text().replace('__CACHE_VERSION__', 'legacy')
+    worker = re.sub(r'/static/capture-outbox\.js[^"]*', '/static/capture-outbox.js', worker)
+    return {'/sw.js': worker, '/static/capture-outbox.js': 'window.legacyOutbox = true;'}
+
+
+def test_first_processing_retry_under_predecessor_worker(uploads, legacy_assets, app_env, tmp_path):
+    from app.db import engine, repo_documents
+    from app.web.routes.pwa import STATIC_DIR, static_assets_version
+
+    origin, _ = uploads
+    legacy_assets.update(_predecessor_assets())
+    path = '/static/capture-outbox.js'
+    current = (STATIC_DIR / 'capture-outbox.js').read_text()
+    with _browser(tmp_path) as tab:
+        tab.call('Network.enable')
+        tab.call('Network.setCacheDisabled', cacheDisabled=True)
+        # A static page can install the old worker without preloading any new shell scripts.
+        tab.call('Page.navigate', url=origin + '/static/capture-store.js')
+        tab.until('location.pathname === "/static/capture-store.js" && document.readyState === "complete"')
+        tab.evaluate('navigator.serviceWorker.register("/sw.js").then(() => true)')
+        tab.until('!!navigator.serviceWorker.controller')
+        old = legacy_assets.pop(path)
+        assert old != current
+        assert tab.evaluate(f'caches.match("{path}").then(r => r.text())') == old
+        # Only the page fallback drops search parameters. Static lookups must not.
+        assert tab.evaluate(f'fetch("{path}").then(r => r.text())') == old
+        assert tab.evaluate(f'fetch("{path}?probe").then(r => r.text())') == current
+        with engine.write_tx(app_env) as conn:
+            doc = repo_documents.insert_source_document(
+                conn, kind='receipt', original_name='Generated.jpg', storage_ref='generated',
+                sha256='f' * 64, mime_type='image/jpeg',
+            )
+            repo_documents.record_extraction_failure(conn, doc, reason='generated', attempts=3)
+        # Keep the old controller through this fresh navigation and real POST.
+        tab.call('Page.navigate', url=origin + '/processing')
+        tab.until('document.readyState === "complete" && !!document.querySelector(".failed button")')
+        assert tab.evaluate('!!navigator.serviceWorker.controller')
+        assert tab.evaluate('caches.keys()') == ['finn-nancy-legacy']
+        assert tab.evaluate('document.querySelector(".failed button").getAttribute("hx-swap")') == 'none'
+        tab.click('document.querySelector(".failed button")')
+        tab.until('!document.querySelector(".htmx-request")')
+        with engine.read_conn(app_env) as conn:
+            saved = repo_documents.get_document(conn, doc)
+            assert saved is not None and saved['status'] == 'staged'
+        tab.until('!!document.querySelector("#server-document-list .doc-status[hx-trigger^=every]")')
+        assert not tab.evaluate('!!window.legacyOutbox || !!document.querySelector(".failed")')
+        script = tab.evaluate("document.querySelector('script[src*=\"capture-outbox.js\"]').src")
+        assert any(e['method'] == 'Network.responseReceived' and e['params']['type'] == 'Script'
+                   and e['params']['response']['url'] == script and e['params']['response']['fromServiceWorker']
+                   for e in tab.events)
+        assert tab.evaluate(f'fetch("{script}").then(r => r.text())') == current
+        assert tab.evaluate(f'caches.match("{path}").then(r => r.text())') == old
+
+        legacy_assets.clear()
+        tab.evaluate('window.oldWorker = navigator.serviceWorker.controller; navigator.serviceWorker.ready.then(r => r.update());')
+        tab.until('navigator.serviceWorker.controller !== oldWorker && navigator.serviceWorker.controller?.state === "activated"')
+        assert tab.evaluate('caches.keys()') == ['finn-nancy-' + static_assets_version(STATIC_DIR)]
+        assert tab.evaluate(f'caches.match("{script}").then(r => r.text())') == current
+        _open_cached(tab, origin, '/upload')
+        tab.until('!!document.querySelector("[data-capture-picker][data-show-when-bound]:not([hidden])")')
+        assert tab.evaluate("document.querySelector('script[src*=\"capture-outbox.js\"]').src") == script
+
+
+@pytest.mark.parametrize('retire_button', [False, True])
+def test_retry_refreshes_the_entire_run_and_resumes_one_poller(uploads, app_env, tmp_path, retire_button):
+    from app.db import engine, repo_documents, repo_import_runs
+
+    origin, _ = uploads
+    with engine.write_tx(app_env) as conn:
+        run = repo_import_runs.create(conn)
+        for index, status in enumerate(('staged' if retire_button else 'processed', 'staged')):
+            doc = repo_documents.insert_source_document(
+                conn, kind='statement', original_name=f'Synthetic {index}.pdf',
+                storage_ref=f'generated-{index}', sha256=f'{index + 100:064x}',
+                mime_type='application/pdf', status=status,
+            )
+            conn.execute('UPDATE source_documents SET import_run_id=? WHERE id=?', (run, doc))
+            if index == 0:
+                sibling = doc
+        repo_documents.record_extraction_failure(conn, doc, reason='generated', attempts=3)
+    with _browser(tmp_path) as tab:
+        tab.call('Emulation.setDeviceMetricsOverride', width=1280, height=900, mobile=False, deviceScaleFactor=1)
+        tab.call('Page.navigate', url=f'{origin}/imports/runs/{run}')
+        tab.until('document.readyState === "complete" && !!document.querySelector("#run-status button")')
+        assert tab.evaluate('document.querySelectorAll("[hx-trigger^=every]").length') == int(retire_button)
+        if retire_button:
+            tab.call('Fetch.enable', patterns=[{'urlPattern': f'{origin}/documents/{doc}/retry'}])
+            tab.evaluate('window.oldRun = document.getElementById("run-status"); true')
+        tab.click('document.querySelector("#run-status button")')
+        if retire_button:
+            # The last poll settles the sibling and retires the button while
+            # its POST is in flight. The new rollup has stopped polling.
+            tab.until('!!oldRun.querySelector("button[aria-busy=true]")')
+            with engine.write_tx(app_env) as conn:
+                conn.execute("UPDATE source_documents SET status='processed' WHERE id=?", (sibling,))
+            tab.until('!oldRun.isConnected && !document.querySelector("[hx-trigger^=every]")')
+            request, = [e['params'] for e in tab.events if e['method'] == 'Fetch.requestPaused']
+            assert request['request']['method'] == 'POST'
+            tab.call('Fetch.continueRequest', requestId=request['requestId'])
+        tab.until('!document.querySelector("#run-status button")')
+        assert tab.evaluate('document.querySelector("#run-status .settled strong")?.innerText') == 'Synthetic 0.pdf'
+        assert tab.evaluate('document.querySelector("#run-status .working strong")?.innerText') == 'Synthetic 1.pdf'
+        assert tab.evaluate('[...document.querySelectorAll("[hx-trigger^=every]")].map(e => e.getAttribute("hx-get"))') == [
+            f'/imports/runs/{run}/status'
+        ]
+        assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted]")')
+        with engine.write_tx(app_env) as conn:
+            assert conn.execute('SELECT status FROM source_documents WHERE id=?', (doc,)).fetchone()[0] == 'staged'
+            conn.execute("UPDATE source_documents SET status='processed' WHERE id=?", (doc,))
+        tab.until('document.querySelectorAll("#run-status .settled").length === 2')
+        assert not tab.evaluate('!!document.querySelector("[hx-trigger^=every]")')
+        tab.sample('run-settled')
+
+
+def test_statement_mapping_changes_eligibility_during_motion(uploads, tmp_path):
+    origin, _ = uploads
+    with _browser(tmp_path) as tab:
+        tab.call('Emulation.setDeviceMetricsOverride', width=390, height=844, mobile=True, deviceScaleFactor=1)
+        tab.call('Page.navigate', url=origin + '/review/import')
+        tab.until('document.readyState === "complete" && !!document.querySelector("[data-structured-import-format]")')
+        tab.sample('statement-entry')
+        tab.evaluate('''window.mapping = document.querySelector("[data-structured-import-format]");
+            window.changeMapping = kind => {
+              mapping.value = kind;
+              mapping.dispatchEvent(new Event("change", {bubbles:true}));
+              const data = new FormData(mapping.form);
+              return [data.has("amount_column"), data.has("closing_balance"),
+                      mapping.form.getAnimations().some(a => a.id === "fn-presence")];
+            }; true''')
+        assert tab.evaluate('changeMapping("ofx")') == [False, True, True]
+        assert tab.evaluate('changeMapping("mapped_csv")')[:2] == [True, True]
+        tab.call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-reduced-motion', 'value': 'reduce'}])
+        assert tab.evaluate('changeMapping("ofx")') == [False, True, False]
+        assert tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert tab.evaluate('changeMapping("mapped_csv")') == [True, True, False]
+        statement = tmp_path / 'Synthetic.csv'
+        statement.write_bytes(
+            b'date,description,amount,currency,pending,fitid\n'
+            b'2026-06-10,Synthetic,-10.00,CAD,posted,generated-1\n'
+        )
+        root = tab.call('DOM.getDocument')['root']['nodeId']
+        field = tab.call('DOM.querySelector', nodeId=root, selector='main [name=file]')['nodeId']
+        tab.call('DOM.setFileInputFiles', nodeId=field, files=[str(statement)])
+        tab.evaluate('''Object.entries({account_id:'3', currency_column:'currency', pending_column:'pending',
+          fitid_column:'fitid', period_start_on:'2026-06-01', period_end_on:'2026-06-30',
+          statement_issued_on:'2026-07-01', opening_balance:'100.00', closing_balance:'90.00'
+        }).forEach(([key,value]) => mapping.form.elements[key].value = value)''')
+        tab.click('mapping.form.querySelector("button")')
+        tab.until('!!document.querySelector("[name=expected_revision]")')
+        assert tab.evaluate('document.querySelector(".fn-table-wrap .fn-money").textContent') == '-$10.00'
+        assert tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        tab.sample('statement-preview')
+        tab.click('document.querySelector("[name=expected_revision]").form.querySelector("button")')
+        tab.until('document.querySelector("#workspace-content .fn-status")?.innerText.trim() === "confirmed"')
+        assert not tab.evaluate('!!document.querySelector("[name=expected_revision]")')
+        assert 'Rows staged.' in tab.evaluate('document.querySelector("main [role=status]").innerText')
+
+@pytest.mark.parametrize('lose_reply', [False, True])
+def test_processing_retry_keeps_source_and_stops_when_file_is_gone(uploads, app_env, tmp_path, lose_reply):
+    from app.db import engine, repo_documents
+    from app.web.processing import file_key
+
+    origin, _ = uploads
+    with engine.write_tx(app_env) as conn:
+        doc = repo_documents.insert_source_document(
+            conn, kind='receipt', original_name='Synthetic.jpg', storage_ref='generated',
+            sha256='f' * 64, mime_type='image/jpeg',
+        )
+        repo_documents.record_extraction_failure(conn, doc, reason='generated', attempts=3)
+        source = file_key(repo_documents.processing_document(conn, doc))
+    url = f'{origin}/processing?file_id={doc}&source={source}#returned-file'
+    with _browser(tmp_path) as tab:
+        tab.call('Page.navigate', url=url)
+        tab.until('document.readyState === "complete" && !!document.querySelector("#returned-file button")')
+        tab.evaluate('window.selectedFile = document.querySelector("#returned-file"); true')
+        if lose_reply:
+            tab.call('Network.enable')
+            tab.call('Network.setBlockedURLs', urls=[f'{origin}/processing/{doc}/status*'])
+            tab.call('Fetch.enable', patterns=[{
+                'urlPattern': f'{origin}/documents/{doc}/retry', 'requestStage': 'Response',
+            }])
+        tab.click('selectedFile.querySelector("button")')
+        if lose_reply:
+            for _ in range(100):
+                tab.evaluate('true')
+                if any(e['method'] == 'Fetch.requestPaused' for e in tab.events):
+                    break
+                time.sleep(.05)
+            request, = [e['params'] for e in tab.events if e['method'] == 'Fetch.requestPaused']
+            assert request['responseStatusCode'] == 200
+            tab.call('Fetch.failRequest', requestId=request['requestId'], errorReason='Failed')
+            tab.until('selectedFile.querySelector("[role=alert]")?.innerText.includes("Reload this page")')
+            assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted]")')
+            tab.call('Network.setBlockedURLs', urls=[])
+            tab.call('Page.reload', ignoreCache=True)
+            tab.until('document.readyState === "complete" && !!document.querySelector("#returned-file [hx-trigger^=every]")')
+            tab.evaluate('window.selectedFile = document.querySelector("#returned-file"); true')
+            assert sum(e['method'] == 'Fetch.requestPaused' for e in tab.events) == 1
+        tab.until('!!document.querySelector("#returned-file [hx-trigger^=every]")')
+        assert tab.evaluate('selectedFile === document.querySelector("#returned-file")')
+        assert tab.evaluate('location.href') == url
+        assert tab.evaluate('selectedFile.querySelector(".doc-status").getAttribute("hx-get")') == (
+            f'/processing/{doc}/status?source={source}'
+        )
+        assert not tab.evaluate('!!document.querySelector("[data-fn-motion=accepted]")')
+        with engine.write_tx(app_env) as conn:
+            conn.execute("UPDATE source_documents SET storage_ref='replacement' WHERE id=?", (doc,))
+        tab.until('selectedFile.innerText.includes("File no longer available")')
+        assert not tab.evaluate('!!selectedFile.querySelector("[hx-trigger]")')

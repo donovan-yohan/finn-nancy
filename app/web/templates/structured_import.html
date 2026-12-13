@@ -3,77 +3,75 @@
 <link rel="stylesheet" href="/static/foundation/capture.css">
 {% endblock %}
 {% block title %}Statement import · Finn Nancy{% endblock %}
+{% from "foundation_macros.html" import page_header, table_region, exact_money %}
 {% block content %}
-<header class="fn-page-head">
-  <div>
-    {% if processing_back %}<h1 id="selected-file" tabindex="-1">{{ import_context.source_name }}</h1>
-    <a class="fn-capture-link" href="{{ processing_back }}">Back to Processing</a>
-    {% else %}<h1>Import statement rows</h1>{% endif %}
-  </div>
+{% set heading = {'id': 'selected-file', 'tabindex': '-1'} if processing_back else {} %}
+{% call page_header(import_context.source_name if processing_back else 'Import statement rows', heading_attrs=heading) %}
   <nav class="fn-actions" aria-label="Statement workflow">
+    {% if processing_back %}<a class="fn-link-finn" href="{{ processing_back }}">Back to Processing</a>{% endif %}
     <a class="btn btn-outline-secondary" href="/review">Review queue</a>
     <a class="btn btn-outline-secondary" href="/recon">Reconciliation</a>
   </nav>
-</header>
+{% endcall %}
 
-<div class="fn-capture-stack">
+<div class="fn-stack">
   {% if capture_read_only %}
-  <p class="fn-capture-notice">You can view existing imports in read-only mode.</p>
+  <p class="fn-feedback" data-kind="notice">You can view existing imports in read-only mode.</p>
   {% endif %}
   {% if notice %}
-  <p class="fn-capture-notice" role="status">{{ notice }}</p>
+  <p class="fn-feedback" data-kind="notice" role="status">{{ notice }}</p>
   {% endif %}
 
   {% if imported %}
-  <section class="fn-capture-section" aria-labelledby="import-preview-title">
-    <div class="fn-capture-section-head">
+  <section class="fn-section fn-stack" aria-labelledby="import-preview-title">
+    <div class="fn-section-head">
       <div>
-        <p class="fn-capture-meta">Immutable preview · revision {{ imported.revision }}</p>
+        <p class="form-text">Immutable preview · revision {{ imported.revision }}</p>
         <h2 id="import-preview-title">{{ imported.adapter_id | replace('_', ' ') }}</h2>
       </div>
-      <span class="fn-capture-state is-{{ imported.status }}">
+      <span class="fn-status"{% if imported.status == 'needs_review' %} data-kind="warning"{% endif %}>
         {{ imported.status | replace('_', ' ') }}
       </span>
     </div>
     {% if import_context %}
-    <div class="fn-capture-context" aria-label="Statement confirmation context"
+    <dl class="fn-definition fn-capture-context" aria-label="Statement confirmation context"
          data-import-confirmation-context>
       <div>
-        <span class="fn-capture-meta">Statement file</span>
-        <strong>{{ import_context.source_name }}</strong>
+        <dt>Statement file</dt>
+        <dd>{{ import_context.source_name }}</dd>
       </div>
       <div>
-        <span class="fn-capture-meta">Ledger account</span>
-        <strong>{{ import_context.account_name }}</strong>
+        <dt>Ledger account</dt>
+        <dd>{{ import_context.account_name }}</dd>
       </div>
       <div>
-        <span class="fn-capture-meta">Format</span>
-        <strong>{{ imported.adapter_id | replace('_', ' ') }}</strong>
+        <dt>Format</dt>
+        <dd>{{ imported.adapter_id | replace('_', ' ') }}</dd>
       </div>
       <div>
-        <span class="fn-capture-meta">Statement period</span>
-        <strong>{{ imported.period_start_on or '?' }} to {{ imported.period_end_on or '?' }}</strong>
+        <dt>Statement period</dt>
+        <dd>{{ imported.period_start_on or '?' }} to {{ imported.period_end_on or '?' }}</dd>
       </div>
-    </div>
+    </dl>
     {% endif %}
     <p class="fn-muted">
       {{ imported.row_count }} parsed row{{ 's' if imported.row_count != 1 else '' }}
       · {{ imported.currency or 'currency unresolved' }}
       · adapter {{ imported.adapter_version }}
     </p>
-    <p>
-      <a class="fn-capture-link" href="/review/doc/{{ imported.source_document_id }}/file"
+    <div class="fn-actions">
+      <a class="fn-link-finn" href="/review/doc/{{ imported.source_document_id }}/file"
          target="_blank" rel="noopener">Open immutable original</a>
       {% if imported.statement_review_id %}
-      · <a class="fn-capture-link"
+      <a class="fn-link-finn"
            href="/review/statement/{{ imported.source_document_id }}">Open statement review</a>
       {% endif %}
-    </p>
+    </div>
 
     {% if diagnostics %}
-    <div class="fn-capture-diagnostics" aria-label="Import diagnostics">
+    <div class="fn-stack" aria-label="Import diagnostics">
       {% for diagnostic in diagnostics %}
-      <span class="fn-capture-diagnostic fn-capture-warning">
+      <span class="fn-feedback" data-kind="error">
         {{ diagnostic.code | replace('_', ' ') }}
         {% if diagnostic.row_number %}· row {{ diagnostic.row_number }}{% endif %}
         {% if diagnostic.field %}· {{ diagnostic.field }}{% endif %}
@@ -83,19 +81,19 @@
     </div>
     {% endif %}
     {% if review_reasons %}
-    <div class="fn-capture-diagnostics" aria-label="Review reasons">
+    <div class="fn-stack" aria-label="Review reasons">
       {% for reason in review_reasons %}
-      <span class="fn-capture-diagnostic">{{ reason | replace('_', ' ') }}</span>
+      <span class="fn-feedback" data-kind="warning">{{ reason | replace('_', ' ') }}</span>
       {% endfor %}
     </div>
     {% endif %}
 
     {% if parsed %}
-    <p class="fn-capture-meta">Parsed statement rows<span class="fn-capture-scroll-hint">. Scroll to compare all columns.</span></p>
-    <div class="fn-capture-table" tabindex="0" role="region" aria-label="Parsed statement rows">
+    <p class="form-text">Parsed statement rows<span class="fn-capture-scroll-hint">. Scroll to compare all columns.</span></p>
+    {% call table_region("Parsed statement rows") %}
       <table class="table">
         <caption class="visually-hidden">Parsed statement rows</caption>
-        <thead>
+        <thead class="text-nowrap">
           <tr>
             <th scope="col">Source row</th>
             <th scope="col">Date</th>
@@ -109,32 +107,32 @@
           {% for row in parsed.rows %}
           <tr>
             <td>{{ row.source_row_number }}</td>
-            <td>{{ row.posted_on }}</td>
+            <td class="text-nowrap">{{ row.posted_on }}</td>
             <td>{{ row.description }}</td>
-            <td class="text-end fn-capture-money">{{ row.amount_cents | money }}</td>
+            <td class="text-end fn-money">{{ exact_money(row.amount_cents) }}</td>
             <td>{{ row.currency }}</td>
             <td>{{ 'pending' if row.is_pending else 'posted' }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
     {% endif %}
 
     {% if not capture_read_only and imported.status in ['preview_ready', 'needs_review']
           and parsed and not imported.evaluated_at %}
-    <form method="post" action="/review/import/{{ imported.id }}/confirm">
+    <form class="fn-editor" method="post" action="/review/import/{{ imported.id }}/confirm">
       <input type="hidden" name="expected_revision" value="{{ imported.revision }}">
       <p class="fn-muted">
         Confirmation re-reads and verifies the original, checks the full row
         multiset for overlap, then stages every row or none.
       </p>
-      <button class="btn btn-primary" type="submit">
+      <button class="btn btn-finn" type="submit">
         {{ 'Record evidence for review' if review_reasons else 'Confirm and stage all rows' }}
       </button>
     </form>
     {% elif imported.status == 'needs_review' %}
-    <p class="fn-capture-notice fn-capture-warning">
+    <p class="fn-feedback" data-kind="error">
       Confirmation is fail-closed for malformed, mixed-currency, foreign-currency,
       account-conflict, and partial-overlap imports. No rows were staged.
     </p>
@@ -143,33 +141,29 @@
   {% endif %}
 
   {% if not capture_read_only %}
-  <section class="fn-capture-section" aria-labelledby="new-import-title">
-    <div class="fn-capture-section-head">
-      <div>
-        <h2 id="new-import-title">Choose source and mapping</h2>
-      </div>
-    </div>
-    <p class="fn-capture-intro fn-muted">Desktop month-end tool. Preview a mapped CSV or OFX/QFX file before staging rows for reconciliation. This path does not call a language model.</p>
+  <section class="fn-section fn-stack" aria-labelledby="new-import-title">
+    <h2 id="new-import-title">Choose source and mapping</h2>
+    <p class="fn-prose fn-muted">Desktop month-end tool. Preview a mapped CSV or OFX/QFX file before staging rows for reconciliation. This path does not call a language model.</p>
     {% if not accounts %}
-    <p class="fn-capture-notice">No active ledger accounts. <a href="/manage">Add an account</a> before creating a preview.</p>
+    <p class="fn-feedback" data-kind="notice">No active ledger accounts. <a href="/manage">Add an account</a> before creating a preview.</p>
     {% endif %}
     {% if form_error %}
-    <div class="fn-capture-notice fn-capture-warning" role="alert" id="import-form-error" tabindex="-1">
+    <div class="fn-feedback" data-kind="error" role="alert" id="import-form-error" tabindex="-1">
       <strong>Preview not created.</strong>
       {{ form_error }}
       No rows were staged.
     </div>
     {% endif %}
     <form method="post" action="/review/import/preview"
-          enctype="multipart/form-data" class="statement-form-grid fn-capture-editor"
+          enctype="multipart/form-data" class="fn-form-grid statement-form-grid fn-editor"
           {% if form_error %}aria-describedby="import-form-error"{% endif %}>
-      <label class="statement-form-wide form-label">
-        <span>Statement file</span>
+      <label class="statement-form-wide fn-field">
+        <span class="form-label">Statement file</span>
         <input class="form-control" type="file" name="file" accept=".csv,.ofx,.qfx,text/csv,application/x-ofx"
                required>
       </label>
-      <label class="form-label">
-        <span>Format</span>
+      <label class="fn-field">
+        <span class="form-label">Format</span>
         <select class="form-select" name="adapter_kind" required data-structured-import-format>
           <option value="mapped_csv"
                   {% if form_values.get('adapter_kind') == 'mapped_csv' %}selected{% endif %}>
@@ -181,8 +175,8 @@
           </option>
         </select>
       </label>
-      <label class="form-label">
-        <span>Ledger account</span>
+      <label class="fn-field">
+        <span class="form-label">Ledger account</span>
         <select class="form-select" name="account_id" required>
           <option value="">Select account</option>
           {% for account in accounts %}
@@ -194,51 +188,51 @@
         </select>
       </label>
 
-      <fieldset class="statement-form-wide statement-csv-fields"
+      <fieldset class="statement-form-wide statement-csv-fields fn-stack"
                 data-csv-mapping-fields>
-        <legend class="fn-capture-meta">CSV v1 explicit mapping</legend>
+        <legend class="form-text">CSV v1 explicit mapping</legend>
         <p class="fn-muted">
           Column names are exact and never guessed. For debit/credit exports,
           clear “signed amount” and fill both debit and credit.
         </p>
-        <div class="statement-form-grid">
-          <label class="form-label"><span>Date column</span>
+        <div class="fn-form-grid statement-form-grid">
+          <label class="fn-field"><span class="form-label">Date column</span>
             <input class="form-control" type="text" name="date_column"
                    value="{{ form_values.get('date_column') }}">
           </label>
-          <label class="form-label"><span>Description column</span>
+          <label class="fn-field"><span class="form-label">Description column</span>
             <input class="form-control" type="text" name="description_column"
                    value="{{ form_values.get('description_column') }}">
           </label>
-          <label class="form-label"><span>Signed amount column</span>
+          <label class="fn-field"><span class="form-label">Signed amount column</span>
             <input class="form-control" type="text" name="amount_column"
                    value="{{ form_values.get('amount_column') }}">
           </label>
-          <label class="form-label"><span>Debit column</span>
+          <label class="fn-field"><span class="form-label">Debit column</span>
             <input class="form-control" type="text" name="debit_column"
                    value="{{ form_values.get('debit_column') }}">
           </label>
-          <label class="form-label"><span>Credit column</span>
+          <label class="fn-field"><span class="form-label">Credit column</span>
             <input class="form-control" type="text" name="credit_column"
                    value="{{ form_values.get('credit_column') }}">
           </label>
-          <label class="form-label"><span>Running balance column</span>
+          <label class="fn-field"><span class="form-label">Running balance column</span>
             <input class="form-control" type="text" name="balance_column"
                    value="{{ form_values.get('balance_column') }}">
           </label>
-          <label class="form-label"><span>Currency column</span>
+          <label class="fn-field"><span class="form-label">Currency column</span>
             <input class="form-control" type="text" name="currency_column"
                    value="{{ form_values.get('currency_column') }}">
           </label>
-          <label class="form-label"><span>Pending column</span>
+          <label class="fn-field"><span class="form-label">Pending column</span>
             <input class="form-control" type="text" name="pending_column"
                    value="{{ form_values.get('pending_column') }}">
           </label>
-          <label class="form-label"><span>Provider transaction ID column</span>
+          <label class="fn-field"><span class="form-label">Provider transaction ID column</span>
             <input class="form-control" type="text" name="fitid_column"
                    value="{{ form_values.get('fitid_column') }}">
           </label>
-          <label class="form-label"><span>Date format</span>
+          <label class="fn-field"><span class="form-label">Date format</span>
             <select class="form-select" name="date_format">
               <option value="%Y-%m-%d"
                       {% if form_values.get('date_format') == '%Y-%m-%d' %}selected{% endif %}>
@@ -258,7 +252,7 @@
               </option>
             </select>
           </label>
-          <label class="form-label"><span>Delimiter</span>
+          <label class="fn-field"><span class="form-label">Delimiter</span>
             <select class="form-select" name="delimiter">
               <option value=","
                       {% if form_values.get('delimiter') == ',' %}selected{% endif %}>
@@ -278,7 +272,7 @@
               </option>
             </select>
           </label>
-          <label class="form-label"><span>Default currency</span>
+          <label class="fn-field"><span class="form-label">Default currency</span>
             <input class="form-control" type="text" name="default_currency"
                    value="{{ form_values.get('default_currency') }}" maxlength="3">
           </label>
@@ -286,34 +280,34 @@
       </fieldset>
 
       <div class="statement-form-wide">
-        <p class="fn-capture-meta">Optional statement-level evidence</p>
+        <p class="form-text">Optional statement-level evidence</p>
         <p class="fn-muted">
           Add values the export does not contain. They remain versioned with this
           preview and can be audited in statement review.
         </p>
       </div>
-      <label class="form-label"><span>Period starts</span>
+      <label class="fn-field"><span class="form-label">Period starts</span>
         <input class="form-control" type="date" name="period_start_on"
                value="{{ form_values.get('period_start_on') }}">
       </label>
-      <label class="form-label"><span>Period closes</span>
+      <label class="fn-field"><span class="form-label">Period closes</span>
         <input class="form-control" type="date" name="period_end_on"
                value="{{ form_values.get('period_end_on') }}">
       </label>
-      <label class="form-label"><span>Statement issued</span>
+      <label class="fn-field"><span class="form-label">Statement issued</span>
         <input class="form-control" type="date" name="statement_issued_on"
                value="{{ form_values.get('statement_issued_on') }}">
       </label>
-      <label class="form-label"><span>Opening balance</span>
+      <label class="fn-field"><span class="form-label">Opening balance</span>
         <input class="form-control" type="text" name="opening_balance" inputmode="decimal"
                value="{{ form_values.get('opening_balance') }}">
       </label>
-      <label class="form-label"><span>Closing balance</span>
+      <label class="fn-field"><span class="form-label">Closing balance</span>
         <input class="form-control" type="text" name="closing_balance" inputmode="decimal"
                value="{{ form_values.get('closing_balance') }}">
       </label>
       <div class="statement-form-wide">
-        <button class="btn btn-primary" type="submit">Create deterministic preview</button>
+        <button class="btn btn-finn" type="submit">Create deterministic preview</button>
       </div>
     </form>
   </section>
@@ -329,7 +323,7 @@
       control.disabled = !enabled;
     });
   };
-  format.addEventListener("change", syncCsvFields);
+  format.addEventListener("change", () => window.fnMotion.change(format.form, syncCsvFields));
   syncCsvFields();
 })();
 </script>

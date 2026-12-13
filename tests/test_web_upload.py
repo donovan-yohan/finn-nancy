@@ -51,7 +51,7 @@ def test_upload_page_renders_durable_accessible_capture(app_env):
     assert all(button.get("type") == "button" for button in parser.capture_buttons)
     assert parser.capture_forms == [
         {
-            "class": "capture-page-form",
+            "class": "fn-stack capture-page-form",
             "action": "/upload",
             "method": "post",
             "enctype": "multipart/form-data",
@@ -86,7 +86,7 @@ def test_read_only_disables_new_pickers_but_keeps_outbox_and_status(app_env, mon
                 assert 'href="/processing"' in page.text
             if path == "/processing":
                 assert 'id="capture-center"' in page.text
-                assert ('<a class="btn btn-primary" href="/upload">' in page.text) == (not read_only)
+                assert ('<a class="btn btn-finn" href="/upload">' in page.text) == (not read_only)
 
 
 def test_read_only_capture_writes_wait_for_writable_mode(app_env, monkeypatch, make_jpeg):

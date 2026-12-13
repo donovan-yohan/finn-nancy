@@ -3,18 +3,18 @@
 <link rel="stylesheet" href="/static/foundation/capture.css">
 {% endblock %}
 {% block title %}Import run · Finn Nancy{% endblock %}
+{% from "foundation_macros.html" import page_header %}
 {% block content %}
-<header class="fn-page-head">
-  <div>
-    <h1>Import run · {{ rollup.total }} file{{ '' if rollup.total == 1 else 's' }}</h1>
-    <p class="fn-capture-meta">Started {{ run.created_at }}.</p>
-  </div>
+{% set title = 'Import run · ' ~ rollup.total ~ ' file' ~ ('' if rollup.total == 1 else 's') %}
+{% call page_header(title, description='Started ' ~ run.created_at ~ '.') %}
   <nav class="fn-actions" aria-label="Import workflow">
-    <a class="btn btn-outline-secondary" href="/upload">Upload more</a>
+    {% if not capture_read_only %}<a class="btn btn-outline-secondary" href="/upload">Upload more</a>{% endif %}
     <a class="btn btn-outline-secondary" href="/review">Review queue</a>
     <a class="btn btn-outline-secondary" href="/recon">Reconcile</a>
   </nav>
-</header>
+{% endcall %}
 
-{% include "_import_run_status.html" %}
+<div class="fn-stack">
+  {% include "_import_run_status.html" %}
+</div>
 {% endblock %}

@@ -1,13 +1,13 @@
 {# One poller for the whole run. poll_seconds is 0 once nothing is in flight,
    which removes the hx-trigger entirely so the page stops asking. #}
 <div id="run-status" class="fn-capture-run"
+     hx-swap="outerHTML"
      {% if rollup.poll_seconds %}
      hx-get="/imports/runs/{{ rollup.run_id }}/status"
      hx-trigger="every {{ rollup.poll_seconds }}s"
-     hx-swap="outerHTML"
      {% endif %}>
 
-  <p class="run-counts">
+  <p class="fn-actions run-counts">
     <span><strong>{{ rollup.settled }}</strong> imported</span>
     <span><strong>{{ rollup.needs_you }}</strong> need you</span>
     <span><strong>{{ rollup.working }}</strong> still working</span>
@@ -20,10 +20,10 @@
   {% endif %}
 
   {% if rollup.attention_documents %}
-    <h2 class="run-heading">Needs you <span class="fn-muted">{{ rollup.needs_you }}</span></h2>
+    <h2 class="fn-section-head run-heading">Needs you <span class="fn-muted">{{ rollup.needs_you }}</span></h2>
     {% for doc in rollup.attention_documents %}
       <div class="run-item attention">
-        <div class="run-item-copy">
+        <div class="capture-status-copy">
           <strong>{{ doc.original_name }}</strong>
           {% if doc.failure %}
           <span class="fn-muted">Couldn't read this file after
@@ -34,11 +34,12 @@
           {% endif %}
         </div>
         <div class="fn-actions">
-          {% if doc.failure %}
-          <button class="btn btn-outline-secondary"
+          {% if doc.failure and not web_capture_read_only() %}
+          <button class="btn btn-outline-secondary" id="retry-document-{{ doc.id }}"
                   hx-post="/documents/{{ doc.id }}/retry"
                   hx-target="#run-status"
-                  hx-swap="outerHTML">Try again</button>
+                  hx-swap="none"
+                  data-retry-status="/imports/runs/{{ rollup.run_id }}/status">Try again</button>
           {% endif %}
           {% if doc.is_pdf %}
           <a class="btn btn-outline-secondary" href="/review/pdf/{{ doc.id }}">Check against the source</a>
@@ -51,10 +52,10 @@
   {% endif %}
 
   {% if rollup.settled %}
-    <h2 class="run-heading">Imported <span class="fn-muted">{{ rollup.settled }}</span></h2>
+    <h2 class="fn-section-head run-heading">Imported <span class="fn-muted">{{ rollup.settled }}</span></h2>
     {% for doc in rollup.documents if not doc.needs_you and not doc.is_working %}
       <div class="run-item settled">
-        <div class="run-item-copy">
+        <div class="capture-status-copy">
           <strong>{{ doc.original_name }}</strong>
           <span class="fn-muted">{{ doc.status }}</span>
         </div>
@@ -64,10 +65,10 @@
   {% endif %}
 
   {% if rollup.working %}
-    <h2 class="run-heading">Still working <span class="fn-muted">{{ rollup.working }}</span></h2>
+    <h2 class="fn-section-head run-heading">Still working <span class="fn-muted">{{ rollup.working }}</span></h2>
     {% for doc in rollup.documents if doc.is_working %}
       <div class="run-item working">
-        <div class="run-item-copy">
+        <div class="capture-status-copy">
           <strong>{{ doc.original_name }}</strong>
           <span class="fn-muted">Reading it now</span>
         </div>
@@ -76,6 +77,6 @@
   {% endif %}
 
   {% if not rollup.total %}
-    <p class="fn-capture-empty fn-muted">This run has no documents.</p>
+    <p class="fn-state fn-muted">This run has no documents.</p>
   {% endif %}
 </div>

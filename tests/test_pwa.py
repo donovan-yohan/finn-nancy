@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from html.parser import HTMLParser
@@ -45,7 +46,11 @@ def test_base_page_uses_same_origin_assets(sample_db, monkeypatch):
     parser.feed(body)
     assert "/static/htmx.min.js" in parser.script_srcs
     assert "/static/capture-store.js" in parser.script_srcs
-    assert "/static/capture-outbox.js" in parser.script_srcs
+    # The installed predecessor serves the unversioned script cache-first.
+    digest = hashlib.sha256((STATIC_DIR / "capture-outbox.js").read_bytes()).hexdigest()[:12]
+    outbox = f"/static/capture-outbox.js?v={digest}"
+    assert [url for url in parser.script_srcs if url.startswith("/static/capture-outbox.js")] == [outbox]
+    assert f'"{outbox}"' in client.get("/sw.js").text
     for asset_url in parser.script_srcs + parser.link_hrefs:
         assert "https://" not in asset_url
 
