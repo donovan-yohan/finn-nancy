@@ -2,10 +2,11 @@
 
 Choose the task you want to try. Use a separate synthetic workspace for demonstrations; keep real financial data and credentials out of recordings.
 
-The screenshots are existing captures from the fictional June 2026 `household-v1` sandbox. Captions describe what was captured; steps use current app labels. See the [media catalog](MEDIA.md) to start the seeded sandbox or replay the receipt match. Importing new files, changing plans, and connecting a bank are not part of that replay.
+The [setup demo](../README.md#short-demos) starts with an empty ledger. The other examples use the fictional June 2026 `household-v1` sandbox. See the [media catalog](MEDIA.md) to start the sandbox or replay the receipt match. The replay does not import files, change plans, or connect a bank.
 
 | Flow | Outcome |
 | --- | --- |
+| [Household setup](#household-setup) | Pick up manual work with a trusted agent or continue on your own |
 | Receipt → Processing | Know which originals are still device-owned and which are Saved |
 | Statement → reconciliation | Link evidence to one expense instead of booking it twice |
 | Household → optional bank | Separate member identity, bank access, ownership, and inclusion |
@@ -13,6 +14,17 @@ The screenshots are existing captures from the fictional June 2026 `household-v1
 | Categories → Budget and Goals | Review classifications before using them for planning |
 
 For a new real workspace, follow [getting started](GETTING_STARTED.md); do not load sample data into a household ledger.
+
+<details id="household-setup">
+<summary>Start with your agent or set up manually</summary>
+
+1. On a new **Home** screen, choose **Use my agent**. For an existing household, open **More → Setup**. Check the period.
+2. Review the agent’s access. Give [each trusted client its own private configuration](API_CLIENT_ACCESS.md#credential-lifecycle). Use **Copy instructions** to share the request, never the key.
+3. Ask your agent to check access, then agree on what it may inspect. Ask what’s missing for that month. Approve changes one at a time.
+4. To take over, choose **Set up manually**. In **Manage**, check existing accounts before adding one. You can also start here without an agent.
+5. Check the saved account in **Accounts**. Choose **Return to setup** beside the month you started with. Check the active account count and any missing statement policies. If you hand back to your agent, have it check the exact saved account before continuing. Neither a bank connection nor a completed monthly close is required to record a transaction.
+
+</details>
 
 <details id="receipt-capture">
 <summary>Save a receipt and recover a pending upload</summary>
@@ -75,7 +87,7 @@ In `household-v1`, go straight to **More → Reconcile** for June 2026 and revie
 
 ![Open June 2026 period statement shows income, money out, external cash movement, and four accounts excluded from liquid position.](media/period-statement.png)
 
-*The open report shows CAD 7,900.00 income, CAD 2,441.47 net money out, and CAD 5,458.53 external cash movement. All four accounts lack stated as-of balances and are excluded from verified liquid position: the zero included subtotal is not a zero household balance. Close remains blocked.*
+*The open report shows CAD 7,900.00 income, CAD 2,441.47 net money out, and CAD 5,458.53 external cash movement. All four accounts lack stated balances for the reporting dates. Opening and closing balances both show “No verified cash total.” Close remains blocked.*
 
 1. In **Activity**, use **Filters** and expand a transaction to inspect its evidence.
 2. Open **More → Statements**, choose the **Reporting month** and **Statement scope**, and follow totals to **Exact evidence** and **Contribution rows**.

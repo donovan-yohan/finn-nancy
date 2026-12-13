@@ -11,8 +11,8 @@ This guide covers the canonical **Production** connection in Connections, not th
 - Free Trial is available to new **US/Canada teams created on or after April 15, 2026**.
 - A Trial team can create **10 Production Items over its lifetime**. Removing an Item does not restore a slot; after ten creations, more require a paid plan.
 - An **Item is a login at a financial institution**, not an individual account. One login can cover chequing and savings accounts. Separate household logins can consume separate Items. See [Plaid's Item explanation](https://plaid.com/docs/quickstart/#create-your-first-item).
-- **Transactions**, including Transactions Refresh, is among the Trial products. Finn Nancy requests Transactions, not every available product.
-- On a paid plan, Transactions is a [monthly subscription per Item](https://plaid.com/docs/account/billing/#subscription-fee) while its access token is valid. Upgrading starts charges for existing Trial Items with Transactions. You retain Production access only to products explicitly requested in the Production application.
+- Trial includes **Transactions** and **Transactions Refresh**. Finn Nancy requests Transactions and syncs available data. It does not call [Transactions Refresh](https://plaid.com/docs/transactions/), a separate paid per-request add-on outside Trial.
+- Upgrading starts charges for existing Trial Items with Transactions. Under Plaid's [standard subscription model](https://plaid.com/docs/account/billing/#subscription-fee), you pay monthly per Item while its access token is valid, even if you stop syncing. Check your agreement for pricing. You retain Production access only to products you explicitly request in the Production application.
 
 This is not a promise of unrestricted free access, eligibility, approval, or coverage for your institution. Check the current [Trial limitations and billing terms](https://plaid.com/docs/account/billing/#trial-plan-limitations) before connecting, deleting, or upgrading. Preserve the private token store: losing it does not erase created Items or refund quota.
 
@@ -22,12 +22,13 @@ This is not a promise of unrestricted free access, eligibility, approval, or cov
 
 In your own [Plaid Dashboard](https://dashboard.plaid.com/):
 
-1. Create a team and verify your email if you do not already have an account. Check eligibility rather than assuming an older team qualifies.
+1. If you need an account, create one and verify your email. Select the eligible team. Each team has its own keys and billing.
 2. Open the [Trial application](https://dashboard.plaid.com/trial-plan), describe your actual personal/household financial-management use case, and complete the requested application steps. Wait for Production access to be enabled; a Sandbox key is not Production access.
-3. Confirm **Transactions** access and coverage for the Canadian institutions you need. [Plaid's launch checklist](https://plaid.com/docs/launch-checklist/#link-setup) says Trial uses a default Data Transparency Messaging use case. On a paid plan, select the applicable use case in the Dashboard's [Link customization](https://plaid.com/docs/link/customization/#data-transparency-messaging) for US/Canada sessions. Use the default customization for Canada and English; Finn Nancy does not send a customization name. Use Plaid's Launch Center for current team-specific requirements.
-4. Check institution and OAuth access. [Plaid's OAuth guide](https://plaid.com/docs/link/oauth/#complete-the-registration-requirements-in-the-compliance-center) defers compliance-center registration for Trial teams until they upgrade to a paid plan. Trial still requires Production access and does not guarantee a particular institution or OAuth flow works with this app.
+3. Confirm **Transactions** access and coverage for the Canadian institutions you need. Check [Launch Center](https://dashboard.plaid.com/developers/launch-center) before creating an Item. Finn Nancy uses the default [Link customization](https://plaid.com/docs/link/customization/#data-transparency-messaging). Set it to Canada only and English.
+4. Verify the Data Transparency Messaging use case for your team. Plaid's [retired checklist](https://plaid.com/docs/launch-checklist/) describes a Trial default. If the Dashboard prompts you, or if you use a paid plan, select and publish the applicable use case before starting Production Link.
+5. Check institution and OAuth access. [Plaid's OAuth guide](https://plaid.com/docs/link/oauth/#complete-the-registration-requirements-in-the-compliance-center) defers compliance-center registration for Trial teams until they upgrade to a paid plan. Trial still requires Production access and does not guarantee a particular institution or OAuth flow works with this app.
 
-You do not need to paste keys into a browser page or run generic Quickstart API requests to connect Finn Nancy.
+Check [Dashboard permissions](https://plaid.com/docs/account/teams/). **Team Management** lets you request Production and products, but does not grant key access or permission to edit Link. The operator needs **Production Keys** for private server setup and **Link Customization Write Access** to edit Link. **Admin** includes both. Never paste keys into Finn Nancy or give them to an agent.
 
 ## 2. Prepare the server
 
@@ -53,7 +54,9 @@ Turning strict-local mode off also removes that global block for other optional 
 
 1. Open **More → Connections** through the configured HTTPS origin. Choose **Add yourself**, then **Add household member** as needed. Members are not separate logins.
 2. In the member's section, open **Add bank for [name]**. Read the disclosure and choose **Give consent for [name]** only with that member's agreement. Adding a person does not grant consent or open Plaid.
-3. Choose **Connect bank for [name]**, then **Open Plaid for [name]**. Select the bank and accounts in Hosted Link and return to **Connections** in the same browser. The server checks open sessions; use **Check connection** if shown. A redirect is not proof of success. If the app reports uncertainty, stop; do not connect again. If the connection is active but accounts are missing, use **Load accounts**, not another connection.
+3. Only the account holder may sign in and authorize access. Keep the Hosted Link URL private. Choose **Connect bank for [name]**, then **Open Plaid for [name]**. Review the accounts and data Plaid or the bank requests. Stop if the request is broader than intended. Excluding an account from household review later does not narrow provider access.
+
+   Return to **Connections** in the same browser. The server checks open sessions. Use **Check connection** if shown. A redirect is not proof of success. If the app reports uncertainty, stop. Do not connect again. If the connection is active but accounts are missing, use **Load accounts**, not another connection.
 4. Open **Set up account**. Choose the **Ledger account**, **Account owner** (personal or shared), **Use in household review**, and **Bank feed source**, then **Save changes**. The member who authorized access is not automatically the account owner.
 5. For two connections to one joint account, use the same ledger account. Choose **Main source · Record after review** for one and **Matching source · Existing transactions only** for the other.
 6. Choose **Sync**, then **Review bank feed → Review transaction**. Choose a match, record a new uncleared transaction when offered, or exclude the observation. Give a **Reason** and choose **Save reviewed decision**. Sync alone does not book, match, or replace a statement.
@@ -68,7 +71,9 @@ See [bank-feed accounting](BANK_FEED_CONTRACT.md) for reviewed booking and evide
 
 `GET /connections/data/overview` reports `members[].latest_consent` and `consented`. Check the member, decision ID, version and grant after a change. `pending_links` lists unresolved checks for the initiating browser or exact bearer only. It does not recover the private Hosted Link URL. A missing session is not proof of success. Check the connection ID and state before proceeding.
 
-If the member authorizes **both** removal and withdrawal, disconnect each approved connection while consent is current. Reload the overview and verify `state=removed` for each before withdrawing consent. Stop on `removing` or `remove_uncertain`. Withdrawal alone stops requests but leaves provider access in place and blocks a later disconnect. Never restore consent without a new explicit member decision.
+Withdrawing consent blocks new Finn Nancy requests for that member, including disconnect. It does not [remove the Plaid Item](https://plaid.com/docs/api/items/#itemremove), end billing, or erase retained evidence.
+
+If the member authorizes **both** removal and withdrawal, disconnect each approved connection while consent is current. Reload the overview and verify `state=removed` for each before withdrawing consent. Stop on `removing` or `remove_uncertain`. Never restore consent without a new explicit member decision.
 
 ## Optional automatic staging
 
