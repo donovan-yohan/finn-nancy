@@ -1,5 +1,7 @@
 /* Domain composition from Hotate's continuous ledger reference.
    Foundation owns tokens, native controls, focus and the application shell. */
+/* Keep the search controls in place when the filtered list fits on screen. */
+:root:has(.tx-toolbar) { overflow-y:scroll; }
 .tx-toolbar>.tx-search-field { flex-basis:280px; max-width:560px; }
 .tx-filter-details { margin-bottom:var(--space-4); }
 .tx-filter-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:var(--space-4); margin-top:var(--space-3); }
