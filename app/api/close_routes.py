@@ -70,6 +70,7 @@ def inspect_close(month: str, request: Request):
             "expectation_id": row["id"],
             "account_id": row["account_id"],
             "account_name": row["account_name"],
+            "policy_id": row["policy_id"],
             "materialized": row["materialized"],
             "requirement_state": row["requirement_state"],
             "lifecycle_state": row["lifecycle_state"],

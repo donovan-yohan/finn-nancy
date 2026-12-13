@@ -166,7 +166,7 @@ def test_api_disabled_rejects_before_body_receive(app_env, monkeypatch):
     assert calls == 0
     assert _asgi_status(messages) == 503
     assert _asgi_json(messages) == {
-        "detail": "API disabled: set API_TOKEN to enable programmatic access"
+        "detail": "API disabled: ask the household operator to provision a named API client or enable legacy access"
     }
 
 

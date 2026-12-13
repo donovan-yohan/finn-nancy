@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from starlette.types import Message, Receive, Scope, Send
 
 from ..config import get_settings
-from .auth import check_token
+from .auth import API_DISABLED, check_token
 
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
@@ -59,7 +59,7 @@ class ApiGuardMiddleware:
 
         auth_status = check_token(_header(scope, b"authorization"))
         if auth_status == "disabled":
-            await _send_json(send, 503, "API disabled: set API_TOKEN to enable programmatic access")
+            await _send_json(send, 503, API_DISABLED)
             return
         if auth_status == "unauthorized":
             await _send_json(send, 401, "invalid or missing bearer token")

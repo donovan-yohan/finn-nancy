@@ -12,7 +12,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import PlainTextResponse
 from starlette.types import Receive, Scope, Send
 
-from .auth import ValidatedApiToken, match_api_token
+from .auth import API_DISABLED, ValidatedApiToken, match_api_token
 
 # Inherit the server's configured handler/level without using its raw access log.
 logger = logging.getLogger('uvicorn.error.requests')
@@ -109,8 +109,7 @@ class RequestAuthorityMiddleware:
                     await traced_send({'type': 'websocket.close', 'code': 4401})
                 else:
                     disabled = status == 'disabled' and len(supplied) == 1
-                    detail = ('API disabled: set API_TOKEN to enable programmatic access'
-                              if disabled else 'invalid or missing bearer token')
+                    detail = API_DISABLED if disabled else 'invalid or missing bearer token'
                     body = json.dumps({'detail': detail}, separators=(',', ':')).encode()
                     await traced_send({'type': 'http.response.start',
                         'status': 503 if disabled else 401,

@@ -6,11 +6,43 @@ WORKFLOWS = {
     'discovery': AgentWorkflow(
         start='GET /api/help', interface='json',
         operations={
-            'GET /api/help': 'Read this build’s workflows, guide and OpenAPI path. Do not send keys to documentation links.',
+            'GET /api/help': 'Read this build’s workflows, guide and OpenAPI path without accessing records. For guided onboarding see setup before inspecting private data. Do not send keys to documentation links.',
             'GET /healthz': 'Text: database liveness only.',
             'GET /version': 'Check build identity and ordered migrations before using release-specific instructions.',
         },
         verify='Check the served guide version and HTTP status. Route presence is not authorization.',
+    ),
+    'setup': AgentWorkflow(
+        start='GET /api/setup', interface='json',
+        operations={
+            'GET /api/setup/members/{member_id}': (
+                'Verify a known member_id from Connections. Compare id, name, is_active and needs_name after '
+                'a rename, even for an inactive person who then leaves the list. Stop on mismatch or 404.'
+            ),
+            'GET /api/setup': (
+                'First verify GET /api/help from this client. Ask permission to inspect private setup and agree on '
+                'the goal and month. Supply exactly month=YYYY-MM. Report steps by status, count and ids. '
+                'next_step is a suggestion, not a prerequisite. Active accounts enable local records. '
+                'For people use connections, including member_names for existing identities. For accounts and '
+                'statement_policy use manage. Compare planned against the saved requirement in statements. '
+                'For statement_review stop and compare policies with Close. For statement_preparation check '
+                'close_month for ALL accounts. For statement_evidence inspect the lifecycle before requesting '
+                'a file, review or reconciliation. No Close calls for future months. Never write in read_only '
+                'mode or change a locked month. Follow each step’s workflow and readback, not its browser href.'
+            ),
+        },
+        verify=(
+            'Ask one decision at a time. Refresh the target before each specifically approved action. Stop on '
+            'drift. After any result, including 303, 409 or lost reply, independently GET the step readback. '
+            'Compare exact IDs, fields and month with the approved change per workflow.verify. For creates '
+            'require one new matching ID. Do not replay uncertain writes. Then reload GET /api/setup for the '
+            'same month to resume, including after manual work. Counts alone never confirm a save.'
+        ),
+        handoff=(
+            'The operator provisions each client privately. Stop for missing authority, uncertainty, device '
+            'choices or institution consent. Never infer an opening, waive evidence, link a bank or close a '
+            'month as part of setup. Manual setup and capture do not require an agent.'
+        ),
     ),
     'review_activity': AgentWorkflow(
         start='GET /api/activity', interface='json',
@@ -189,7 +221,7 @@ WORKFLOWS = {
         operations={
             'GET /api/close/{month}': 'JSON for one non-future YYYY-MM. Inspect close_state, current_snapshot_id, statement_matrix, checklist, exceptions and locked_assertions. Review affected_ids, evidence, signed amount_cents and evidence_href. For a balance_assertion with evidence_gap, inspect exceptions[].evidence.blocked_by even at zero delta. Check locked_assertions[].blocked_by for live balances, not the frozen exceptions. Review changed evidence again if the exception_token changes. An audited retirement at zero keeps history without a manual_adjustment exception. Use only allowed_actions paths on that month or row. Stop if read_only. Acknowledgement never resolves a blocker.',
             'GET /close': 'Browser view for month=YYYY-MM. A statement row, metadata or summary link can show evidence without offering a decision.',
-            'POST /close/prepare': 'Review account policies first. Save the statement requirements with confirm_prepare=1. This does not close the month. Reload before using any tokens.',
+            'POST /close/prepare': 'Only via allowed_actions.prepare after approval of the full statement_matrix, including inactive accounts. Review every policy_id and requirement_state first. No stale-edit guard. Send form month, actor, reason and confirm_prepare=1. This saves unprepared rows, not a close. Reload before using any tokens. Match every account_id, policy_id and requirement_state, materialized=true, expectation_id and lifecycle_state. Existing snapshots stay fixed.',
             'POST /close/statement/{expectation_id}/waive': 'Waive only this requirement with month, actor and reason. Never waive missing evidence by default.',
             'POST /close/statement/{expectation_id}/restore': 'Restore this requirement with month, actor and reason.',
             'POST /close/assertion/adjust': 'Only with explicit approval to reopen and change the ledger. Save the locked_assertions readback and current_snapshot_id. Follow statement_evidence.href when present. Stop on statement_evidence_changed or unproven_credit_sign. Review adjustment_cents and projected_amount_cents. Zero retires an existing adjustment in place. Copy actions.adjust.fields including month, account_id, asof_date, assertion_id and evidence_fingerprint. Add actor, reason, operation_key and confirm_adjustment=1. Older closes without a snapshot require explicit reopen first.',
@@ -305,7 +337,7 @@ WORKFLOWS = {
         operations={
             'GET /api/manage': 'JSON. Optional month=YYYY-MM selects policy and requirement only (default current, future allowed). Use row ids and choices for allowed values. Stop if read_only or ambiguous. Refresh before saving because edits do not check prior field values. After authorization use fn api POST <path> --form --data - with scalar fields, redirects off.',
             'GET /manage': 'Browser editor and current household transport disclosures. Use GET /api/manage for financial settings.',
-            'POST /manage/accounts': 'Send name, kind from choices.account_kinds, institution and external_ref (blank if none). Names need not be unique.',
+            'POST /manage/accounts': 'Send name, kind from choices.account_kinds, institution and external_ref (blank if none). This creates an active CAD account. Stop if that is not the approved currency. Names need not be unique.',
             'POST /manage/accounts/{account_id}': 'Resend name, kind, institution, external_ref and is_active (0 or 1). Preserve unchanged fields, including the reference. Do not log these values.',
             'POST /manage/accounts/{account_id}/opening': 'Changes ledger history. Check currency and opening (null means absent). Send signed decimal amount in major units and posted_on YYYY-MM-DD. Verify opening.transaction_id, posted_on and signed amount_cents.',
             'GET /manage/accounts/{account_id}/statement-policy': 'Browser Close review for a nonfuture month. In JSON check statement_policy for that month, not latest_statement_policy, which may be future. Null effective_from_month means no date chosen. Check prepared and requirement separately.',
@@ -315,7 +347,7 @@ WORKFLOWS = {
             'POST /manage/cardholders/{card_last4}': 'Preserve leading zeros in card_last4. Send cardholder_id from the selected row id, its account_id (empty string for the household default), and display_name (up to 120 characters, blank clears). Partial or duplicate fields return 400. A missing, mismatched or ambiguous target returns 409. Recheck every row sharing those digits.',
             'POST /manage/capture-transports/telegram': 'Record only an explicit transport decision under the current disclosure. Strict-local mode still blocks external transport.',
         },
-        verify='A 303 is not proof of the edit. Reread GET /api/manage by exact row id and compare all fields. For creates compare ids before and after and require one new match. For policy use ?month=<effective_from_month> and check the new statement_policy.id and fields. On conflict or uncertain delivery reread before deciding. Never blindly replay a write. If the CLI response is too large, repeat only the GET via direct keyed HTTP on the same origin.',
+        verify='A 303 is not proof of the edit. Reread GET /api/manage by exact row id and compare the returned fields. For creates compare ids before and after and require one new match. For policy use ?month=<effective_from_month> and check the new statement_policy.id, effective month and configuration. The audit reason is not returned. On conflict or uncertain delivery reread before deciding. Never blindly replay a write. If the CLI response is too large, repeat only the GET via direct keyed HTTP on the same origin.',
         handoff='The household decides whether to grant versioned external-transport consent. Never infer consent from a bearer.',
     ),
     'connections': AgentWorkflow(
@@ -333,7 +365,7 @@ WORKFLOWS = {
             'POST /connections/data/sync': 'Stage observations for connection_id. A sync is not a ledger booking or a statement.',
             'POST /connections/data/disconnect': 'Only with explicit approval and current consent, send connection_id to revoke provider access. Reload overview and verify state=removed on that exact connection before any authorized withdrawal. Stop on removing or remove_uncertain. Never retry an uncertain removal or restore consent on your own.',
         },
-        verify='Reload overview. Check latest_consent.id advanced with the requested version and granted value. Verify connection state, generation and last_staged_at. A not_ready sync has not staged a window. Match connection_id plus provider_account_id, revision (expected_revision + 1), account_id, included, ownership, owner_member_id and role. Reassess on conflict. After a lost Link response, allow server completion. Use pending_links only with the initiating client. Match session_id, member_id and repair connection_id. For pending, check only after holder login with current consent and network_allowed=true. Stop on exchanging or uncertain. Absence does not prove completion. Check the returned connection_id and member_id in connections. No read recovers the private URL. Never restart Link or repeat sync on timeout alone.',
+        verify='Reload overview. For member JSON writes compare members by member_id (row id), exact name, is_active and needs_name=false. On creation require one new matching ID. If the reply is lost check the same fields against the prior list, then verify the exact row via GET /api/setup/members/{member_id}. Inactive recovery rows leave the list after renaming. Absence alone proves nothing. Stop on ambiguity. For consent check latest_consent.id advanced with the requested version and granted value. Verify connection state, generation and last_staged_at. A not_ready sync has not staged a window. Match connection_id plus provider_account_id, revision (expected_revision + 1), account_id, included, ownership, owner_member_id and role. Reassess on conflict. After a lost Link response, allow server completion. Use pending_links only with the initiating client. Match session_id, member_id and repair connection_id. For pending, check only after holder login with current consent and network_allowed=true. Stop on exchanging or uncertain. Absence does not prove completion. Check the returned connection_id and member_id in connections. No read recovers the private URL. Never restart Link or repeat sync on timeout alone.',
         handoff='Only the account holder may log in to the institution and grant access. Respect strict-local and current consent. Stop for operator verification on uncertain exchange or removal. Do not retry.',
     ),
     'bank_feed': AgentWorkflow(

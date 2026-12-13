@@ -43,8 +43,9 @@ credential without replacing `API_TOKEN` or disrupting other credentials.
    environment. For Compose, recreate the affected container through the
    deployment workflow; restarting the same container does not update its
    environment. Separate image adoption from this operator configuration step.
-4. Use `fn api GET /api/finance/schema` with the named `FN_API_KEY` as the first
-   non-mutating check. Confirm the legacy client can still read the same route.
+4. Run `fn api GET /api/help` from the named client. Verify `status_code` 200,
+   `caller` `api`, and `workflows.setup` in `data`. This check reads no ledger
+   records. If you keep a legacy client, check its access separately.
    Before sending private records to an assistant, verify its primary,
    auxiliary, and fallback model routes and any external memory or delegation.
 5. To revoke, remove that entry and reapply the configuration. To rotate,

@@ -57,12 +57,17 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 10
+    assert guide['guide_version'] == 11
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']
     assert '## When to stop' in guide['guide_markdown']
     instructions = guide['guide_markdown']
+    setup = guide['workflows']['setup']
+    assert setup['start'] == 'GET /api/setup'
+    assert 'GET /api/setup?month=YYYY-MM' in instructions
+    assert 'GET /api/setup/members/{member_id}' in instructions
+    assert 'Never replay an uncertain' in instructions and 'lost reply' in setup['verify']
     assert 'does not revoke provider access' in instructions
     assert instructions.index('POST /connections/data/disconnect') < instructions.index('`granted=false`')
     assert 'unproven card sign' in instructions
