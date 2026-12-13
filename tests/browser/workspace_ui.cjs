@@ -95,11 +95,12 @@ function inspectPage() {
 }
 
 async function main() {
+  const motionOnly=process.argv.includes('--motion-only');
   const homeOnly=process.argv.includes('--home-month-only');
   const activityOnly=process.argv.includes('--transaction-first-only');
   const interactionsOnly=process.argv.includes('--interactions-only');
   const sweepOnly=process.argv.includes('--sweep-only');
-  assert.ok([homeOnly,activityOnly,interactionsOnly,sweepOnly].filter(Boolean).length<=1,'Choose one browser task');
+  assert.ok([motionOnly,homeOnly,activityOnly,interactionsOnly,sweepOnly].filter(Boolean).length<=1,'Choose one browser task');
   if(homeOnly)assert.ok(process.env.TMPDIR,'Set TMPDIR to task-owned scratch');
   // Optional exact manifest routes, not substrings. Default always sweeps every route.
   const requested=process.env.WORKSPACE_ROUTES?JSON.parse(process.env.WORKSPACE_ROUTES):null;
@@ -140,7 +141,7 @@ async function main() {
     }
   };
   function save() {
-    fs.writeFileSync(path.join(artifacts,'workspace-browser.json'),JSON.stringify({kind:'generated Chromium canonical workspace',mode:activityOnly?'transaction-first-only':homeOnly?'home-month-only':interactionsOnly?'interactions-only':sweepOnly?'sweep-only':'all',filtered:activityOnly||homeOnly||!!requested,manifestRoutes:manifest?.routes,selectedRoutes:activityOnly||homeOnly?['/','/activity']:requested||manifest?.routes,cases,issues,errors,external,timedOut},null,2));
+    fs.writeFileSync(path.join(artifacts,'workspace-browser.json'),JSON.stringify({kind:'generated Chromium canonical workspace',mode:motionOnly?'motion-only':activityOnly?'transaction-first-only':homeOnly?'home-month-only':interactionsOnly?'interactions-only':sweepOnly?'sweep-only':'all',filtered:motionOnly||activityOnly||homeOnly||!!requested,manifestRoutes:manifest?.routes,selectedRoutes:motionOnly?['/activity','/activity/save-view','/activity/views','/transactions','/']:activityOnly||homeOnly?['/','/activity']:requested||manifest?.routes,cases,issues,errors,external,timedOut},null,2));
     fs.writeFileSync(path.join(artifacts,'workspace-density.json'),JSON.stringify(density,null,2));
     fs.writeFileSync(path.join(artifacts,'workspace-interactions.json'),JSON.stringify(interactions,null,2));
   }
@@ -179,6 +180,17 @@ async function main() {
     assert.equal(new Set(manifest.routes).size,manifest.routes.length,'Duplicate fixture routes');
     if(requested)for(const route of requested)assert.ok(manifest.routes.includes(route),'Unknown exact fixture route '+route);
     const routes=requested?[...new Set(requested)]:manifest.routes;
+    let held;
+    function hold(pathname) {
+      assert.ok(!held);
+      held={pathname};
+      return async stop => {
+        assert.ok(held.requestId,'Missing delayed request '+pathname);
+        const {requestId}=held; held=null;
+        if(stop)await cdp.call('Page.stopLoading');
+        else await cdp.call('Fetch.continueRequest',{requestId});
+      };
+    }
     const listener=message=>{
       if(message.method==='Runtime.exceptionThrown')errors.push(message.params.exceptionDetails);
       if(message.method==='Runtime.consoleAPICalled'&&message.params.type==='error')errors.push(message.params.args.map(n=>n.value||n.description).join(' '));
@@ -186,6 +198,9 @@ async function main() {
         const request=message.params;
         const foreign=/^https?:/.test(request.request.url)&&new URL(request.request.url).origin!==base;
         if(foreign)external.push(request.request.url);
+        if(!foreign && held && new URL(request.request.url).pathname===held.pathname) {
+          assert.ok(!held.requestId,'Duplicate dispatch');held.requestId=request.requestId;return;
+        }
         const operation=cdp.call(foreign?'Fetch.failRequest':'Fetch.continueRequest',foreign?{requestId:request.requestId,errorReason:'BlockedByClient'}:{requestId:request.requestId});
         inflight.add(operation);
         operation.catch(error=>errors.push('Request interception: '+error.message)).finally(()=>inflight.delete(operation));
@@ -233,6 +248,11 @@ async function main() {
     function record(appearance,width,route,state,result) {
       const entry={appearance,width,route,state,...result};cases.push(entry);
       if(result.overflow||result.offenders.length||result.targets.length||result.smallFoundation.length||result.unnamedScrollers.length||result.current!==1||result.main!==1||result.headings!==1||!result.shell||result.legacy||result.appearance!==appearance||result.theme!==appearance||result.bootstrapTheme!==appearance||result.background!==(appearance==='dark'?'rgb(0, 0, 0)':'rgb(255, 255, 255)'))issues.push(entry);
+    }
+    if(motionOnly) {
+      const result=await require('./motion.cjs')({cdp,base,visit,theme,click,screenshot,hold});
+      interactions.push(result);await drain();assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+      console.log(JSON.stringify(result));return;
     }
     if(activityOnly) {
       const result=await require('./transaction_first.cjs')({cdp,base,visit,theme,click,screenshot});
@@ -321,7 +341,15 @@ async function main() {
       assert.deepEqual(await cdp.eval("[...document.querySelectorAll('.tx-row[data-activity-id^=statement]')].map(n=>n.id)"), ['statement-'+manifest.activityStatement]);
       assert.equal(await cdp.eval(`document.getElementById(${JSON.stringify(firstId)})===window.workspaceFirstRow&&window.workspaceFirstRow.isConnected`),true,'Pagination must append to the same DOM rows');
       await cdp.eval('scrollTo(0,document.documentElement.scrollHeight)');
-      assert.equal(await cdp.eval("(()=>{const n=[...document.querySelectorAll('.tx-row')].at(-1),r=n.getBoundingClientRect(),x=r.x+r.width/2,y=Math.min(innerHeight-1,r.bottom-2);return r.bottom<=innerHeight+1&&n.contains(document.elementFromPoint(x,y));})()"),true,'last row remains visible and hit-testable');
+      assert.equal(await cdp.eval(`(()=>{
+        const entry=[...document.querySelectorAll('.tx-entry')].at(-1);
+        const controls=entry.querySelectorAll('.tx-summary,.tx-quick button');
+        return controls.length===3 && entry.getBoundingClientRect().bottom<=innerHeight+1 &&
+          [...controls].every(n=>{
+            const r=n.getBoundingClientRect();
+            return r.top>=0 && r.bottom<=innerHeight+1 && n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          });
+      })()`),true,'last summary and both review controls remain visible and hit-testable');
       await visit('/activity?q=Generated%20market%20000');
       assert.equal(await cdp.eval("document.querySelector('.tx-amount').textContent.trim()"),'-$90,071,992,547,409.91 CAD');
       assert.equal(await cdp.eval("document.querySelector('.tx-amount').scrollWidth<=document.querySelector('.tx-amount').clientWidth+1"),true);

@@ -255,6 +255,9 @@ def test_browser_signed_edit_then_held_form_read_only(app_env, tmp_path, monkeyp
         tab.click(f"document.querySelector('{row} summary')")
         link = f'''document.querySelector('{row} a[href="/txn/{txn}/edit"]')'''
         assert tab.evaluate(f"{link}.innerText") == "View transaction"
+        # Native open precedes the last painted frame of the Activity row.
+        tab.evaluate(f"""new Promise(requestAnimationFrame).then(() => Promise.allSettled(
+          document.querySelector('{row}').getAnimations().map(a => a.finished))).then(() => true)""")
         tab.click(link)
         tab.until(f"location.href === '{url}' && document.querySelector('main')?.innerText.includes('$21.00 CAD')")
         assert tab.evaluate("document.querySelector('main h2').innerText") == "Generated credit"

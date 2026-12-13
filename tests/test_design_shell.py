@@ -177,3 +177,125 @@ def test_generated_jinja_shell_in_real_chromium(tmp_path):
     assert receipt["offline"] is True
     assert receipt["cleanup"] is True
     assert len(receipt["renders"]) == 12
+
+
+def _activity_journey(tmp_path, mode):
+    environment = {key: os.environ[key] for key in ("PATH", "CHROMIUM_BIN") if key in os.environ}
+    environment.update(TMPDIR=str(tmp_path), WORKSPACE_TIMEOUT_MS="120000")
+    result = subprocess.run(
+        ["node", "tests/browser/workspace_ui.cjs", mode], cwd=ROOT,
+        env=environment, capture_output=True, text=True, timeout=150,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    proof, = tmp_path.glob("workspace-ui-*/artifacts")
+    cleanup = json.loads((proof / "cleanup.json").read_text())
+    assert cleanup["serverGroupGone"] and cleanup["chromeGroupGone"] and not cleanup["timedOut"]
+    journey, = json.loads((proof / "workspace-interactions.json").read_text())
+    assert {(case["width"], case["appearance"]) for case in journey["results"]} == {
+        (390, "light"), (1440, "dark"),
+    }
+    return journey
+
+
+def test_activity_motion_and_recovery_in_chromium(tmp_path):
+    """Real controls, neighboring rows, held requests, history and reduced motion."""
+    journey = _activity_journey(tmp_path, "--motion-only")
+    assert journey["restored"] and journey["noScript"]
+
+
+def test_activity_private_review_and_replay_in_chromium(tmp_path):
+    journey = _activity_journey(tmp_path, "--transaction-first-only")
+    review = journey["privateView"]
+    assert review["apply"] and review["undo"] and review["noQueryInRequests"]
+
+
+def test_activity_detail_belongs_to_its_row_in_chromium(tmp_path):
+    from tests.test_budget_phone_browser import _browser
+    from tools.sandbox.runner import launch_sandbox
+
+    with launch_sandbox('household-v1') as run, _browser(tmp_path) as tab:
+        month = run.fixture.month
+        market = f"#transaction-{run.fixture.ids.transactions['market']}"
+        tab.call('Emulation.setDeviceMetricsOverride', width=1200, height=900, deviceScaleFactor=1, mobile=False)
+        tab.call('Page.navigate', url=f'{run.origin}/recon?month={month}')
+        tab.until("document.readyState === 'complete' && !!document.querySelector('.evidence-candidates button')")
+        assert tab.evaluate('''(() => {
+            const button = document.querySelector('.evidence-candidates button');
+            const row = button.closest('tr');
+            const rect = button.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(row.querySelector('[data-label="Description"]'));
+            const text = range.getBoundingClientRect();
+            return Math.abs(text.y + text.height/2 - rect.y - rect.height/2) < 2 &&
+                Math.abs(row.getBoundingClientRect().right - rect.right) < 1;
+        })()''')
+        tab.call('Page.navigate', url=f'{run.origin}/activity?month={month}')
+        tab.until(f"document.readyState === 'complete' && !!document.querySelector('{market}')")
+        tab.click(f"document.querySelector('{market} summary')")
+        tab.until(f"document.querySelector('{market}').open")
+        for width in (1200, 320, 390, 768, 1099, 1100, 1101, 1440):
+            tab.call('Emulation.setDeviceMetricsOverride', width=width, height=900, deviceScaleFactor=1, mobile=width < 600)
+            for theme in ('dark', 'light'):
+                tab.call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-color-scheme', 'value': theme}])
+                tab.until(f"document.documentElement.dataset.bsTheme === '{theme}'")
+                tab.until('''new Promise(resolve => requestAnimationFrame(() => resolve(
+                    !document.querySelector('.tx-row[open]').getAnimations({subtree:true})
+                        .some(a => a.effect.getTiming().iterations !== Infinity)
+                )))''')
+                issues = tab.evaluate('''(() => {
+                    const row = document.querySelector('.tx-row[open]');
+                    const summary = row.querySelector('summary'), detail = row.querySelector('.tx-evidence');
+                    const rect = n => n.getBoundingClientRect(), style = n => getComputedStyle(n);
+                    const bg = n => style(n).backgroundColor;
+                    const failures = [];
+                    if (bg(detail) === bg(summary) || bg(detail) === bg(document.body)) failures.push('disclosure surface');
+                    const quick = row.nextElementSibling.querySelector('button');
+                    if (innerWidth < 1100 && (rect(quick).y < rect(summary).bottom || rect(quick).bottom > rect(detail).y))
+                        failures.push('review outside summary');
+                    for (const chevron of document.querySelectorAll('.tx-chevron')) {
+                        const icon = rect(chevron), amount = rect(chevron.previousElementSibling);
+                        if (icon.height > 16 || Math.abs(icon.y + icon.height/2 - amount.y - amount.height/2) > 1)
+                            failures.push('chevron');
+                    }
+                    if (document.documentElement.scrollWidth > innerWidth) failures.push('overflow');
+                    const wrong = detail.querySelector('button[value="wrong"]');
+                    const danger = style(document.documentElement).getPropertyValue('--danger').trim();
+                    const red = `rgb(${danger.slice(1).match(/../g).map(x=>parseInt(x,16)).join(', ')})`;
+                    if (bg(wrong) !== red || style(wrong).color !== bg(document.body)) failures.push('danger fill');
+                    for (const n of [...detail.querySelectorAll('.fn-actions :is(a,button)'),
+                                     ...row.nextElementSibling.querySelectorAll('button'),
+                                     document.querySelector('.activity-modes [aria-current]')]) {
+                        if (style(n).textDecorationLine !== 'none' || !parseFloat(style(n).borderWidth) ||
+                            rect(n).height < 48 || rect(n).width < 48) failures.push(n.innerText);
+                    }
+                    const original = detail.querySelector('.tx-originals a');
+                    if (style(original).textDecorationLine !== 'underline') failures.push('file link');
+                    if (innerWidth >= 1100) {
+                        const filters = rect(document.querySelector('.tx-filter-details summary'));
+                        const saved = rect(document.querySelector('#saved-views summary'));
+                        if (Math.abs(filters.y-saved.y) > 1 || saved.x-filters.right !== 8) failures.push('filter grouping');
+                        const cols = [...document.querySelector('.tx-head').children].map(rect);
+                        const near = (a,b) => Math.abs(a-b) < 1;
+                        const mid = n => rect(n).y + rect(n).height/2;
+                        const checked = new Set();
+                        for (const n of document.querySelectorAll('.tx-summary')) {
+                            if (![...n.children].every((cell,i) => near(rect(cell).x,cols[i].x))) failures.push('summary');
+                            const actions = n.closest('details').nextElementSibling;
+                            if (!actions?.matches('.activity-row-actions')) continue;
+                            for (const button of actions.querySelectorAll('button')) {
+                                checked.add(n.closest('details').open);
+                                if (rect(button).x < rect(n).right || Math.abs(mid(button)-mid(n)) >= 2)
+                                    failures.push('off-row ' + button.innerText);
+                            }
+                        }
+                        if (checked.size !== 2) failures.push('missing open or closed review controls');
+                        for (const n of detail.querySelectorAll('dt')) {
+                            if (!cols.some(c => near(c.x,rect(n).x))) failures.push(n.innerText);
+                        }
+                        for (const n of [original, detail.querySelector('h3'), detail.querySelector('.fn-actions a')]) {
+                            if (!near(rect(n).x,cols[1].x)) failures.push('inset: ' + n.innerText);
+                        }
+                    }
+                    return failures;
+                })()''')
+                assert not issues, (width, theme, issues)

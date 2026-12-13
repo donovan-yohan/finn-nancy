@@ -68,7 +68,7 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
   const chrome=spawn(process.env.CHROMIUM_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',[
     '--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking',
     `--remote-debugging-port=${debug}`,`--user-data-dir=${path.join(root,'chrome')}`,'about:blank'],{stdio:'ignore'});
-  let cdp,failNext=false; const cases=[],errors=[],external=[],requests=[];
+  let cdp,failNext=false,holdNext=null; const cases=[],errors=[],external=[],requests=[];
   try {
     let targets;
     for(let i=0;i<180;i++) {
@@ -87,6 +87,7 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
         if(/^https?:/.test(url)&&!url.startsWith(base+'/')) {external.push(url);cdp.call('Fetch.failRequest',{requestId:req.requestId,errorReason:'BlockedByClient'});}
         else if(url.startsWith(base+'/transactions')) {
           requests.push(url);
+          if(holdNext){holdNext(req.requestId);holdNext=null;return;}
           if(failNext){failNext=false;cdp.call('Fetch.fulfillRequest',{requestId:req.requestId,responseCode:503,responseHeaders:[{name:'Content-Type',value:'text/plain'}],body:Buffer.from('Generated read failure').toString('base64')});}
           else cdp.call('Fetch.continueRequest',{requestId:req.requestId});
         } else cdp.call('Fetch.continueRequest',{requestId:req.requestId});
@@ -129,7 +130,7 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
             overflow:document.documentElement.scrollWidth>innerWidth+1,
             legacy:[...document.styleSheets].some(s=>s.href?.endsWith('/app.css')),
             heading:document.querySelector('h1').textContent,
-            smallControls:[...document.querySelectorAll('main .btn,main .form-control,main .form-select,main summary')].filter(n=>n.getClientRects().length&&n.getBoundingClientRect().height<47).map(n=>n.outerHTML.slice(0,150))})`);
+            smallControls:[...document.querySelectorAll('main .btn,main .fn-choice,main .form-control,main .form-select,main summary')].filter(n=>n.getClientRects().length&&n.getBoundingClientRect().height<47).map(n=>n.outerHTML.slice(0,150))})`);
           assert.equal(result.overflow,false,JSON.stringify(result));assert.equal(result.legacy,false);assert.deepEqual(result.smallControls,[]);
           cases.push(result);
           if(route==='/activity'||(theme==='light'&&width===1440)) {
@@ -144,6 +145,8 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
     await cdp.eval("document.querySelector('.tx-summary').focus()");
     for(const type of ['keyDown','keyUp'])await cdp.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:36,text:type==='keyDown'?'\r':'',unmodifiedText:type==='keyDown'?'\r':''});
     await cdp.until("document.querySelector('.tx-row').open");
+    await cdp.eval(`new Promise(requestAnimationFrame).then(()=>Promise.allSettled(
+      document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished))).then(()=>true)`);
     const expanded=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
     fs.writeFileSync(path.join(artifacts,'activity-expanded-dark-1440.png'),Buffer.from(expanded.data,'base64'));
     const firstId=await cdp.eval("document.querySelector('.tx-row').id");
@@ -154,21 +157,64 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[2]),lifespan='off',log_level=
     assert.equal(await cdp.eval("document.activeElement.matches('.tx-summary')"),true);
     const ids=await cdp.eval("[...document.querySelectorAll('.tx-row')].map(n=>n.id)");
     assert.equal(new Set(ids).size,ids.length);
+    // A held read cannot publish its rows after the user changes the draft,
+    // even when the newer debounce has not dispatched yet.
+    await visit('/activity?month=2026-06');
+    await click('#activity-search');
+    await cdp.eval(`window.swapped=[]; document.addEventListener('htmx:afterSwap', e=>{
+      if(e.detail.target.id==='tx') swapped.push(document.querySelectorAll('.tx-row').length);
+    });`);
+    const stale=new Promise(resolve=>{holdNext=resolve;});
+    await cdp.call('Input.insertText',{text:'Generated market'});
+    const staleId=await Promise.race([stale,pause(5000).then(()=>{throw Error('No first search');})]);
+    await cdp.call('Input.insertText',{text:' 000'});
+    await cdp.call('Fetch.continueRequest',{requestId:staleId});
+    await cdp.until("document.querySelectorAll('.tx-row').length===1");await settled();
+    assert.deepEqual(await cdp.eval('swapped'),[1],'A superseded search replaced the current list');
+    assert.equal(await cdp.eval('document.activeElement.id'),'activity-search');
+    await visit('/activity');
     // Input fires one read; search blur must not replace the pointer target.
+    const positions=()=>cdp.eval(`['.tx-search','.tx-toolbar button','#tx','.tx-row'].map(selector=>{
+      const {height, width, top}=document.querySelector(selector).getBoundingClientRect();
+      return [height,width,top+scrollY];
+    })`);
+    const idle=await positions();
+    const held=new Promise(resolve=>{holdNext=resolve;});
     await cdp.eval("document.querySelector('.tx-search').value='absent-generated-merchant';document.querySelector('.tx-search').dispatchEvent(new Event('input',{bubbles:true}))");
+    await cdp.until("document.querySelector('#tx').getAttribute('aria-busy')==='true'");
+    const requestId=await Promise.race([held,pause(5000).then(()=>{throw Error('Search did not reach transport');})]);
+    try {
+      assert.equal(await cdp.eval(`document.querySelector('.tx-toolbar button').dataset.fnMotion`),'pending');
+      assert.deepEqual(await positions(),idle,'Pending search moved the toolbar or current records');
+    } finally { await cdp.call('Fetch.continueRequest',{requestId}); }
     await cdp.until("document.querySelector('.tx-empty')?.textContent.includes('No matching activity.')");await settled();
     await click('.tx-empty a');await cdp.until("location.search===''&&document.querySelectorAll('.tx-row').length===50");
     // Failed reads keep rows, expose Retry, and recover the exact failed page.
     await cdp.eval("window.activityTrace=[];for(const type of ['htmx:beforeRequest','htmx:afterRequest','htmx:responseError'])document.body.addEventListener(type,e=>activityTrace.push({type,target:e.detail.target?.outerHTML?.slice(0,100),elt:e.detail.elt?.outerHTML?.slice(0,100),failed:e.detail.failed,successful:e.detail.successful,status:e.detail.xhr?.status,errorHidden:document.getElementById('activity-read-error').hidden}))");
     failNext=true;
     await click('.load-more');await cdp.until("!document.getElementById('activity-read-error').hidden");
+    await cdp.eval(`Promise.allSettled(document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished)).then(()=>true)`);
     const errorVisible=await cdp.eval("(()=>{const r=document.getElementById('activity-read-error').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()");
     assert.equal(errorVisible,true,'Read failure and Retry must be in the viewport');
     const errorImage=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
     fs.writeFileSync(path.join(artifacts,'activity-read-error.png'),Buffer.from(errorImage.data,'base64'));
     assert.equal(await cdp.eval("document.querySelectorAll('.tx-row').length"),50);
     const failedURL=requests.at(-1);
-    await click('#activity-retry');await cdp.until("document.querySelectorAll('.tx-row').length>50");await settled();
+    const retryGeometry=()=>cdp.eval(`['#activity-retry','#activity-read-error','#tx'].map(s=>{
+      const {x,y,width,height}=document.querySelector(s).getBoundingClientRect();
+      return [x,y+scrollY,width,height];
+    })`);
+    const beforeRetry=await retryGeometry();
+    const retryHeld=new Promise(resolve=>{holdNext=resolve;});
+    await click('#activity-retry');
+    const retryId=await Promise.race([retryHeld,pause(5000).then(()=>{throw Error('Retry did not dispatch');})]);
+    try {
+      assert.deepEqual(await retryGeometry(),beforeRetry);
+      assert.deepEqual(await cdp.eval(`Array.from(document.querySelectorAll('[data-fn-motion]'),n=>[n.id,n.dataset.fnMotion])`),
+        [['activity-retry','pending']]);
+    } finally { await cdp.call('Fetch.continueRequest',{requestId:retryId}); }
+    await cdp.until("document.querySelectorAll('.tx-row').length>50");await settled();
+    assert.equal(await cdp.eval(`document.querySelectorAll('[data-fn-motion]').length`),0);
     assert.equal(requests.at(-1),failedURL);
     assert.equal(await cdp.eval("document.getElementById('activity-read-error').hidden"),true);
     // Invalid range never issues a successful-looking empty read.
@@ -359,8 +405,8 @@ with engine.write_tx(sys.argv[1]) as db:
     await cdp.until("document.readyState==='complete'");
     await cdp.call('Fetch.disable');
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-    fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify({passed:true,cases,viewCases,staleConfirmationRefused:true,interactions:['native Enter disclosure','append retains open row','unique cursor rows','focus after append','search input and pointer Clear filters','503 keeps rows','retry exact cursor','invalid dates block request','composed filters retained in cursor','200% extreme cents'],errors,external,ownedRoot:root},null,2));
-    console.log(JSON.stringify({passed:true,renderCases:cases.length,interactions:10,viewCases,artifacts,ownedRoot:root}));
+    fs.writeFileSync(path.join(artifacts,'browser-report.json'),JSON.stringify({passed:true,cases,viewCases,staleConfirmationRefused:true,interactions:['superseded search fenced','native Enter disclosure','append retains open row','unique cursor rows','focus after append','search input and pointer Clear filters','503 keeps rows','retry exact cursor','invalid dates block request','composed filters retained in cursor','200% extreme cents'],errors,external,ownedRoot:root},null,2));
+    console.log(JSON.stringify({passed:true,renderCases:cases.length,interactions:11,viewCases,artifacts,ownedRoot:root}));
   } catch (error) {
     console.error(JSON.stringify({errors,external,requests, state:cdp?await cdp.eval("({overflow:[...document.querySelectorAll('main *')].filter(n=>n.getClientRects().length&&n.getBoundingClientRect().right>innerWidth+1).map(n=>({tag:n.tagName,cls:n.className,parent:n.parentElement.outerHTML.slice(0,600),text:n.textContent.slice(0,80),width:n.getBoundingClientRect().width})).slice(0,20),trace:window.activityTrace,path:location.href,error:document.getElementById('activity-read-error')?.outerHTML,loading:document.getElementById('activity-loading')?.outerHTML,rows:document.querySelectorAll('.tx-row').length,buttons:[...document.querySelectorAll('.load-more')].map(n=>n.textContent)})"):null}));
     throw error;
