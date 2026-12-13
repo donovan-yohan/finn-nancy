@@ -75,6 +75,12 @@ module.exports = async ({cdp,base,visit,theme,click,screenshot,hold}) => {
   for (const [width,appearance] of [[390,'light'],[1440,'dark']]) {
     await cdp.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<500});
     await visit('/activity'); await theme(appearance);
+    // Exercise a classic scrollbar even on Macs with overlay scrollbars.
+    if (width===1440) await cdp.eval(`(()=>{
+      const style=document.createElement('style');
+      style.textContent='::-webkit-scrollbar{width:15px}';
+      document.head.append(style);
+    })()`);
     await cdp.eval(`(${audit})()`);
     await screenshot(`closed-${width}`);
     const open=await measure('#saved-views>summary',1);
