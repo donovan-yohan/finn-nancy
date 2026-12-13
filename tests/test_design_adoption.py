@@ -42,7 +42,7 @@ FRAGMENT_HOSTS = {
     "_tabbar.html": {"foundation_base.html"},
     "_statement_policy_form.html": {"manage.html", "statement_policy.html"},
 }
-SHARED = {"base.html", "foundation_base.html", "foundation_macros.html", "_banking_category.html"}
+SHARED = {"foundation_base.html", "foundation_macros.html", "_banking_category.html"}
 PAGES = set().union(*PAGE_STYLES.values())
 INVENTORY = PAGES | set(FRAGMENT_HOSTS) | SHARED
 SHEETS = ["/static/foundation/vendor/bootstrap.min.css", "/static/foundation/tokens.css",
@@ -76,11 +76,10 @@ class Markup(HTMLParser):
 
 
 def test_all_templates_have_explicit_foundation_or_fragment_ownership():
-    actual = {path.name for path in TEMPLATES.glob("*.html")}
-    assert len(INVENTORY) == 50
+    actual = {path.relative_to(TEMPLATES).as_posix() for path in TEMPLATES.rglob("*.html")}
     assert actual == INVENTORY, "Assign new templates to their foundation page or fragment host"
     assert len(PAGES) + len(FRAGMENT_HOSTS) + len(SHARED) == len(INVENTORY)
-    for name in PAGES | {"base.html"}:
+    for name in PAGES:
         assert ancestry(name)[-1] == "foundation_base.html", name
         assert "<html" not in (TEMPLATES / name).read_text().lower(), name
     for fragment, hosts in FRAGMENT_HOSTS.items():

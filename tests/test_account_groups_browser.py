@@ -22,18 +22,7 @@ def _capture(tab, name):
 
 
 def _click(tab, selector):
-    selector = json.dumps(selector)
-    tab.until(f'!!document.querySelector({selector})')
-    x, y = tab.evaluate(f'''(() => {{
-        const element = document.querySelector({selector});
-        element.scrollIntoView({{block:'center', behavior:'instant'}});
-        const rect = element.getBoundingClientRect();
-        const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
-        if (!element.contains(document.elementFromPoint(x,y))) throw Error('Action is obscured');
-        return [x,y];
-    }})()''')
-    for event in ('mousePressed', 'mouseReleased'):
-        tab.call('Input.dispatchMouseEvent', type=event, x=x, y=y, button='left', clickCount=1)
+    tab.click(f'document.querySelector({json.dumps(selector)})', center=True)
 
 
 @pytest.mark.parametrize('width,theme', [(390, 'dark'), (1200, 'light')])

@@ -205,7 +205,7 @@ def test_all_shells_load_early_csp_compatible_theme_and_one_labelled_control(can
     templates.globals["pending_action_count"] = lambda: 0
     request = Request({"type": "http", "scheme": "http", "path": "/",
                        "server": ("testserver", 80), "headers": [], "query_string": b""})
-    html = templates.get_template("base.html").render(
+    html = templates.get_template("foundation_base.html").render(
         sandbox_candidate=candidate, request=request, active="home",
     )
     parsed = Elements(html)

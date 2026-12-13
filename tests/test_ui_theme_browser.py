@@ -48,20 +48,20 @@ def generated_theme_site(tmp_path):
         (site / name).write_text(html)
     # Exercise every selector in the two shared workspace focus rules with real
     # keyboard navigation. No accounting/report state is needed for their CSS.
-    focus_html = templates.from_string('''{% extends "base.html" %}
+    focus_html = templates.from_string('''{% extends "foundation_base.html" %}
       {% block content %}
       <header class="fn-page-head"><h1>Generated keyboard focus fixture</h1></header>
       <div class="period-statement-workspace">
         <section class="fn-section">
           <a id="period-total" class="period-total-link" href="#generated">Generated total</a>
           <a id="period-link" class="link" href="#generated">Generated evidence</a>
-          <button id="period-primary" class="btn btn-primary">Generated action</button>
+          <button id="period-primary" class="btn btn-finn">Generated action</button>
           <label class="form-label">Generated period<select class="form-select" id="period-select"><option>Generated month</option></select></label>
         </section>
       </div>
       <div class="close-workspace">
         <section class="fn-section">
-          <button id="close-button" class="btn btn-primary">Generated close</button>
+          <button id="close-button" class="btn btn-finn">Generated close</button>
           <a id="close-link" class="link" href="#generated">Generated review</a>
           <label class="form-label">Generated reason<input id="close-input" class="form-control"></label>
           <label class="form-label">Generated decision<select class="form-select" id="close-select"><option>Generated option</option></select></label>
@@ -70,7 +70,7 @@ def generated_theme_site(tmp_path):
       </div>
       {% endblock %}''').render(sandbox_candidate=False, request=request("/focus"))
     (site / "focus").write_text(focus_html)
-    specimen = templates.from_string('''{% extends "base.html" %}
+    specimen = templates.from_string('''{% extends "foundation_base.html" %}
       {% block content %}
       <header class="fn-page-head"><h1>Peer role specimen</h1></header>
       {% for role, title, action, link, amount in [
@@ -88,7 +88,7 @@ def generated_theme_site(tmp_path):
         </div>
       </section>
       {% endfor %}
-      <button class="btn btn-primary" id="legacy-primary">Legacy action</button>
+
       <section class="fn-section fn-stack" id="specimen-notes">
         <div class="fn-editor">
           <div class="fn-field"><label class="form-label" for="peer-notes">Notes</label>

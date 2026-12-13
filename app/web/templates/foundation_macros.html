@@ -7,16 +7,58 @@
   {%- else %}: {{ name }}{% if repeated %} (#{{ original.id }}){% endif %}{% endif -%}
 {%- endmacro %}
 
-{% macro page_header(title) -%}
-<header class="fn-page-head"><h1>{{ title }}</h1>{% if caller is defined %}<div class="fn-actions">{{ caller() }}</div>{% endif %}</header>
+{% macro page_header(title, context='', role='', heading_attrs={}, classes='', description='') -%}
+{% set actions = caller() | trim if caller is defined else '' -%}
+<header class="fn-page-head{% if classes %} {{ classes }}{% endif %}">
+  <div class="fn-page-intro">
+    {% if context %}<div class="fn-page-context">{{ context }}</div>{% endif %}
+    <h1{% if role in ('finn', 'nancy') %} class="fn-role-label" data-fn-role="{{ role }}"{% endif %}
+      {%- for name, value in heading_attrs.items() if name in ('id', 'tabindex', 'title') or name.startswith(('aria-', 'data-')) -%}
+        {{- {name: value} | xmlattr -}}
+      {%- endfor %}>{{ title }}</h1>
+    {% if description %}<div class="fn-prose fn-muted">{{ description }}</div>{% endif %}
+  </div>
+  {% if actions %}<div class="fn-actions">{{ actions }}</div>{% endif %}
+</header>
+{%- endmacro %}
+
+{# Stack requires a data-label on each value cell. The caller owns native table semantics. #}
+{% macro table_region(label, mode='scroll', classes='') -%}
+<div class="fn-table-wrap{% if mode == 'stack' %} fn-table-stack{% endif %}{% if classes %} {{ classes }}{% endif %}" role="region" aria-label="{{ label }}" tabindex="0">
+  {{ caller() }}
+</div>
+{%- endmacro %}
+
+{# Text for a .fn-money owner. Never insert break tags into attribute values. #}
+{% macro exact_money(cents, currency='', wrap=18) -%}
+  {%- if cents is none -%}—
+  {%- else -%}
+    {%- set formatted = cents | money -%}
+    {%- if formatted | length > wrap -%}
+      {%- for group in formatted.split(',') -%}
+        {{- group -}}{% if not loop.last %},<wbr>{% endif %}
+      {%- endfor -%}
+    {%- else -%}
+      {{- formatted -}}
+    {%- endif -%}
+    {% if currency %} {{ currency }}{% endif %}
+  {%- endif -%}
+{%- endmacro %}
+
+{# Caller supplies the native control, including its id and any described-by association. #}
+{% macro field(id, label, help='', error='') -%}
+<div class="fn-field">
+  <label class="form-label" for="{{ id }}">{{ label }}</label>
+  {{ caller() }}
+  {% if help %}<p class="form-text" id="{{ id }}-help">{{ help }}</p>{% endif %}
+  {% if error %}<p class="fn-feedback" id="{{ id }}-error" role="alert">{{ error }}</p>{% endif %}
+</div>
 {%- endmacro %}
 
 {% macro name_field(id, value='', disabled=false, help='') -%}
-<div class="fn-field">
-  <label class="form-label" for="{{ id }}">Name</label>
+{% call field(id, 'Name', help) %}
   <input class="form-control" id="{{ id }}" name="name" value="{{ value }}" maxlength="100" required autocomplete="off"{% if help %} aria-describedby="{{ id }}-help"{% endif %}{% if disabled %} disabled{% endif %}>
-  {% if help %}<p class="form-text" id="{{ id }}-help">{{ help }}</p>{% endif %}
-</div>
+{% endcall %}
 {%- endmacro %}
 
 {% macro feedback(id) -%}

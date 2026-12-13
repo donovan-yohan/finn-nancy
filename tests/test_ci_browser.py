@@ -26,6 +26,7 @@ BROWSER_MODULES = [
     "tests/test_manage_api.py",
     "tests/test_recon_ui.py",
     "tests/test_upload_ack_browser.py",
+    "tests/test_workspace_review_browser.py",
 ]
 
 

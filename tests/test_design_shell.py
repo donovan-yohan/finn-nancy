@@ -9,7 +9,6 @@ import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
-import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.requests import Request
 
@@ -27,33 +26,30 @@ class Elements(HTMLParser):
         self.nodes.append((tag, dict(attrs)))
 
 
-def render(base="foundation_base.html", path="/connections", **context):
+def render(path="/connections", **context):
     env = Environment(loader=FileSystemLoader(ROOT / "app/web/templates"),
                       autoescape=select_autoescape(["html"]))
     env.globals["pending_action_count"] = lambda: 3
     request = Request({"type": "http", "scheme": "http", "path": path,
                        "server": ("fixture.test", 80), "headers": [], "query_string": b""})
-    template = env.from_string('{% extends "' + base + '" %}'
+    template = env.from_string('{% extends "foundation_base.html" %}'
                               '{% block content %}<h1>Generated workspace</h1>'
                               '<div class="fn-nancy"><p id="nancy-neutral">Generated planning facts</p></div>{% endblock %}')
     return template.render(request=request, **context)
 
 
-def test_compatibility_base_uses_exactly_the_same_shared_foundation():
-    legacy = render("base.html")
-    foundation = render()
-    assert legacy == foundation
-    assert "/static/app.css" not in legacy
-    sheets = [a["href"] for tag, a in Elements(legacy).nodes
+def test_shared_shell_loads_theme_before_foundation_styles():
+    html = render()
+    assert "/static/app.css" not in html
+    sheets = [a["href"] for tag, a in Elements(html).nodes
               if tag == "link" and a.get("rel") == "stylesheet"]
     assert sheets == ["/static/foundation/vendor/bootstrap.min.css",
                       "/static/foundation/tokens.css", "/static/foundation/components.css"]
-    assert legacy.index("/static/theme.js") < legacy.index(sheets[0])
+    assert html.index("/static/theme.js") < html.index(sheets[0])
 
 
-@pytest.mark.parametrize("base", ["base.html", "foundation_base.html"])
-def test_shared_shell_retains_capture_navigation_and_accessibility_hooks(base):
-    html = render(base)
+def test_shared_shell_retains_capture_navigation_and_accessibility_hooks():
+    html = render()
     nodes = Elements(html).nodes
     ids = [a["id"] for _, a in nodes if "id" in a]
     assert len(ids) == len(set(ids)), "Stable hooks must have one owner"
@@ -75,7 +71,8 @@ def test_shared_shell_retains_capture_navigation_and_accessibility_hooks(base):
     assert 'class="theme-control"' in html
     assert html.count('data-theme-select') == 1
     assert 'navigator.serviceWorker.register' in html
-    assert 'htmx:afterOnLoad' in html
+    assert 'htmx:afterOnLoad' not in html
+    assert html.index('/static/foundation/motion.js') < html.index('/static/capture-outbox.js')
 
 
 def test_sandbox_keeps_separate_navigation_and_never_mounts_capture_transport():
@@ -85,12 +82,13 @@ def test_sandbox_keeps_separate_navigation_and_never_mounts_capture_transport():
                       'rel="manifest"', "data-capture-input", 'href="/upload"'):
         assert forbidden not in html
     assert 'sandbox-candidate' in html
+    assert '/static/foundation/motion.js' in html
 
 
 def test_offline_shell_precaches_shared_foundation_and_page_styles():
     worker = (STATIC / "sw.js").read_text()
     for asset in ("foundation/vendor/bootstrap.min.css", "foundation/tokens.css",
-                  "foundation/components.css"):
+                  "foundation/components.css", "foundation/motion.js"):
         assert '"/static/' + asset + '"' in worker
     assert "cacheShell" in worker
 
@@ -112,7 +110,7 @@ def test_shared_macros_escape_content_and_allow_headers_without_actions():
 def test_base_children_keep_title_styles_content_and_script_blocks():
     env = Environment(loader=FileSystemLoader(ROOT / "app/web/templates"))
     request = Request({"type": "http", "path": "/", "headers": [], "query_string": b""})
-    html = env.from_string('''{% extends 'base.html' %}
+    html = env.from_string('''{% extends 'foundation_base.html' %}
     {% block title %}Generated title{% endblock %}
     {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/generated.css">{% endblock %}
     {% block content %}<h1>Generated content</h1>{% endblock %}
@@ -123,7 +121,7 @@ def test_base_children_keep_title_styles_content_and_script_blocks():
 
 
 def test_generated_jinja_shell_in_real_chromium(tmp_path):
-    """One owned browser covers both bases/themes and first-install offline."""
+    """One owned browser covers both themes and first-install offline."""
     from tests.test_household_onboarding_ui import render as render_connections
 
     site = tmp_path / "site"
@@ -132,9 +130,8 @@ def test_generated_jinja_shell_in_real_chromium(tmp_path):
     (site / "sw.js").write_text((STATIC / "sw.js").read_text().replace(
         "__CACHE_VERSION__", "generated-design-shell"))
     shutil.copyfile(STATIC / "manifest.webmanifest", site / "manifest.webmanifest")
-    for route, base in (("index.html", "foundation_base.html"), ("upload", "base.html"),
-                        ("processing", "foundation_base.html")):
-        html = render(base, path="/" if route == "index.html" else "/" + route)
+    for route in ("index.html", "upload", "processing"):
+        html = render(path="/" if route == "index.html" else "/" + route)
         (site / route).write_text(html)
     (site / "connections").write_text(render_connections())
     (site / "generated.css").write_text(".generated-offline{min-height:48px}")

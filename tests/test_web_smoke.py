@@ -60,7 +60,12 @@ def test_dashboard_attention_navigation_uses_wrapping_native_controls(sample_db,
     r = client.get("/")
     assert r.status_code == 200
     css = (Path(__file__).parents[1] / "app/web/static/foundation/components.css").read_text()
-    assert re.search(r"\.fn-actions\s*\{[^}]*display:flex;[^}]*flex-wrap:wrap;[^}]*gap:var\(--space-2\)", css)
+    # Action rows can share the wrapping rule with other components.
+    assert any(
+        '.fn-actions' in (selector.strip() for selector in selectors.split(','))
+        and {'display:flex', 'flex-wrap:wrap', 'gap:var(--space-2)'} <= {item.strip() for item in body.split(';')}
+        for selectors, body in re.findall(r'([^{}]+)\{([^{}]*)\}', css)
+    )
     assert re.search(r"\.btn\s*\{[^}]*display:inline-flex;", css)
     assert '/static/foundation/components.css' in r.text
     attention = re.search(r'<nav class="fn-actions home-attention"[^>]*>(.*?)</nav>', r.text, re.S)
