@@ -271,7 +271,7 @@ def test_chat_preserves_configuration_and_recovery_hooks(client, monkeypatch):
     assert doc.all("p", id="chat-error")[0].attrs["role"] == "alert"
     assert doc.all("p", id="chat-uncertain")[0].attrs["role"] == "status"
     assert doc.all("form", action="/chat/new")[0].attrs["method"] == "post"
-    assert 'src="/static/hermes-chat.js"' in page.text
+    assert 'src="/static/hermes-chat.js?motion=12"' in page.text
     _capture("chat-enabled", page.text)
 
 

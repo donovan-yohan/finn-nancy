@@ -32,10 +32,10 @@ def test_chat_page_loads_native_frontend_disabled_until_configured(app_env):
     response = client.get("/chat")
 
     assert response.status_code == 200
-    assert 'src="/static/hermes-chat.js"' in response.text
+    assert 'src="/static/hermes-chat.js?motion=12"' in response.text
     assert 'data-chat-enabled="false"' in response.text
     assert re.search(r'<textarea[^>]*\bdisabled\b', response.text)
-    assert '<h1 id="chat-title">Ask Nancy</h1>' in response.text
+    assert '<h1 class="fn-role-label" data-fn-role="nancy" id="chat-title">Ask Nancy</h1>' in response.text
     assert "Chat with Namako · Powered by Hermes" in response.text
     assert response.headers["cache-control"] == "no-store"
 
