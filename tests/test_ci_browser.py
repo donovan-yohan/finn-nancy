@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BROWSER_MODULES = [
     "tests/test_ui_theme_browser.py",
     "tests/test_setup_browser.py",
+    "tests/test_banking_browser.py",
     "tests/test_design_banking.py",
     "tests/test_design_manage.py",
     "tests/test_design_shell.py",

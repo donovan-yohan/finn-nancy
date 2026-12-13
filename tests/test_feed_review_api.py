@@ -329,11 +329,28 @@ def test_bank_feed_receipt_in_chromium(keyed, app_env, make_jpeg, fake_llm, tmp_
         assert tab.evaluate("document.querySelector('.banking-receipt select').value") == ''
         tab.evaluate(f"document.querySelector('.banking-receipt select').value = '{tid}'")
         tab.evaluate("document.querySelector('.banking-receipt textarea').value = 'Same purchase'")
+        # Hold the initial settings read; neither the receipt nor the review can
+        # be confirmed yet. Continue through the real request and reload.
+        tab.evaluate("""(() => {
+            const original = window.fetch;
+            window.fetch = async (url, options) => {
+                if (url === '/connections/data/overview') {
+                    await new Promise(resolve => { window.releaseOverview = resolve; });
+                }
+                return original(url, options);
+            };
+        })()""")
+        tab.until("!document.getAnimations().some(a => a.id === 'fn-presence')")
         tab.click("document.querySelector('.banking-receipt button')")
+        tab.until("!!window.releaseOverview")
+        assert tab.evaluate("document.querySelector('.banking-receipt button').dataset.fnMotion") == 'pending'
+        assert _snapshot(app_env) == before
+        tab.evaluate("window.releaseOverview()")
         tab.until("""document.readyState === 'complete' && !!document.querySelector('[data-banking]') &&
             (!document.querySelector('.banking-receipt') || !!document.querySelector('#banking-error:not([hidden])'))""")
         assert not tab.evaluate("document.querySelector('#banking-error:not([hidden])')?.textContent")
         assert not tab.evaluate("!!document.querySelector('.banking-receipt')")
+        assert tab.evaluate("document.querySelector('[data-banking] h1').dataset.fnMotion") == 'accepted'
     settled = _get(keyed, f"/api/review/documents/{detail['doc_id']}")
     assert settled['attachment'] == {'transaction_id': tid, 'reason': 'Same purchase'}
     assert settled['extraction']['id'] == detail['extraction']['id'] and settled['sha256'] == detail['sha256']

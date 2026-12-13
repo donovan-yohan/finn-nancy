@@ -31,6 +31,8 @@ async function main(){
   await c.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
   async function visit(route){await settleInterceptions();await c.call('Page.navigate',{url:base+route});await c.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&document.readyState==='complete'&&!!document.querySelector('h1')`);}
   async function click(selector){
+   await c.eval(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+   await c.eval(`Promise.allSettled(document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished))`);
    await c.eval(`new Promise(resolve=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing control');e.scrollIntoView({block:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(resolve));})`);
    const box=await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const r=e.getBoundingClientRect();if(r.width===0||r.height===0)throw Error('Hidden control');const x=r.x+r.width/2,y=r.y+r.height/2;const hit=document.elementFromPoint(x,y);if(!e.contains(hit))throw Error('Control covered');return{x,y};})()`);
    await c.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...box});
@@ -57,6 +59,7 @@ async function main(){
    await click(`[data-disclosure-key="consent-${member}"] > summary`);await click(`[data-action="consent"][data-member-id="${member}"]`);await settled();
    assert.equal((await(await fetch(base+'/__banking_fixture')).json()).dispatched.length,index*5);
    await click(`[data-action="link"][data-member-id="${member}"]`);await settled();for(const failure of httpErrors.filter(x=>x.url.includes('/connections/data/'))){const body=await c.call('Network.getResponseBody',{requestId:failure.requestId});console.log('generated request failure',failure.status,new URL(failure.url).pathname,body.body);}assert.equal(httpErrors.filter(x=>x.url.includes('/connections/data/')).length,0);await c.until("!!document.querySelector('a[data-focus-key=\"hosted-link\"]')");
+   assert.equal(await c.eval("document.querySelector('[data-fn-motion=accepted]')"),null,'Hosted Link is not connected');
    const hosted=await c.eval("document.querySelector('a[data-focus-key=\"hosted-link\"]').href");assert.equal(hosted,`https://secure.plaid.com/hl/generated-${ordinal}`);
    // Navigate the generated, intercepted Hosted UI then return without tokens.
    const hostedTarget=await c.call('Target.createTarget',{url:'about:blank'});
@@ -87,12 +90,14 @@ async function main(){
     await fetch(base+'/__banking_fixture/failure/sync_not_ready',{method:'POST'});
     await click(`[data-action="sync"][data-connection-id="${ordinal}"]`);await settled();
     const notReady=await c.eval(`document.querySelector('[data-connection="${ordinal}"]').innerText`);
+    assert.equal(await c.eval("document.querySelector('[data-fn-motion=accepted],[data-feedback][data-kind=success]')"),null);
     assert.match(notReady,/Plaid isn’t ready yet. Nothing was staged/);
     assert.match(notReady,/Last staged successfully: Never/);
     assert.equal(await c.eval('document.querySelectorAll("[data-connection] time[datetime]").length'),1);
    }
    await click(`[data-action="sync"][data-connection-id="${ordinal}"]`);await settled();
    assert.match(await c.eval(`document.querySelector('[data-connection="${ordinal}"]').innerText`), /Bank feed sync finished/);
+   assert.equal(await c.eval(`document.querySelector('[data-connection="${ordinal}"] [data-action=sync]').dataset.fnMotion`),'accepted');
    cases.push(`member ${ordinal} consent → hosted server verification → explicit ${ordinal===1?'primary new account':'secondary joint binding'} → sync`);
   }
   await c.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -156,11 +161,16 @@ async function main(){
   await click(first+' [type=submit]');
   for(let attempt=0;attempt<120;attempt++){if((await(await fetch(base+'/__banking_fixture')).json()).failures.read_waiting)break;if(attempt===119)throw Error('Held read boundary not reached');await pause(25);}
   assert.ok(await c.eval(`[...document.querySelectorAll('[data-household-onboarding] input,[data-household-onboarding] select,[data-household-onboarding] button:not([data-action="refresh"])')].every(e=>e.disabled)`));
+  assert.ok(await c.eval(`document.querySelector('${first} [type=submit]').matches('[data-fn-motion=pending][aria-busy=true]')`));
+  assert.equal(await c.eval(`document.querySelector('${first}').closest('[data-scope]').querySelector('[data-feedback]').checkVisibility({checkVisibilityCSS:true})`),false,'the previous refusal is not the pending attempt');
+  await capture('binding-held-read');
   const committed=(await(await fetch(base+'/__banking_fixture')).json()).bindings[0];assert.equal(committed.ownership,'personal');assert.equal(committed.owner_member_id,household.people[0].id);
   await fetch(base+'/__banking_fixture/failure/release_read',{method:'POST'});
   await c.until(`document.querySelector('[data-household-onboarding]').dataset.lastOperation==='read-failed'`);
   assert.ok(await c.eval(`[...document.querySelectorAll('[data-household-onboarding] input,[data-household-onboarding] select,[data-household-onboarding] button:not([data-action="refresh"])')].every(e=>e.disabled)`));
+  assert.equal(await c.eval("document.querySelector('[data-fn-motion]')"),null);
   await click('[data-action="refresh"]');await settled();
+  assert.equal(await c.eval("document.querySelector('[data-fn-motion]')"),null,'retry read is not write acceptance');
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'exclude');
   assert.ok((await bindingFit()).every(r=>r.fits),'restored draft shows the selected exclusion');
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(first)}).dataset.revision`),'2');
@@ -188,6 +198,19 @@ async function main(){
   await capture('connections-staging-time');
   await visit('/bank-feed');await click('.banking-row > summary');
   assert.match(await c.eval('document.querySelector(".banking-row[open] .banking-category").innerText'), /Plaid category/);
+  for(const width of [1440,768,390]){
+   await c.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<500});
+   assert.ok(await c.eval(`(()=>{
+    const row=document.querySelector('.banking-row[open]');
+    const left=sel=>row.querySelector(sel).getBoundingClientRect().left;
+    const bg=sel=>getComputedStyle(row.querySelector(sel)).backgroundColor;
+    const aligned=(first,second)=>Math.abs(left(first)-left(second))<1;
+    return aligned('.banking-merchant','.banking-evidence p') &&
+      (innerWidth<768 || (aligned('.banking-amount','.banking-category div:nth-child(2)') &&
+        aligned('.banking-row-state','.banking-category div:nth-child(3)'))) &&
+      bg('.banking-evidence')!==bg('summary') && document.documentElement.scrollWidth<=innerWidth;
+   })()`),`bank evidence at ${width}`);
+  }
   await capture('feed-evidence-before-booking');
   await visit('/bank-feed/1');
   const category=await c.eval('document.querySelector(".banking-category").innerText');
@@ -197,7 +220,28 @@ async function main(){
   await capture('review-evidence-before-booking');
   await visit('/bank-feed/2');assert.match(await c.eval('document.querySelector(".banking-category").innerText'), /Not provided/);
   cases.push('Plaid facts, missing evidence, no preselection, privacy and committed local staging time');
-  await visit('/bank-feed/1');await click('[name=action][value=new]');await set('[name=flow_kind]','purchase');await set('[name=reason]','Reviewed generated daily expense');await click('#banking-decision [type=submit]');await c.until("location.pathname==='/bank-feed'&&document.readyState==='complete'");
+  await visit('/bank-feed/1');await click('[name=action][value=new]');await set('[name=flow_kind]','purchase');await set('[name=reason]','Reviewed generated daily expense');
+  // Suppress the first committed transaction ID. An incomplete response cannot
+  // trigger feed acceptance; an explicit retry must reuse the same operation.
+  await c.eval(`(() => {
+    const request=window.fetch;
+    window.fetch=async (url,options)=>{
+      const response=await request(url,options);
+      if(url!=='/connections/data/decision/1')return response;
+      window.fetch=request;
+      const result=await response.json();
+      delete result.transaction_id;
+      return Response.json(result);
+    };
+  })()`);
+  await click('#banking-decision [type=submit]');
+  await c.until("document.querySelector('#banking-error:not([hidden])')?.textContent.includes('not confirmed')");
+  assert.equal(await c.eval("document.querySelector('[data-fn-motion]')"),null);
+  assert.equal((await(await fetch(base+'/__banking_fixture')).json()).transactions,1);
+  await click('#banking-decision [type=submit]');await c.until("location.pathname==='/bank-feed'&&document.readyState==='complete'");
+  assert.equal(await c.eval("document.querySelector('[data-banking=feed] h1').dataset.fnMotion"),'accepted');
+  await visit('/bank-feed');
+  assert.equal(await c.eval("document.querySelector('[data-fn-motion=accepted]')"),null,'no replay');
   await visit('/bank-feed/2');await click('[name=action][value="match:1"]');await set('[name=reason]','Reviewed same shared charge');await click('#banking-decision [type=submit]');await c.until("location.pathname==='/bank-feed'&&document.readyState==='complete'");
   const evidence=await(await fetch(base+'/__banking_fixture')).json();assert.equal(evidence.transactions,1);assert.equal(evidence.associations,2);cases.push('primary explicit purchase + secondary explicit match = one canonical booking');
   await visit('/?month=2026-06');assert.ok((await c.eval('document.body.innerText')).includes('12.34'));cases.push('canonical dashboard includes reviewed bank purchase');

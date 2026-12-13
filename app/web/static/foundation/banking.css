@@ -1,31 +1,28 @@
-/* Bank observations and the isolated Sandbox share the existing foundation.
-   Legacy class aliases below style DOM owned by plaid-sandbox.js, not its state. */
 .banking, .sandbox-page, .banking-unavailable { min-width: 0; overflow-wrap: anywhere; }
-.banking-context { margin-bottom: var(--space-6); }
 .banking-feed { border-top: 1px solid var(--line); }
-.banking-row { border-bottom: 1px solid var(--line); }
-.banking-row > summary { display: grid; grid-template-columns: 6rem minmax(0, 1fr) minmax(8rem, auto) 8rem; align-items: center; gap: var(--space-4); padding: var(--space-4); min-height: 88px; cursor: pointer; list-style: none; }
+.banking-row { --bank-date: min(6rem, 15vw); --bank-columns: minmax(0, 1fr) min(12rem, 25vw) min(8rem, 17vw); border-bottom: 1px solid var(--line); }
+.banking-row > summary { display: grid; grid-template-columns: var(--bank-date) var(--bank-columns); align-items: center; gap: var(--space-4); padding: var(--space-4); min-height: 88px; cursor: pointer; list-style: none; }
 .banking-row > summary::-webkit-details-marker { display: none; }
-.banking-row > summary:hover, .banking-row[open] > summary { background: var(--hover); }
+.banking-row > summary:hover { background: var(--surface); }
 .banking-date, .banking-merchant small, .banking-row-state { font-size: var(--small); color: var(--muted); }
 .banking-merchant { font-weight: 600; }
 .banking-merchant small, .banking-row-state small { display: block; font-weight: 400; }
-.banking-amount, .banking-review-amount { font-variant-numeric: tabular-nums lining-nums; }
-.banking-amount { text-align: end; }
-.banking-evidence { display: grid; gap: var(--space-4); padding: var(--space-4); background: var(--surface); }
+.banking-evidence { padding: var(--space-4); background: var(--fn-detail-bg); border-top: 1px solid var(--line); }
+@media (min-width: 768px) {
+  .banking-row > .banking-evidence { padding-inline-start: calc(var(--bank-date) + 2 * var(--space-4)); }
+  .banking-row .banking-facts { display: grid; grid-template-columns: var(--bank-columns); gap: var(--space-4); }
+}
 .banking-review-summary { display: grid; gap: var(--space-3); margin-bottom: var(--space-4); }
-.banking-review-amount { font-size: 1.5rem; }
+.banking-review-amount { justify-self: start; font-size: 1.5rem; }
 .banking-facts { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); margin: 0; }
 .banking-facts dt { font-size: var(--small); color: var(--muted); font-weight: 400; }
 .banking-facts dd { margin: var(--space-1) 0 0; }
 .banking-provider { border-block: 1px solid var(--line); }
 .banking-review-summary .banking-category { margin-block-start: var(--space-4); }
-.banking-notice { margin-block: var(--space-4); padding: var(--space-4); background: var(--surface); border: 1px solid var(--line); }
 .banking-decision { margin-top: var(--space-6); }
 .banking-decision fieldset { display: grid; gap: var(--space-3); min-width: 0; }
 .banking-decision legend { font-size: var(--heading); font-weight: 600; margin-bottom: var(--space-3); }
 .banking-new-details { border-top: 1px solid var(--line); padding-top: var(--space-4); }
-.banking-empty { display: grid; gap: var(--space-3); padding-block: var(--space-6); max-width: 65ch; }
 .banking-late-receipts { margin-top: var(--space-8); }
 .banking-receipt { padding-block: var(--space-6); border-bottom: 1px solid var(--line); }
 .sandbox-heading { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: baseline; }
@@ -129,6 +126,7 @@
   .sandbox-page .sandbox-wide-amount .sandbox-merchant { grid-column: 1 / 3; }
 }
 @media (max-width: 767px) {
+  .banking-row > .banking-evidence { margin-inline: calc(-1 * var(--space-4)); }
   .banking-row > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding-inline: 0; gap: var(--space-2) var(--space-3); }
   .banking-date { grid-column: 1; grid-row: 1; }
   .banking-merchant { grid-column: 1 / -1; grid-row: 2; }
