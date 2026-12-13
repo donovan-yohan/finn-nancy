@@ -1,30 +1,30 @@
 {% extends 'foundation_base.html' %}
+{% import 'foundation_macros.html' as ui %}
 {% from '_banking_category.html' import plaid_category %}
 {% block title %}Bank feed · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/banking.css">{% endblock %}
 {% block content %}
 <section class="banking" data-banking="feed">
-  <header class="fn-page-head"><h1>Bank feed</h1><a class="btn btn-link" href="/connections">Connections</a></header>
-  <p class="fn-muted banking-context">Plaid transactions land here before they appear in Activity.</p>
-  {% if rogers or receipts %}<div id="banking-error" class="fn-feedback banking-notice" role="alert" hidden></div>{% endif %}
+  {% call ui.page_header('Bank feed', description='Activity can show posted transactions before you confirm them here.') %}{{ ui.role_link('Connections', '/connections', 'finn') }}{% endcall %}
+  {% if rogers or receipts %}<div id="banking-error" class="fn-feedback" role="alert" tabindex="-1" hidden></div>{% endif %}
   <div class="banking-feed">
     {% for row in rows %}
     <details class="banking-row">
       <summary>
         <span class="banking-date">{{ row.posted_on }}</span>
         <span class="banking-merchant">{{ row.merchant or row.description }}<small>{{ row.account_name }} · Connected by {{ row.member_name }} · Ledger {{ row.account_id or 'unmapped' }}</small></span>
-        <span class="banking-amount">{{ row.amount_cents|money }} {{ row.currency or 'Currency unknown' }}</span>
+        <span class="banking-amount fn-money">{{ ui.exact_money(row.amount_cents, row.currency or 'Currency unknown') }}</span>
         <span class="banking-row-state">{% if row.pending %}Bank pending{% elif row.kind=='removed' %}Removed{% elif row.needs_review %}Needs review{% elif row.transaction_id %}Associated{% else %}Not included{% endif %}{% if not row.transaction_id %}<small>Not booked</small>{% endif %}</span>
       </summary>
-      <div class="banking-evidence">
+      <div class="fn-stack banking-evidence">
         <p>{{ row.description }}</p>
         {{ plaid_category(row.provider_category) }}
         <dl class="banking-facts"><div><dt>Household view</dt><dd>{{ 'Included' if row.included else 'Not included' }}</dd></div><div><dt>Feed role</dt><dd>{{ row.role or 'Unassigned' }}</dd></div></dl>
-        <div class="fn-actions"><a class="btn btn-outline-secondary" href="/bank-feed/{{ row.id }}">Review transaction</a>{% if row.transaction_id %}<a class="btn btn-link" href="/txn/{{ row.transaction_id }}/edit">Ledger transaction {{ row.transaction_id }}</a>{% endif %}</div>
+        <div class="fn-actions"><a class="btn btn-outline-secondary" href="/bank-feed/{{ row.id }}">Review transaction</a>{% if row.transaction_id %}<a class="fn-link-finn" href="/txn/{{ row.transaction_id }}/edit">Ledger transaction {{ row.transaction_id }}</a>{% endif %}</div>
       </div>
     </details>
     {% else %}
-    <div class="banking-empty"><h2>No bank transactions yet</h2><p><a href="/connections">Connect and sync an account</a> to review its feed.</p></div>
+    <div class="fn-state"><h2>No bank transactions yet</h2><p><a href="/connections">Connect and sync an account</a> to review its feed.</p></div>
     {% endfor %}
   </div>
   {% if rogers %}
@@ -43,28 +43,28 @@
         <summary>
           <span class="banking-date">{{ alert.authorized_on }}</span>
           <span class="banking-merchant">{{ alert.merchant }}<small>Card ending {{ alert.card_last4 }}</small></span>
-          <span class="banking-amount">{{ alert.amount_cents|money }} {{ alert.currency }}</span>
+          <span class="banking-amount fn-money">{{ ui.exact_money(alert.amount_cents, alert.currency) }}</span>
           <span class="banking-row-state">{% if alert.decision == 'confirm' %}Account confirmed{% elif alert.decision == 'dismiss' %}Dismissed{% else %}Needs review{% endif %}<small>Not booked</small></span>
         </summary>
-        <div class="banking-evidence">
+        <div class="fn-stack banking-evidence">
           {% if alert.decision %}<p>Last review{% if alert.reviewed_account %} for {{ alert.reviewed_account }}{% endif %}: {{ alert.reason }}</p>{% endif %}
           <p>{% if alert.suggested_account %}Mapped account: {{ alert.suggested_account }}{% else %}No eligible account mapping for this card.{% endif %}</p>
           {% if rogers.writable %}
           <form class="banking-alert fn-editor" data-alert="{{ alert.id }}" data-review="{{ alert.review_id or 0 }}" data-account="{{ alert.suggested_account_id or '' }}">
             <div class="fn-field"><label class="form-label" for="alert-reason-{{ alert.id }}">Review reason</label><textarea class="form-control" id="alert-reason-{{ alert.id }}" name="reason" required maxlength="500" rows="2"></textarea></div>
             <div class="fn-actions">
-              {% if alert.suggested_account %}<button class="btn btn-primary" type="submit" value="confirm">Confirm account</button>{% endif %}
+              {% if alert.suggested_account %}<button class="btn btn-finn" type="submit" value="confirm">Confirm account</button>{% endif %}
               <button class="btn btn-outline-secondary" type="submit" value="dismiss">Dismiss alert</button>
             </div>
           </form>
           {% endif %}
         </div>
       </details>
-      {% else %}<p class="banking-empty">No alerts on this page.</p>{% endfor %}
+      {% else %}<p class="fn-state">No alerts on this page.</p>{% endfor %}
     </div>
-    <div class="fn-actions">
-      {% if request.query_params.get('alerts_before') %}<a class="btn btn-link" href="/bank-feed#rogers-alerts">Latest alerts</a>{% endif %}
-      {% if rogers.older %}<a class="btn btn-link" href="/bank-feed?alerts_before={{ rogers.older }}#rogers-alerts">Older alerts</a>{% endif %}
+    <div class="fn-pagination">
+      {% if request.query_params.get('alerts_before') %}<a class="fn-link-finn" href="/bank-feed#rogers-alerts">Latest alerts</a>{% endif %}
+      {% if rogers.older %}<a class="fn-link-finn" href="/bank-feed?alerts_before={{ rogers.older }}#rogers-alerts">Older alerts</a>{% endif %}
     </div>
   </section>
   {% endif %}
@@ -74,7 +74,7 @@
 
     {% for r in receipts %}
     <article>
-      <h3>{{ r.merchant }} · {{ r.amount_cents|money }}</h3>
+      <h3>{{ r.merchant }} · <span class="fn-money">{{ ui.exact_money(r.amount_cents) }}</span></h3>
       <p>{{ r.posted_on }} · <a href="{{ r.original_href }}">View receipt</a></p>
       {% for t in r.candidates if not t.can_attach %}
       <p class="fn-muted">{{ t.posted_on }} · {{ t.counterparty or t.description }} · Ledger {{ t.account_id }} · {{ t.id }} · {{ 'Closed period' if t.period_locked else 'Attachment unavailable' }}</p>
@@ -90,7 +90,7 @@
       <form class="banking-receipt fn-editor" data-extraction="{{ r.extraction_id }}" data-receipt-token="{{ r.receipt_token }}">
         <div class="fn-field"><label class="form-label" for="receipt-transaction-{{ r.extraction_id }}">Attach to existing purchase</label><select class="form-select" id="receipt-transaction-{{ r.extraction_id }}" name="transaction_id" required><option value="">Choose reviewed transaction</option>{% for t in choices %}<option value="{{ t.id }}">{{ t.posted_on }} · {{ t.counterparty or t.description }} · Ledger {{ t.account_id }} · {{ t.id }}</option>{% endfor %}</select></div>
         <div class="fn-field"><label class="form-label" for="receipt-reason-{{ r.extraction_id }}">Reason</label><textarea class="form-control" id="receipt-reason-{{ r.extraction_id }}" name="reason" required maxlength="500" rows="3"></textarea></div>
-        <div class="fn-actions"><button class="btn btn-primary" type="submit">Attach receipt evidence</button></div>
+        <div class="fn-actions"><button class="btn btn-finn" type="submit">Attach receipt evidence</button></div>
       </form>
       </template>
       {% endif %}
