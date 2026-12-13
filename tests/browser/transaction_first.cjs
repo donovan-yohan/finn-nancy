@@ -177,8 +177,15 @@ async function savedViewJourney({cdp, visit, click, screenshot}) {
   await click(`${last} summary`);
   await click(`${last} button[value=wrong]`);
   await cdp.until("location.pathname==='/activity/review' && document.querySelector('button[value=undo_wrong]')?.checkVisibility()");
+  assert.equal(await cdp.eval("document.getElementById('review-receipt').dataset.fnMotion"),'accepted');
   assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);
   await screenshot('transaction-first-private-review');
+  // Replaying the exact operation acknowledges it, but is not a new review.
+  await cdp.call('Page.reload', {ignoreCache:true});
+  await cdp.until("performance.getEntriesByType('navigation')[0]?.type==='reload' && document.readyState==='complete'");
+  assert.equal(await cdp.eval("document.getElementById('review-receipt')?.textContent"),'Review saved.');
+  assert.equal(await cdp.eval("document.getElementById('review-receipt').hasAttribute('data-fn-motion')"),false);
+  assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);
   await click('button[value=undo_wrong]');
   await cdp.until("location.pathname==='/activity/review' && document.readyState==='complete' && document.body.textContent.includes('Review saved.') && !document.querySelector('button[value=undo_wrong]')");
   assert.deepEqual(await cdp.eval(allRows), [complete.at(-1)]);

@@ -168,7 +168,8 @@ def _editor_form(client, path, action="edit"):
     from tests.test_design_nancy import Document
 
     page = Document(client.get(path).raise_for_status().text).root
-    form, = page.all("form", **{"class": "transaction-form" if action == "edit" else "transaction-delete"})
+    marker = "transaction-form" if action == "edit" else "transaction-delete"
+    form, = [f for f in page.all("form", method="post") if marker in f.attrs.get("class", "").split()]
     fields = {n.attrs["name"]: n.attrs["value"] for n in form.all("input") if n.attrs.get("type") != "checkbox"}
     fields.update({n.attrs["name"]: n.text for n in form.all("textarea")})
     for select in form.all("select"):

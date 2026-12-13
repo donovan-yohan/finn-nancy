@@ -8,11 +8,12 @@
   <input type="hidden" name="operation_key" value="{{ review_nonce }}:{{ t.activity_id }}:{{ action }}">
   <input type="hidden" name="scope" value="{{ review_scope }}">
   <input type="hidden" name="destination" value="{{ review_destination }}">
-  <button class="btn btn-outline-secondary" name="action" value="{{ action }}"{% if accessible %} aria-label="{{ accessible }}"{% endif %}{% if pressed is not none %} aria-pressed="{{ 'true' if pressed else 'false' }}"{% endif %}>{{ label }}</button>
+  {% set appearance = 'btn btn-danger' if action == 'wrong' else 'btn btn-outline-secondary' %}
+  <button class="{{ 'fn-choice' if pressed is not none else appearance }}" name="action" value="{{ action }}"{% if accessible %} aria-label="{{ accessible }}"{% endif %}{% if pressed is not none %} aria-pressed="{{ 'true' if pressed else 'false' }}"{% endif %}>{{ label }}</button>
 </form>
 {%- endmacro %}
 {% if filters is defined and filters.contributors and not append %}
-<p class="tx-scope" data-spending-cents="{{ activity_projection.spending_cents }}">{{ activity_projection.spending_cents|money }} {{ activity_projection.currency }} · Spending contributors</p>
+<p class="tx-scope" data-spending-cents="{{ activity_projection.spending_cents }}"><span class="fn-money">{{ exact_money(activity_projection.spending_cents, activity_projection.currency) }}</span> · Spending contributors</p>
 {% endif %}
 {% if not append %}
 {% if (activity_projection is defined or spending is defined) and not can_review_activity %}
@@ -20,13 +21,14 @@
 {% endif %}
 <div class="tx-list" id="tx-list">
   <div class="tx-head" aria-hidden="true">
-    <span>Date</span><span>Description</span><span>Account</span><span>Categories</span><span class="tx-money">Transaction amount</span><span></span>
+    <span>Date</span><span>Description</span><span>Account</span><span>Categories</span><span class="fn-money">Transaction amount</span><span class="tx-review-heading">Review</span>
   </div>
 {% endif %}
   {% set transaction_link = 'View transaction' if web_capture_read_only() else 'Edit transaction' %}
   {% for t in transactions %}
-  {% set formatted_amount = t.amount_cents | money %}
+  {% set formatted_amount = exact_money(t.amount_cents, wrap=20) %}
   {% set ledger = not t.source_kind is defined or t.source_kind == 'ledger' %}
+  <div class="tx-entry">
   <details class="tx-row"{% if ledger %} data-why-url="/chat?why={{ t.id }}"{% endif %}{% if t.activity_id is defined %} data-activity-id="{{ t.activity_id }}"{% if t.contribution_cents is not none %} data-contribution-cents="{{ t.contribution_cents }}"{% endif %}{% endif %} id="{{ 'transaction' if ledger else t.source_kind }}-{{ t.id }}">
     <summary class="tx-summary{% if formatted_amount|length > 20 %} tx-summary-long{% endif %}">
       <span class="tx-date">{{ t.posted_on }}</span>
@@ -34,34 +36,34 @@
       <span class="tx-account">{{ t.account_name or 'Account not mapped' }}</span>
       <span class="tx-cats">
         {% if t.categories or ledger %}{{ t.categories or 'Uncategorized' }}{% endif %}
-        {% if t.source_chips is defined %}{% for source in t.source_chips %}<span class="activity-source">{{ source }}</span>{% endfor %}{% endif %}
-        {% if t.wrong %}<span class="tx-review">Marked wrong</span>{% endif %}
-        {% if t.flagged %}<span class="tx-review">Flagged</span>{% endif %}
-        {% if t.recognized and not t.wrong %}<span class="activity-source">Recognized</span>{% endif %}
-        {% if t.contribution_reason == 'pending' %}<span class="activity-source">Pending</span>{% endif %}
-        {% if t.contribution_reason in ('possible_ledger_copy', 'possible_statement_copy', 'ambiguous_overlap') %}<span class="activity-source">Possible overlap</span>{% endif %}
-        {% if ledger and t.semantic_status != 'complete' %}<span class="tx-review">Needs accounting review</span>{% endif %}
+        {% if t.source_chips is defined %}{% for source in t.source_chips %}<span class="fn-status activity-source text-body">{{ source }}</span>{% endfor %}{% endif %}
+        {% if t.wrong %}<span class="tx-review fn-status" data-kind="warning">Marked wrong</span>{% endif %}
+        {% if t.flagged %}<span class="tx-review fn-status" data-kind="warning">Flagged</span>{% endif %}
+        {% if t.recognized and not t.wrong %}<span class="fn-status activity-source text-body">Recognized</span>{% endif %}
+        {% if t.contribution_reason == 'pending' %}<span class="fn-status activity-source" data-kind="warning">Pending</span>{% endif %}
+        {% if t.contribution_reason in ('possible_ledger_copy', 'possible_statement_copy', 'ambiguous_overlap') %}<span class="fn-status activity-source" data-kind="warning">Possible overlap</span>{% endif %}
+        {% if ledger and t.semantic_status != 'complete' %}<span class="tx-review fn-status" data-kind="warning">Needs accounting review</span>{% endif %}
       </span>
-      <span class="tx-amount tx-money" data-label="amount">{% if formatted_amount|length > 20 %}{% for chunk in formatted_amount.split(',') %}<span class="tx-money-chunk">{{ chunk }}{% if not loop.last %},{% endif %}</span>{% if not loop.last %}<wbr>{% endif %}{% endfor %}{% else %}{{ formatted_amount }}{% endif %} {{ t.currency or 'Currency unknown' }}</span>
-      <span class="tx-chevron" aria-hidden="true">⌄</span>
+      <span class="tx-amount fn-money" data-label="amount">{{ formatted_amount }} {{ t.currency or 'Currency unknown' }}</span>
+      <svg class="tx-chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
+        <path d="M2 4 6 8 10 4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      </svg>
     </summary>
     <div class="tx-evidence">
-      <dl>
-        {% if ledger %}
-        <div><dt>Transaction</dt><dd>#{{ t.id }}</dd></div>
-        <div><dt>Counterparty</dt><dd>{{ t.counterparty or '—' }}</dd></div>
-        <div><dt>Accounting flow</dt><dd>{{ t.flow_kind | replace('_', ' ') }}</dd></div>
-        {% endif %}
-        <div><dt>Posted date</dt><dd>{{ t.posted_on }}</dd></div>
-        <div><dt>Account</dt><dd>{{ t.account_name }}</dd></div>
-        <div><dt>Currency</dt><dd>{{ t.currency or 'Currency unknown' }}</dd></div>
+      <dl class="fn-definition">
+        <div class="tx-posted"><dt>Posted date</dt><dd>{{ t.posted_on }}</dd></div>
+        {% if ledger %}<div class="tx-reference"><dt>Transaction</dt><dd>#{{ t.id }}</dd></div>{% endif %}
+        <div class="tx-bank"><dt>Account</dt><dd>{{ t.account_name or 'Account not mapped' }}</dd></div>
+        {% if ledger %}<div class="tx-flow"><dt>Accounting flow</dt><dd>{{ t.flow_kind | replace('_', ' ') }}</dd></div>{% endif %}
+        <div class="tx-currency"><dt>Currency</dt><dd>{{ t.currency or 'Currency unknown' }}</dd></div>
+        {% if ledger %}<div class="tx-party"><dt>Counterparty</dt><dd>{{ t.counterparty or '—' }}</dd></div>{% endif %}
         {% if ledger and t.semantic_status != 'complete' %}<div><dt>Needs accounting review</dt><dd>{{ t.semantic_reason }}</dd></div>{% endif %}
         {% if t.activity_id is defined %}
           {% set reasons = {'ledger_report': 'Recorded spending', 'statement_flow': 'Statement flow', 'purchase_marker': 'Purchase shown by source', 'household_purchase': 'Confirmed household evidence', 'unmapped_account': 'Account not mapped', 'pending': 'Pending', 'not_spending': 'Not spending', 'marked_wrong': 'Marked wrong', 'excluded_source': 'Source excluded', 'unsupported_currency': 'Unsupported currency', 'changed_linked_source': 'Linked source changed', 'unresolved_flow': 'Spending not established', 'possible_ledger_copy': 'Possible copy of a recorded transaction', 'possible_statement_copy': 'Possible copy of a statement purchase', 'ambiguous_overlap': 'Possible overlap with another source', 'secondary_source': 'Secondary Plaid source'} %}
-          <div><dt>Spending</dt><dd>{% if t.contribution_cents is not none %}{{ t.contribution_cents|money }} · {% else %}Not counted · {% endif %}{{ reasons[t.contribution_reason] }}</dd></div>
+          <div><dt>Spending</dt><dd>{% if t.contribution_cents is not none %}<span class="fn-money">{{ exact_money(t.contribution_cents) }}</span> · {% else %}Not counted · {% endif %}{{ reasons[t.contribution_reason] }}</dd></div>
           {% for hint in t.suggestions %}
             <div><dt>{{ 'Possible match' if hint.kind == 'match' else 'Suggested category' }}</dt>
-              <dd>{% if hint.kind == 'match' %}<a href="{{ hint.href }}">View recorded transaction</a>{% else %}{{ hint.label }}{% endif %} · {{ hint.reason }}</dd></div>
+              <dd>{% if hint.kind == 'match' %}{{ role_link('View recorded transaction', hint.href, 'finn') }}{% else %}{{ hint.label }}{% endif %} · {{ hint.reason }}</dd></div>
           {% endfor %}
         {% endif %}
       </dl>
@@ -71,7 +73,7 @@
         <ul>
           {% for original in t.originals %}
           {% if original.original_href %}
-          <li><a class="btn btn-link" href="{{ original.original_href }}">{{ original_label(original, t.originals) }}</a></li>
+          <li>{{ role_link(original_label(original, t.originals), original.original_href, 'finn') }}</li>
           {% else %}<li>{{ original_label(original, t.originals) }} (unavailable)</li>{% endif %}
           {% endfor %}
         </ul>
@@ -81,13 +83,13 @@
       </div>{% endif %}
       <div class="fn-actions">
         {% if ledger %}
-        <a class="btn btn-link" href="/txn/{{ t.id }}/edit">{{ transaction_link }}</a>
-        <a class="btn btn-link" href="/chat?why={{ t.id }}">Why this transaction?</a>
+        <a class="btn btn-outline-secondary" data-fn-role="finn" href="/txn/{{ t.id }}/edit">{{ transaction_link }}</a>
+        <a class="btn btn-outline-secondary" data-fn-role="nancy" href="/chat?why={{ t.id }}">Why this transaction?</a>
         {% endif %}
         {% for source in t.source_refs %}
-          {% if source.kind == 'plaid' %}<a class="btn btn-link" href="{{ source.href }}">{{ 'Plaid source changed' if source.changed else 'View Plaid source' }}</a>
+          {% if source.kind == 'plaid' %}{{ role_link('Plaid source changed' if source.changed else 'View Plaid source', source.href, 'finn') }}
           {% elif source.kind == 'statement' and not ledger %}
-            {% if source.original_href %}<a class="btn btn-link" href="{{ source.original_href }}">View statement original</a>
+            {% if source.original_href %}{{ role_link('View statement original', source.original_href, 'finn') }}
             {% else %}<span class="fn-muted">Statement original unavailable.</span>{% endif %}
           {% endif %}
         {% endfor %}
@@ -112,12 +114,15 @@
     </div>
     {% endif %}
     {% if reviewable %}
+    <div class="fn-actions tx-quick">
     {% if t.wrong %}{{ review_form(t, 'undo_wrong', 'Undo mark wrong', 'Undo mark wrong: ' ~ t.description) }}
     {% else %}{{ review_form(t, 'unrecognize' if t.recognized else 'recognize', 'Recognize', 'Recognize: ' ~ t.description, t.recognized) }}{% endif %}
-    {{ review_form(t, 'unflag' if t.flagged else 'flag', '?', 'Flag for follow-up: ' ~ t.description, t.flagged) }}
+    {{ review_form(t, 'unflag' if t.flagged else 'flag', 'Flag', 'Flag for follow-up: ' ~ t.description, t.flagged) }}
+    </div>
     {% endif %}
   </div>
   {% endif %}
+  </div>
   {% endfor %}
   {% if not transactions and not append %}
   <div class="tx-empty">
@@ -135,7 +140,7 @@
   </div>
   {% endif %}
   {% if continuation or resume_fields %}
-  <button class="btn btn-outline-secondary load-more"
+  <button class="btn btn-outline-secondary d-flex ms-auto my-4 load-more"
           {% if continuation and continuation.startswith('/activity/views/') %}data-reopen-view="{{ continuation.partition('?')[0] }}"{% endif %}
           {% if resume_fields %}hx-post="/activity/resume" hx-vals='{{ resume_fields|tojson }}'
           {% else %}hx-get="{{ continuation }}"{% endif %}
@@ -160,6 +165,7 @@
       if (event.target.closest('a,button,input,textarea,select,label')) return;
       var row = event.target.closest('[data-why-url]');
       if (!row) return;
+      clear();
       active = {
         row: row,
         x: event.clientX,
@@ -167,7 +173,7 @@
         timer: window.setTimeout(function () {
           var url = row.getAttribute('data-why-url');
           clear();
-          if (url) window.location.assign(url);
+          if (url && row.isConnected) window.location.assign(url);
         }, 500)
       };
     });
@@ -182,6 +188,7 @@
     document.addEventListener('pointercancel', clear);
     document.addEventListener('pointerleave', clear, true);
     document.addEventListener('scroll', clear, true);
+    window.addEventListener('pagehide', clear);
   })();
 </script>
 {% endif %}

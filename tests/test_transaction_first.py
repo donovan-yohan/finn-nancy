@@ -534,6 +534,9 @@ def test_cancelled_private_filter_stays_post_only_through_mode_and_review(empty_
     replay = client.post("/activity/review", headers=ORIGIN, data=wrong, follow_redirects=True)
     assert replay.status_code == 200 and "Undo mark wrong" not in replay.text
     assert "Activity changed since this review was saved." in replay.text
+    assert 'data-kind="success" id="review-receipt"' in receipt.text
+    assert 'data-kind="warning" id="review-receipt"' in replay.text
+    assert 'fnMotion.success(' not in replay.text
     with engine.read_conn(empty_db) as conn:
         assert [row[0] for row in conn.execute("SELECT action FROM activity_review_events ORDER BY id")] == ["wrong", "undo_wrong"]
     for response in (receipt, undone, replay):

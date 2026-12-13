@@ -45,7 +45,7 @@ def test_filter_labels_and_native_toolbar_preserve_query_contract(app_env):
     assert 'name="semantic_review" value="1"' in text
     assert 'name="report_bucket" value="expense"' in text
     assert 'name="category_resolution" value="accepted"' in text
-    assert '<details class="tx-filter-details" open>' in text
+    assert '<details class="fn-disclosure tx-filter-details" open>' in text
     assert 'id="activity-read-error"' in text
     assert 'Activity could not load.' in text
 

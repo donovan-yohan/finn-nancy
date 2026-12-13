@@ -155,12 +155,19 @@ async function main() {
       await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',...values});
       await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',...values,text:'',unmodifiedText:''});
     }
+    // Native open changes before the shared disclosure has finished moving.
+    // Measure and hit-test the real destination only after its final frame.
+    async function settleMotion() {
+      await cdp.eval(`new Promise(requestAnimationFrame).then(()=>Promise.allSettled(
+        document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished))).then(()=>true)`);
+    }
     async function open(id) {
       const selector=`#transaction-${id}`;
       assert.equal(await cdp.eval(`document.querySelector(${JSON.stringify(selector)}).open`),false);
       assert.equal(await cdp.eval(`document.querySelector(${JSON.stringify(selector+' .tx-originals')}).checkVisibility({contentVisibilityAuto:true})`),false);
       await cdp.eval(`document.querySelector(${JSON.stringify(selector+' summary')}).focus()`);
       await key('Enter'); await cdp.until(`document.querySelector(${JSON.stringify(selector)}).open`);
+      await settleMotion();
     }
     const originals=new Map();
     function original(doc) {
@@ -185,6 +192,7 @@ async function main() {
       await cdp.until(`location.href===${JSON.stringify(base+route)}&&document.readyState==='complete'&&!!document.querySelector(${JSON.stringify(selector)})&&!document.querySelector('.htmx-request,.htmx-settling,.htmx-swapping')`);
     }
     async function activate(selector,width,steps) {
+      await settleMotion();
       const pos=await cdp.eval(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});
         n.scrollIntoView({block:'center',behavior:'instant'}); const r=n.getBoundingClientRect();
         const x=r.x+r.width/2,y=r.y+r.height/2;
