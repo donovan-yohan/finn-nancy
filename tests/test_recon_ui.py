@@ -545,7 +545,9 @@ def test_confirm_held_across_ledger_edit_in_chromium(app_env, keyed_client, tmp_
         assert tab.evaluate("!!document.querySelector('main .fn-page-head [role=alert]')")
         assert not tab.evaluate("!!document.querySelector('[data-fn-motion=accepted]')")
         _click(tab, recovery)
-        tab.until("document.querySelector('.evidence-candidates')?.innerText.includes('Different purchase')")
+        # Let the native fragment scroll reach the line before _click centers its button.
+        _visible(tab, f"#line-{line}:target h2")
+        assert tab.evaluate("document.querySelector('.evidence-candidates')?.innerText.includes('Different purchase')")
         assert tab.evaluate("location.hash") == f"#line-{line}"
         assert snapshot(app_env) == before
         _click(tab, button)
