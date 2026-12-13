@@ -277,6 +277,149 @@ def test_upload_toast_retires_only_confirmed_removal(uploads, tmp_path, make_jpe
         assert tab.evaluate('pagePosts') == 1 and replies.empty()
 
 
+def _saved_upload(tab, uploads, tmp_path, make_jpeg):
+    origin, replies = uploads
+    file = tmp_path / 'Generated.jpg'
+    file.write_bytes(make_jpeg())
+    # Allow tests to pause the outbox at transaction boundaries, keeping the real store.
+    tab.call('Page.addScriptToEvaluateOnNewDocument', source="""
+        Object.defineProperty(window, 'FinnCaptureStore', {configurable: true, set(store) {
+            Object.defineProperty(window, 'FinnCaptureStore', {value: {...store}});
+        }});
+    """)
+    _submit(tab, origin, [file], touch=False, worker=False)
+    ack, release = replies.get(timeout=8)
+    release.set()
+    tab.evaluate(f'window.captureId = "{ack["client_capture_id"]}"')
+    tab.evaluate("""
+        window.readAck = () => FinnCaptureStore.getCapture(captureId);
+        window.poll = () => document.dispatchEvent(new Event('visibilitychange'));
+        window.reads = [];
+        const sendStatus = window.fetch;
+        window.fetch = async (...args) => {
+            const response = await sendStatus(...args);
+            if (args[0] === '/captures/' + captureId) {
+                const s = await response.clone().json();
+                reads.push([s.server_state, s.source_document_id]);
+            }
+            return response;
+        };
+    """)
+    tab.until('readAck().then(r => r.onlineAckTelemetryRecorded && !r.file)')
+    tab.until('document.querySelector(".capture-toast-link")?.innerText.includes("Saved on server")')
+    tab.evaluate('document.querySelector(".capture-toast-link").focus()')
+    return ack['source_document_id']
+
+
+def _assert_removed_upload(tab, replies):
+    assert tab.evaluate('readAck().then(r => [r.serverDocumentId, r.serverState, r.file, !!r.durableAt])') == [
+        None, 'failed', None, True]
+    tab.until('document.querySelector("#capture-announcer").textContent.includes("File no longer available")')
+    for selector in ('.capture-toast-link', '#results a'):
+        link = f'document.querySelector("{selector}")'
+        assert tab.evaluate(f'{link}.getAttribute("href")') == '/processing'
+        assert tab.evaluate(f'{link}.innerText').endswith('File no longer available · View processing')
+    assert tab.evaluate('pagePosts') == 1 and replies.empty()
+
+
+def test_confirmed_removal_races_processing_failure(uploads, app_env, tmp_path, make_jpeg):
+    from app.db import engine
+
+    origin, replies = uploads
+    with httpx.Client(base_url=origin, trust_env=False) as client, _browser(tmp_path) as tab:
+        doc = _saved_upload(tab, uploads, tmp_path, make_jpeg)
+        # Each poll has consumed its real GET but not started its IndexedDB write.
+        tab.evaluate("""
+            window.writes = [];
+            const update = FinnCaptureStore.updateCapture;
+            FinnCaptureStore.updateCapture = async (...args) => {
+                const gate = {};
+                writes.push(gate);
+                await new Promise(resolve => { gate.release = resolve });
+                try { return await update(...args); } finally { gate.done = true; }
+            };
+        """)
+        with engine.write_tx(app_env) as conn:
+            conn.execute("UPDATE source_documents SET status='needs_review' WHERE id=?", (doc,))
+        tab.evaluate('poll()')
+        tab.until('writes.length === 1')
+        with engine.write_tx(app_env) as conn:
+            conn.execute("UPDATE jobs SET status='dead' WHERE source_document_id=?", (doc,))
+        tab.evaluate('poll()')
+        tab.until('writes.length === 2')
+        assert client.post(f'/review/doc/{doc}/delete').status_code == 303
+        tab.evaluate('poll()')
+        tab.until('writes.length === 3')
+        assert tab.evaluate('reads') == [['needs_review', doc], ['failed', doc], ['failed', None]]
+        assert tab.evaluate('readAck().then(r => r.state)') == 'saved'
+        tab.evaluate('writes[1].release()')
+        tab.until('writes[1].done')
+        assert tab.evaluate('readAck().then(r => [r.state, r.serverDocumentId])') == ['failed', doc]
+        tab.evaluate('writes[2].release()')
+        tab.until('writes[2].done')
+        _assert_removed_upload(tab, replies)
+        # A late review response must neither restore the link nor announce success.
+        tab.evaluate('writes[0].release()')
+        tab.until('writes[0].done')
+        assert 'File no longer available' in tab.evaluate('document.querySelector("#capture-announcer").textContent')
+        _assert_removed_upload(tab, replies)
+
+
+def test_confirmed_removal_recovers_failed_ack_on_reconnect(uploads, app_env, tmp_path, make_jpeg):
+    from app.db import engine
+
+    origin, replies = uploads
+    with httpx.Client(base_url=origin, trust_env=False) as client, _browser(tmp_path) as tab:
+        doc = _saved_upload(tab, uploads, tmp_path, make_jpeg)
+        with engine.write_tx(app_env) as conn:
+            conn.execute("UPDATE jobs SET status='dead' WHERE source_document_id=?", (doc,))
+        tab.evaluate('poll()')
+        tab.until('readAck().then(r => r.state === "failed")')
+        # A failed ACK gets a recovery read, not a recurring timer.
+        tab.evaluate('new Promise(resolve => setTimeout(resolve, 2200))')
+        assert tab.evaluate('reads') == [['failed', doc]]
+        tab.call('Network.enable')
+        _offline(tab, True)
+        assert client.post(f'/review/doc/{doc}/delete').status_code == 303
+        _offline(tab, False)
+        tab.until('document.querySelector("#capture-announcer").textContent.includes("Back online") || reads.length > 1')
+        tab.evaluate('new Promise(resolve => setTimeout(resolve, 2200))')
+        assert tab.evaluate('reads') == [['failed', doc], ['failed', None]]
+        _assert_removed_upload(tab, replies)
+
+
+@pytest.mark.parametrize('replacement', ['other-ack', 'device'])
+def test_confirmed_removal_cannot_retire_replacement(uploads, tmp_path, make_jpeg, replacement):
+    origin, replies = uploads
+    with httpx.Client(base_url=origin, trust_env=False) as client, _browser(tmp_path) as tab:
+        doc = _saved_upload(tab, uploads, tmp_path, make_jpeg)
+        assert client.post(f'/review/doc/{doc}/delete').status_code == 303
+        # Replace the polled owner after dispatch but before the app sees the tombstone.
+        tab.evaluate(f'window.device = {json.dumps(replacement == "device")}')
+        tab.evaluate("""
+            const fetchStatus = window.fetch, store = FinnCaptureStore;
+            window.fetch = async (...args) => {
+                const response = await fetchStatus(...args);
+                if (args[0] === '/captures/' + captureId) {
+                    const row = await readAck();
+                    if (device) row.file = new File(['retained'], 'local.jpg');
+                    else row.serverDocumentId++;
+                    row.updatedAt = 'unchanged';
+                    await store.putCapture(row);
+                    const list = store.listCaptures;
+                    store.listCaptures = () => { window.rendered = true; return list(); };
+                }
+                return response;
+            };
+            poll();
+        """)
+        tab.until('window.rendered')
+        assert tab.evaluate('reads') == [['failed', None]]
+        assert tab.evaluate('readAck().then(async r => [r.serverDocumentId, r.updatedAt, await r.file?.text()])') == [
+            doc if replacement == 'device' else doc + 1, 'unchanged', 'retained' if replacement == 'device' else None]
+        assert tab.evaluate('pagePosts') == 1 and replies.empty()
+
+
 @pytest.mark.parametrize('touch', [False, True])
 def test_worker_ack_replaces_pending_on_upload(uploads, tmp_path, make_jpeg, touch):
     origin, replies = uploads
