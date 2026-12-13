@@ -27,17 +27,31 @@ def snapshot(db):
 
 def test_policy_editors_identify_same_name_accounts_before_save(app_env, web):
     with engine.write_tx(app_env) as conn:
-        conn.execute("UPDATE accounts SET name='Everyday', institution='Generated Bank' WHERE id IN (1, 2)")
+        conn.execute("UPDATE accounts SET name='Everyday', institution='Generated Bank', kind='savings' WHERE id IN (1, 2)")
+    fields = {
+        'effective_from_month': 'Effective month', 'configuration_state': 'Configuration',
+        'requirement_mode': 'Requirement', 'cadence': 'Cadence', 'anchor_month': 'Anchor month',
+        'active_from': 'Active from', 'active_to': 'Active to', 'reason': 'Change reason',
+    }
     manage = document(web.get('/manage'))
     policies = one(manage, id='statement-policies')
     for account in (1, 2):
         path = f'/manage/accounts/{account}/statement-policy'
         record, = [row for row in policies.find_all('details') if row.find_all('form', action=path)]
-        summary = one(record, 'summary').text
         page = document(web.get(path, params={'month': '2026-05'}))
-        one(page, 'form', action=path + '?month=2026-05')
-        for label in ('Everyday', 'Generated Bank', f'Ledger #{account}'):
-            assert label in summary and label in one(page, 'h1').text
+        identity = f'Everyday · Generated Bank · savings · Ledger #{account}'
+        assert identity in one(record, 'summary').text and identity in one(page, 'h1').text
+        for form in (one(record, 'form', action=path), one(page, 'form', action=path + '?month=2026-05')):
+            for name, label in fields.items():
+                control = one(form, name=name)
+                assert control.attrs['form'] == form.attrs['id']
+                assert one(form, 'label', **{'for': control.attrs['id']}).text == label
+                accessible = control.attrs['aria-label']
+                assert label.lower() in accessible.lower()
+                assert accessible.endswith(f' for {identity}')
+            save = one(form, 'button', type='submit')
+            assert save.text == 'Save policy'
+            assert save.attrs['aria-label'] == f'Save policy for {identity}'
 
 
 def test_account_creation_discloses_currency(web):
