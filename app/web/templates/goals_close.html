@@ -1,32 +1,26 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import role_link %}
+{% from "foundation_macros.html" import role_link, page_header, exact_money, field %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/nancy.css">{% endblock %}
 {% block title %}Preview funding · Finn Nancy{% endblock %}
-{% macro amount(cents) -%}{{ cents | money | replace(',', ',<wbr>') | safe }}{%- endmacro %}
-{% macro sources(items) -%}{% for source in items %}{{ source.category_name }} ({{ amount(source.cents) }}){{ ', ' if not loop.last }}{% endfor %}{%- endmacro %}
+{% macro sources(items) -%}{% for source in items %}{{ source.category_name }} ({{ exact_money(source.cents) }}){{ ', ' if not loop.last }}{% endfor %}{%- endmacro %}
 {% block content %}
 <div class="fn-nancy">
-<header class="fn-page-head">
-  <div>
-    <h1>Preview funding</h1>
-    <p class="subtle">Apply records goal funding. No money moves between accounts.</p>
-  </div>
-  <div class="fn-actions">
-    <form class="fn-field nancy-period" method="get" action="/goals/close">
-      <label class="form-label" for="nancy-month">Month</label>
-      <select class="form-select" id="nancy-month" name="month" onchange="this.form.submit()">
+{% call page_header('Preview funding', role='nancy', description='Apply records goal funding. No money moves between accounts.') %}
+  <form class="nancy-period" method="get" action="/goals/close">
+    {% call field('nancy-month', 'Month') %}
+      <select class="form-select" id="nancy-month" name="month" onchange="this.form.requestSubmit()">
         {% for m in months %}
         <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
         {% endfor %}
       </select>
-      <noscript><button class="btn btn-outline-secondary" type="submit">Show month</button></noscript>
-    </form>
-    {{ role_link('Goals', '/goals?month=' ~ selected_month, 'nancy') }}
-  </div>
-</header>
+    {% endcall %}
+    <noscript><button class="btn btn-outline-secondary" type="submit">Show month</button></noscript>
+  </form>
+  {{ role_link('Goals', '/goals?month=' ~ selected_month, 'nancy') }}
+{% endcall %}
 
-<div class="nancy-sections">
-  <section class="nancy-section fn-stack" aria-labelledby="preview-heading">
+<div class="fn-stack">
+  <section class="fn-section fn-stack" aria-labelledby="preview-heading">
     <h2 id="preview-heading">Funding preview · {{ selected_month }}</h2>
     {% if notice %}<p class="fn-status" data-kind="warning" role="alert">{{ notice }}</p>{% endif %}
     {% if preview.statement_blockers or preview.review_needed %}
@@ -34,8 +28,8 @@
       {{ role_link('Review month', '/close?month=' ~ selected_month, 'finn') }}</div>
     {% endif %}
     <div>
-      <h3>Available underspend · {{ amount(preview.available_cents) }}</h3>
-      {% if preview.home_currency %}<p class="subtle">Only categories below budget in {{ preview.home_currency }} contribute.</p>{% endif %}
+      <h3>Available underspend · {{ exact_money(preview.available_cents) }}</h3>
+      {% if preview.home_currency %}<p class="fn-muted small">Only categories below budget in {{ preview.home_currency }} contribute.</p>{% endif %}
       {% if preview.excluded_categories %}
       <div class="fn-status text-break" data-kind="warning">Excluded from funding:
         {% for category in preview.excluded_categories %}
@@ -44,40 +38,40 @@
       </div>
       {% endif %}
       {% if preview.funding_blocker %}<p class="fn-status text-break" data-kind="warning">Funding paused. {{ preview.funding_blocker }} Existing funding stays unchanged.</p>{% endif %}
-      {% if preview.has_applied %}<p class="subtle">Before existing goal allocations, not additional funds.</p>{% endif %}
+      {% if preview.has_applied %}<p class="fn-muted small">Before existing goal allocations, not additional funds.</p>{% endif %}
       {% if preview.pool %}
       <ul class="goal-source-amounts">
-        {% for bucket in preview.pool %}<li><span>{{ bucket.category_name }}</span><b>{{ amount(bucket.remaining_cents) }}</b></li>{% endfor %}
+        {% for bucket in preview.pool %}<li><span>{{ bucket.category_name }}</span><b class="fn-money">{{ exact_money(bucket.remaining_cents) }}</b></li>{% endfor %}
       </ul>
-      {% else %}<p>No category has eligible underspend for this month.</p>{% endif %}
+      {% else %}<p class="fn-state fn-muted">No category has eligible underspend for this month.</p>{% endif %}
       {% if preview.reserved_cents %}
-      <p>Reserved for existing goals: {{ amount(preview.reserved_cents) }}. Left to allocate: {{ amount(preview.distributable_cents) }}.</p>
+      <p>Reserved for existing goals: {{ exact_money(preview.reserved_cents) }}. Left to allocate: {{ exact_money(preview.distributable_cents) }}.</p>
       {% endif %}
     </div>
     <div>
       <h3>Goal allocations</h3>
       {% if preview.rows %}
-      <p class="subtle">Goals draw in priority order, preferred category first.</p>
+      <p class="fn-muted small">Goals draw in priority order, preferred category first.</p>
       {% for row in preview.rows %}
-      <article class="goal-card">
-        <div class="goal-card-head"><div><h4 class="fn-role-label" data-fn-role="nancy">{{ row.name }}</h4><span class="subtle">{{ row.kind | replace('_', ' ') }} · priority {{ row.priority }} · {{ row.status }}</span></div></div>
+      <article class="goal-card fn-stack">
+        <div class="fn-section-head"><div><h4 class="fn-role-label" data-fn-role="nancy">{{ row.name }}</h4><span class="fn-muted small">{{ row.kind | replace('_', ' ') }} · priority {{ row.priority }} · {{ row.status }}</span></div></div>
         <dl class="goal-source-amounts">
-          <div><dt>Planned</dt><dd>{{ amount(row.planned_cents) }}</dd></div>
-          <div><dt>Already applied</dt><dd>{{ amount(row.actual_cents) }}</dd></div>
-          {% if row.allocation %}<div><dt>After Apply</dt><dd>{{ amount(row.allocation.alloc_cents) }}</dd></div>{% endif %}
+          <div><dt>Planned</dt><dd class="fn-money">{{ exact_money(row.planned_cents) }}</dd></div>
+          <div><dt>Already applied</dt><dd class="fn-money">{{ exact_money(row.actual_cents) }}</dd></div>
+          {% if row.allocation %}<div><dt>After Apply</dt><dd class="fn-money">{{ exact_money(row.allocation.alloc_cents) }}</dd></div>{% endif %}
         </dl>
         {% if row.allocation %}
           {% if row.allocation.sources %}<div>From {{ sources(row.allocation.sources) }}</div>{% endif %}
-          {% if row.ledger_status == 'applied' %}<p class="subtle">{{ 'Replaces the previous allocation for this month.' if row.changes else 'Already applied. No change.' }}</p>
-          {% elif not row.allocation.alloc_cents %}<p class="subtle">Apply records this month with no funding.</p>{% endif %}
-        {% elif row.ledger_status == 'applied' %}<p class="subtle">Existing {{ row.source }} funding stays unchanged.</p>{% endif %}
+          {% if row.ledger_status == 'applied' %}<p class="fn-muted small">{{ 'Replaces the previous allocation for this month.' if row.changes else 'Already applied. No change.' }}</p>
+          {% elif not row.allocation.alloc_cents %}<p class="fn-muted small">Apply records this month with no funding.</p>{% endif %}
+        {% elif row.ledger_status == 'applied' %}<p class="fn-muted small">Existing {{ row.source }} funding stays unchanged.</p>{% endif %}
         {% if row.ledger_status == 'applied' and row.source == 'underspend' and row.note_json.sources %}
         <details class="fn-disclosure"><summary>Previously applied sources</summary>
           <p>{{ sources(row.note_json.sources) }}</p>
-          {% if row.note_json.pool_before_cents is integer %}<p class="subtle">Pool before {{ amount(row.note_json.pool_before_cents) }}</p>{% endif %}
+          {% if row.note_json.pool_before_cents is integer %}<p class="fn-muted small">Pool before {{ exact_money(row.note_json.pool_before_cents) }}</p>{% endif %}
         </details>{% endif %}
         <details class="fn-disclosure nancy-summary"><summary>Goal pace</summary>
-          <p>{{ row.payoff.state | replace('_',' ') }} · Ahead/behind {{ amount(row.payoff.ahead_behind_cents) }} · Required {{ amount(row.payoff.required_monthly_cents) }}/mo</p>
+          <p>{{ row.payoff.state | replace('_',' ') }} · Ahead/behind {{ exact_money(row.payoff.ahead_behind_cents) }} · Required {{ exact_money(row.payoff.required_monthly_cents) }}/mo</p>
           {% if pace_forms.get(row.id) %}
           <div class="fn-actions">
             {% set labels = {'catch-up': 'Catch up', 'extend': 'Extend'} %}
@@ -94,14 +88,14 @@
         </details>
       </article>
       {% endfor %}
-      {% else %}<p>No active auto-funded goals for {{ selected_month }}.</p>{% endif %}
+      {% else %}<p class="fn-state fn-muted">No active auto-funded goals for {{ selected_month }}.</p>{% endif %}
     </div>
-    {% if locked %}<p>This month is closed. Funding cannot be changed.</p>
-    {% elif read_only %}<p>Goal funding is read-only.</p>
+    {% if locked %}<p class="fn-feedback" data-kind="notice">This month is closed. Funding cannot be changed.</p>
+    {% elif read_only %}<p class="fn-feedback" data-kind="notice">Goal funding is read-only.</p>
     {% elif preview.changes %}<form method="post" action="/goals/close">
       <input type="hidden" name="month" value="{{ selected_month }}">
       <input type="hidden" name="preview" value="{{ preview.fingerprint }}">
-      <button class="btn btn-nancy" type="submit">Apply underspend · {{ amount(preview.allocated_cents) }}</button>
+      <button class="btn btn-nancy" type="submit">Apply underspend · {{ exact_money(preview.allocated_cents) }}</button>
     </form>{% endif %}
   </section>
 </div>

@@ -220,8 +220,12 @@ _ROW_STATE = '''id => {
     const amountRects = [...textRange(amount).getClientRects()].filter(r => r.width > 0);
     const rects = [textRange(category).getBoundingClientRect(), fields[1].getBoundingClientRect(),
         save.getBoundingClientRect(), ...amountRects];
-    const region = row.closest('.table-responsive');
+    const region = row.closest('.fn-table-wrap');
+    const mid = r => r.y + r.height / 2;
+    const center = mid(row.getBoundingClientRect());
     return {
+        centered: [...rects, fields[0].getBoundingClientRect(), fields[2].getBoundingClientRect()]
+            .every(r => Math.abs(mid(r) - center) < 2),
         identity: category.textContent.trim(), target: fields[1].value,
         actual: amount.textContent.trim(),
         owner: fields[0].value, leisure: fields[2].checked,
@@ -318,6 +322,7 @@ def test_budget_phone_identity_and_native_save(tmp_path):
                 if width < 848:
                     assert edited['targetLabelVisible'], edited
                 else:
+                    assert edited['centered'] and neighbor['centered'], (width, theme, edited, neighbor)
                     assert edited['cellLefts'] == neighbor['cellLefts'], edited
                     assert len(set(edited['cellLefts'])) == 6 and len(set(edited['cellTops'])) == 1, edited
 
@@ -424,7 +429,7 @@ def test_usual_budget_keeps_insights_month(tmp_path, width, height):
         def check_editor(month, actual, usual, stage):
             tab.until("location.pathname === '/categories' && document.readyState === 'complete'")
             tab.sample(f'usual-{width}-{stage}-entry')
-            assert f'Actuals from {month} · CAD' in tab.evaluate("document.querySelector('.nancy-section-head').innerText")
+            assert f'Actuals from {month} · CAD' in tab.evaluate("document.querySelector('.fn-section-head').innerText")
             assert tab.evaluate('location.search') == f'?month={month}'
             assert tab.evaluate("document.querySelector('main').innerText.includes('one-month targets')")
             tab.evaluate(f"document.querySelector('#category-{home}').scrollIntoView({{block:'center',behavior:'instant'}})")
@@ -596,7 +601,20 @@ def test_one_month_target_from_overrun(tmp_path, width):
         tab.until("location.pathname.startsWith('/insights/targets/') && document.body?.innerText.includes('No qualifying category activity yet')")
         month = tab.evaluate("location.pathname.split('/').at(-1)")
         assert month == future and tab.evaluate("document.querySelector('h2[role=status]').innerText.startsWith('Target saved: Garden supplies for ')")
+        assert tab.evaluate("document.querySelector('#target-saved').dataset.fnMotion") == 'accepted'
         tab.sample(f'target-{width}-receipt')
+        tab.call('Page.reload', ignoreCache=True)
+        tab.until("performance.getEntriesByType('navigation')[0]?.type === 'reload' && document.readyState === 'complete'")
+        assert tab.evaluate("!!document.querySelector('#target-saved:not([data-fn-motion])')")
+        # A redirected GET from the very same editor can carry a current
+        # revision, but the household has not submitted another target.
+        replay = tab.evaluate("location.pathname + '/' + location.search")
+        tab.evaluate("location.assign(document.referrer)")
+        tab.until("!!document.querySelector('#target-amount')")
+        tab.evaluate(f"location.assign({json.dumps(replay)})")
+        tab.until("performance.getEntriesByType('navigation')[0]?.redirectCount === 1 && document.readyState === 'complete'")
+        assert tab.evaluate("new URL(document.referrer).pathname.startsWith('/insights/overrun/')")
+        assert tab.evaluate("!!document.querySelector('#target-saved:not([data-fn-motion])')")
         assert accounting() == baseline
         with engine.read_conn(db) as c:
             plan, = targets.list_targets(c)

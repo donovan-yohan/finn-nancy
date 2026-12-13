@@ -186,17 +186,21 @@ def test_subscription_watchlist_excludes_unknown_and_transfer_flows(app_env):
 
 
 def test_insights_page_renders_watchlist_and_persists_actions(app_env):
+    from tests.test_design_nancy import Document
+
     account_id, _ = _seed_subscription_fixture(app_env)
     client = _client()
 
     page = client.get("/insights?month=2026-06")
     assert page.status_code == 200
     body = page.text
-    assert "<h2>New recurring charges</h2>" in body
-    assert "Fresh Stream" in body
-    assert "$12.99" in body
-    assert "2026-07-15" in body
-    watchlist = body.split('aria-label="Recurring charge candidates"', 1)[1].split("</section>", 1)[0]
+    doc = Document(body).root
+    assert "New recurring charges" in [h.text.strip() for h in doc.all("h2")]
+    region, = doc.all("div", role="region", **{"aria-label": "Recurring charge candidates"})
+    watchlist = region.text
+    assert "Fresh Stream" in watchlist
+    assert "$12.99" in watchlist
+    assert "2026-07-15" in watchlist
     assert "One Off Shop" not in watchlist
     assert "Known Cloud" not in watchlist
     assert "marked subscription" in body

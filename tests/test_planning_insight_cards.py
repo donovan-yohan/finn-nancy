@@ -545,7 +545,9 @@ def test_insights_page_renders_planning_cards_with_evidence_links(app_env):
     body = r.text
     body_text = unescape(body)
 
-    assert body.count("<h2>Planning suggestions</h2>") == 1
+    from tests.test_design_nancy import Document
+    heading, = [h for h in Document(body).root.all("h2") if h.text == "Planning suggestions"]
+    assert heading.attrs["data-fn-role"] == "nancy"
     assert "Koodo increased from $46.33 to $52.10" in body
     assert "Groceries Test budget overrun" in body
     assert "Dining Test spending increased" in body

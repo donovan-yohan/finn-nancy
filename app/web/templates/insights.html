@@ -1,5 +1,5 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import role_link %}
+{% from "foundation_macros.html" import role_link, page_header, exact_money, field, table_region %}
 {% set budget_href = '/categories?month=' ~ selected_month %}
 {% macro plan_link(key, name, from_row=false) -%}
 {{ role_link('Plan next month', '/insights/overrun/' ~ key ~ '/' ~ selected_month ~ '/' ~ target_month ~ ('?entry=budget' if from_row else ''), 'nancy', name) }}
@@ -8,63 +8,60 @@
 {% block title %}Insights · Finn Nancy{% endblock %}
 {% block content %}
 <div class="fn-nancy">
-<header class="fn-page-head">
-  <div>
-    <h1>Insights</h1>
-    {% if selected_month %}
-    <p>{{ role_link('View statement', '/statements?month=' ~ selected_month, 'finn') }}</p>
-    {% endif %}
-  </div>
-  <form class="fn-field nancy-period" method="get" action="/insights">
-    <label class="form-label" for="nancy-month">Month</label>
-      <select class="form-select" id="nancy-month" name="month" onchange="this.form.submit()">
-      {% for m in months %}
-      <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
-      {% endfor %}
-    </select>
+{% call page_header('Insights', role='nancy') %}
+  <form class="nancy-period" method="get" action="/insights">
+    {% call field('nancy-month', 'Month') %}
+      <select class="form-select" id="nancy-month" name="month" onchange="this.form.requestSubmit()">
+        {% for m in months %}
+        <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
+        {% endfor %}
+      </select>
+    {% endcall %}
+    <noscript><button class="btn btn-outline-secondary" type="submit">Show month</button></noscript>
   </form>
-</header>
-{% if read_only %}<p>This workspace is read-only.</p>{% endif %}
+  {% if selected_month %}{{ role_link('View statement', '/statements?month=' ~ selected_month, 'finn') }}{% endif %}
+{% endcall %}
+{% if read_only %}<p class="fn-feedback" data-kind="notice">This workspace is read-only.</p>{% endif %}
 
 {% if category_targets %}
-<section class="nancy-section" id="one-month-targets" aria-labelledby="target-list-title" tabindex="-1">
+<section class="fn-section" id="one-month-targets" aria-labelledby="target-list-title" tabindex="-1">
   <h2 id="target-list-title">One-month targets · All months</h2>
-  <ul>{% for t in category_targets %}<li>{{ role_link(t.name ~ ' · ' ~ t.target_month, '/insights/targets/' ~ t.category_key ~ '/' ~ t.target_month ~ '?list_month=' ~ selected_month, 'nancy') }} · {{ t.amount_cents | money }} {{ t.currency }}</li>{% endfor %}</ul>
+  <ul>{% for t in category_targets %}<li>{{ role_link(t.name ~ ' · ' ~ t.target_month, '/insights/targets/' ~ t.category_key ~ '/' ~ t.target_month ~ '?list_month=' ~ selected_month, 'nancy') }} · <span class="fn-money">{{ exact_money(t.amount_cents, t.currency) }}</span></li>{% endfor %}</ul>
 </section>
 {% endif %}
 {% if not generation.populated %}
-<p class="subtle">No activity yet for {{ selected_month }}. <a href="/upload">Upload a receipt or statement</a> to get started.</p>
+<p class="fn-state fn-muted">No activity yet for {{ selected_month }}. {{ role_link('Upload a receipt or statement', '/upload', 'finn') }}</p>
 {{ role_link('Edit usual budget', budget_href, 'nancy') }}
 {% else %}
-<div class="nancy-sections">
+<div class="fn-stack">
 
 
   <section class="nancy-totals" aria-label="budget summary">
     <article class="nancy-total">
-      <p class="nancy-label">Budget</p>
-      <p class="stat-number">{{ budget_summary.budget_cents | money | replace(',', ',<wbr>') | safe }}</p>
+      <p class="fn-muted small">Budget</p>
+      <p class="fn-money text-start stat-number">{{ exact_money(budget_summary.budget_cents, wrap=12) }}</p>
     </article>
     {% if budget_summary.actual_cents is none %}
-    <p>Check currency. Not all spending is in {{ currency }}. Amounts are not converted, so spending totals, the spending mix{% if foreign_merchants %}, merchant rankings{% endif %} and the monthly summary are unavailable.</p>
+    <p class="fn-feedback" data-kind="warning">Check currency. Not all spending is in {{ currency }}. Amounts are not converted, so spending totals, the spending mix{% if foreign_merchants %}, merchant rankings{% endif %} and the monthly summary are unavailable.</p>
     {% else %}
     <article class="nancy-total">
-      <p class="nancy-label">Actual</p>
-      <p class="stat-number">{{ budget_summary.actual_cents | money | replace(',', ',<wbr>') | safe }}</p>
+      <p class="fn-muted small">Actual</p>
+      <p class="fn-money text-start stat-number">{{ exact_money(budget_summary.actual_cents, wrap=12) }}</p>
     </article>
     <article class="nancy-total">
-      <p class="nancy-label">Remaining</p>
-      <p class="stat-number {{ budget_summary.remaining_class }}">{{ budget_summary.remaining_cents | money | replace(',', ',<wbr>') | safe }}</p>
+      <p class="fn-muted small">Remaining</p>
+      <p class="fn-money text-start stat-number {{ budget_summary.remaining_class }}">{{ exact_money(budget_summary.remaining_cents, wrap=12) }}</p>
     </article>
     <article class="nancy-total">
-      <p class="nancy-label">Underspend</p>
-      <p class="stat-number">{{ budget_summary.underspend_cents | money | replace(',', ',<wbr>') | safe }}</p>
+      <p class="fn-muted small">Underspend</p>
+      <p class="fn-money text-start stat-number">{{ exact_money(budget_summary.underspend_cents, wrap=12) }}</p>
     </article>
     {% endif %}
   </section>
 
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div><h2>Budget vs actual</h2></div>
+  <section class="fn-section">
+    <div class="fn-section-head">
+      <div><h2 class="fn-role-label" data-fn-role="nancy">Budget vs actual</h2></div>
       {{ role_link('Edit usual budget', budget_href, 'nancy') }}
     </div>
     {% if budget_rows %}
@@ -74,9 +71,9 @@
         <div>
           <p><b class="nancy-category">{{ row.category_name }}</b></p>
           {% if row.actual_cents is none %}
-          <p class="subtle">Check currency · Budget {{ row.budget_cents | money | replace(',', ',<wbr>') | safe }} {{ currency }}</p>
+          <p class="fn-muted small">Check currency · Budget {{ exact_money(row.budget_cents, wrap=12) }} {{ currency }}</p>
           {% else %}
-          <p class="subtle">{{ row.actual_cents | money | replace(',', ',<wbr>') | safe }} of {{ row.budget_cents | money | replace(',', ',<wbr>') | safe }}</p>
+          <p class="fn-muted small">{{ exact_money(row.actual_cents, wrap=12) }} of {{ exact_money(row.budget_cents, wrap=12) }}</p>
           {% if row.category_id in plan_keys %}{{ plan_link(plan_keys[row.category_id], row.category_name, true) }}{% endif %}
           {% endif %}
         </div>
@@ -84,13 +81,13 @@
         <div class="budget-meter {{ 'over' if row.remaining_cents < 0 else '' }}" aria-hidden="true">
           <i style="width: {{ row.progress_width }}"></i>
         </div>
-        <div class="money {{ row.status_class }}">{{ row.remaining_cents | money | replace(',', ',<wbr>') | safe }}<span class="subtle block">Remaining</span></div>
+        <div class="fn-money {{ row.status_class }}">{{ exact_money(row.remaining_cents, wrap=12) }}<span class="fn-muted small d-block">Remaining</span></div>
         {% endif %}
       </article>
       {% endfor %}
     </div>
     {% else %}
-    <p class="subtle">No budget categories to compare for {{ selected_month }}.</p>
+    <p class="fn-state fn-muted">No budget categories to compare for {{ selected_month }}.</p>
     {% endif %}
   </section>
 
@@ -112,7 +109,7 @@
     {% for card in review_cards %}
     <article class="insight-card">
       <p><strong>Needs review</strong> · {{ card.body }}</p>
-      {% for note in card.evidence_notes %}<p class="subtle">{{ note }}</p>{% endfor %}
+      {% for note in card.evidence_notes %}<p class="fn-muted small">{{ note }}</p>{% endfor %}
       <div class="fn-actions">
         {% for label, href in statement_review_navigation[card.card_key] %}
         {% if href %}{{ role_link(label, href, 'finn') }}{% else %}<span>{{ label }}</span>{% endif %}
@@ -124,70 +121,70 @@
   {% endif %}
 
   {% set suggestions = planning_insight_cards | rejectattr('reason_code', 'equalto', 'unmatched_statement') | list %}
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div><h2>Planning suggestions</h2></div>
+  <section class="fn-section">
+    <div class="fn-section-head">
+      <div><h2 class="fn-role-label" data-fn-role="nancy">Planning suggestions</h2></div>
     </div>
     {% if suggestions %}
     <div class="insight-card-list">
       {% for card in suggestions %}
       <article class="insight-card insight-{{ card.severity_class }}" data-card-key="{{ card.card_key }}"{% if card.reason_code == 'budget_overrun' %} id="overrun-{{ target_keys[card.category_ids[0]|int] }}" tabindex="-1"{% endif %}>
         <div class="insight-card-copy">
-          <p class="nancy-label">{{ card.confidence_label | capitalize }} confidence</p>
+          <p class="fn-muted small">{{ card.confidence_label | capitalize }} confidence</p>
           <h3>{{ card.title }}</h3>
           <p>{{ card.body }}</p>
           {% for note in card.evidence_notes | default([]) %}
-          <p class="subtle">{{ note }}</p>
+          <p class="fn-muted small">{{ note }}</p>
           {% endfor %}
-          {% if card.reason_code != 'budget_overrun' or card.comparable %}<p class="subtle">Suggested action: {{ card.suggested_action }}</p>{% endif %}
-          <p class="subtle">Suggestion status: <strong>{{ card.current_action_label }}</strong></p>
+          {% if card.reason_code != 'budget_overrun' or card.comparable %}<p class="fn-muted small">Suggested action: {{ card.suggested_action }}</p>{% endif %}
+          <p class="fn-muted small">Suggestion status: <strong>{{ card.current_action_label }}</strong></p>
         </div>
         {% if card.reason_code == 'budget_overrun' %}<details class="fn-disclosure"><summary>Linked records</summary>{% endif %}
-        <div class="insight-evidence">
+        <div class="fn-actions my-3">
           {% if card.transaction_evidence_groups %}
-          <span class="db-pill evidence-pill">
+          <span class="fn-actions">
             <span>Transactions</span>
             {% for group in card.transaction_evidence_groups %}
-            <span class="evidence-group">
-              <span class="subtle">{{ group.label }}</span>
+            <span class="fn-actions">
+              <span class="fn-muted small">{{ group.label }}</span>
               {% for txn_id in group.transaction_ids %}
-              <a href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a>
+              <a class="fn-link-finn" href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a>
               {% endfor %}
             </span>
-            {% if not loop.last %}<span class="subtle">&rarr;</span>{% endif %}
+            {% if not loop.last %}<span class="fn-muted small">&rarr;</span>{% endif %}
             {% endfor %}
           </span>
           {% elif card.transaction_ids %}
-          <span class="db-pill evidence-pill">
+          <span class="fn-actions">
             <span>Transactions</span>
             {% for txn_id in card.transaction_ids %}
-            <a href="/txn/{{ txn_id }}/edit">{{ 'Edit ' if card.reason_code == 'budget_overrun' }}#{{ txn_id }}</a>
+            <a class="fn-link-finn" href="/txn/{{ txn_id }}/edit">{{ 'Edit ' if card.reason_code == 'budget_overrun' }}#{{ txn_id }}</a>
             {% endfor %}
           </span>
           {% endif %}
           {% if card.statement_line_evidence_groups and card.statement_line_ids %}
-          <span class="db-pill evidence-pill">
+          <span class="fn-actions">
             <span>Statement lines</span>
             {% for group in card.statement_line_evidence_groups %}
-            <span class="evidence-group">
-              <span class="subtle">{{ group.label }}</span>
+            <span class="fn-actions">
+              <span class="fn-muted small">{{ group.label }}</span>
               {% for line_id in group.statement_line_ids %}
-              <a href="/recon?month={{ selected_month }}#line-{{ line_id }}">#{{ line_id }}</a>
+              <a class="fn-link-finn" href="/recon?month={{ selected_month }}#line-{{ line_id }}">#{{ line_id }}</a>
               {% endfor %}
             </span>
-            {% if not loop.last %}<span class="subtle">&rarr;</span>{% endif %}
+            {% if not loop.last %}<span class="fn-muted small">&rarr;</span>{% endif %}
             {% endfor %}
           </span>
           {% elif card.statement_line_ids %}
-          <span class="db-pill evidence-pill">
+          <span class="fn-actions">
             <span>Statement lines</span>
             {% for line_id in card.statement_line_ids %}
-            <a href="/recon?month={{ selected_month }}#line-{{ line_id }}">#{{ line_id }}</a>
+            <a class="fn-link-finn" href="/recon?month={{ selected_month }}#line-{{ line_id }}">#{{ line_id }}</a>
             {% endfor %}
           </span>
           {% endif %}
           {% if card.category_ids %}
-          <span class="db-pill evidence-pill">
+          <span class="fn-actions">
             <span>Categories</span>
             {% for cat_id in card.category_ids %}
             {{ role_link(('Edit budget #' if card.reason_code == 'budget_overrun' else '#') ~ cat_id, budget_href ~ '#category-' ~ cat_id, 'nancy') }}
@@ -217,29 +214,29 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="subtle">No planning suggestions for {{ selected_month }}.</p>
+    <p class="fn-state fn-muted">No planning suggestions for {{ selected_month }}.</p>
     {% endif %}
   </section>
 
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div><h2>Cash flow</h2></div>
+  <section class="fn-section">
+    <div class="fn-section-head">
+      <div><h2 class="fn-role-label" data-fn-role="nancy">Cash flow</h2></div>
     </div>
     {% if foreign_history %}
-    <p class="subtle">Cash flow and runway are unavailable across currencies.</p>
+    <p class="fn-muted small">Cash flow and runway are unavailable across currencies.</p>
     {% elif runway %}
-    <p class="big-number {{ 'negative' if runway.net_cents < 0 else 'positive' }}">{{ runway.net_cents | money | replace(',', ',<wbr>') | safe }}</p>
-    <p class="subtle">Cumulative net {{ runway.cumulative_net_cents | money | replace(',', ',<wbr>') | safe }} &middot; Runway {% if runway.runway_months is not none %}{{ runway.runway_months }} months{% else %}unavailable{% endif %}</p>
+    <p class="fn-money text-start big-number {{ 'negative' if runway.net_cents < 0 else 'positive' }}">{{ exact_money(runway.net_cents, wrap=12) }}</p>
+    <p class="fn-muted small">Cumulative net {{ exact_money(runway.cumulative_net_cents, wrap=12) }} &middot; Runway {% if runway.runway_months is not none %}{{ runway.runway_months }} months{% else %}unavailable{% endif %}</p>
     {% else %}
-    <p class="subtle">No cash flow rows yet.</p>
+    <p class="fn-state fn-muted">No cash flow rows yet.</p>
     {% endif %}
   </section>
 
   {% if leisure %}
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div><h2>Spending mix</h2></div>
-      <span class="subtle">Big-ticket threshold {{ big_ticket_threshold_cents | money | replace(',', ',<wbr>') | safe }}</span>
+  <section class="fn-section">
+    <div class="fn-section-head">
+      <div><h2 class="fn-role-label" data-fn-role="nancy">Spending mix</h2></div>
+      <span class="fn-muted small">Big-ticket threshold {{ exact_money(big_ticket_threshold_cents, wrap=12) }}</span>
     </div>
     <div class="stacked-bar" aria-hidden="true">
       <i class="leisure" style="width: {{ leisure.leisure_width }}"></i>
@@ -247,68 +244,68 @@
       <i class="everyday" style="width: {{ leisure.everyday_width }}"></i>
     </div>
     <div class="legend">
-      <span><i class="legend-dot leisure"></i>Leisure {{ leisure.leisure_cents | money | replace(',', ',<wbr>') | safe }}</span>
-      <span><i class="legend-dot bigticket"></i>Big-ticket {{ leisure.bigticket_cents | money | replace(',', ',<wbr>') | safe }}</span>
-      <span><i class="legend-dot everyday"></i>Everyday {{ leisure.everyday_cents | money | replace(',', ',<wbr>') | safe }}</span>
+      <span><i class="legend-dot leisure"></i>Leisure {{ exact_money(leisure.leisure_cents, wrap=12) }}</span>
+      <span><i class="legend-dot bigticket"></i>Big-ticket {{ exact_money(leisure.bigticket_cents, wrap=12) }}</span>
+      <span><i class="legend-dot everyday"></i>Everyday {{ exact_money(leisure.everyday_cents, wrap=12) }}</span>
     </div>
   </section>
 
   {% endif %}
   {% if excluded_trends %}
-  <p class="subtle">Category trends only compare amounts in {{ currency }} for both months.</p>
+  <p class="fn-muted small">Category trends only compare amounts in {{ currency }} for both months.</p>
   {% endif %}
   {% if trends %}
-  <section class="nancy-section">
-    <div class="nancy-section-head"><div><h2>Category trends</h2></div></div>
-    <div class="table-responsive" role="region" aria-label="Category trends" tabindex="0">
-      <table class="table nancy-table">
-        <thead><tr><th scope="col">Category</th><th scope="col" class="money">Spent</th><th scope="col" class="money">Change</th></tr></thead>
+  <section class="fn-section">
+    <div class="fn-section-head"><div><h2 class="fn-role-label" data-fn-role="nancy">Category trends</h2></div></div>
+    {% call table_region('Category trends') %}
+      <table class="table">
+        <thead><tr><th scope="col">Category</th><th scope="col" class="fn-money">Spent</th><th scope="col" class="fn-money">Change</th></tr></thead>
         <tbody>
           {% for t in trends %}
           <tr>
             <td><span class="nancy-category">{{ t.category_name }}</span></td>
-            <td class="money">{{ t.magnitude_cents | money | replace(',', ',<wbr>') | safe }}</td>
-            <td class="money {{ t.delta_class }}">{{ t.magnitude_delta_cents | money | replace(',', ',<wbr>') | safe }}</td>
+            <td class="fn-money">{{ exact_money(t.magnitude_cents, wrap=12) }}</td>
+            <td class="fn-money {{ t.delta_class }}">{{ exact_money(t.magnitude_delta_cents, wrap=12) }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
   </section>
 
   {% endif %}
   {% if top_merchants %}
-  <section class="nancy-section">
-    <div class="nancy-section-head"><div><h2>Top merchants</h2></div></div>
-    <div class="table-responsive" role="region" aria-label="Top merchants" tabindex="0">
-      <table class="table nancy-table">
-        <thead><tr><th scope="col">Merchant</th><th scope="col" class="money">Spent</th><th scope="col" class="money">Count</th></tr></thead>
+  <section class="fn-section">
+    <div class="fn-section-head"><div><h2 class="fn-role-label" data-fn-role="nancy">Top merchants</h2></div></div>
+    {% call table_region('Top merchants') %}
+      <table class="table">
+        <thead><tr><th scope="col">Merchant</th><th scope="col" class="fn-money">Spent</th><th scope="col" class="fn-money">Count</th></tr></thead>
         <tbody>
           {% for m in top_merchants %}
           <tr>
             <td>{{ m.merchant }}</td>
-            <td class="money">{{ m.amount_cents | money | replace(',', ',<wbr>') | safe }}</td>
-            <td class="money">{{ m.tx_count }}</td>
+            <td class="fn-money">{{ exact_money(m.amount_cents, wrap=12) }}</td>
+            <td class="fn-money">{{ m.tx_count }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
   </section>
 
   {% endif %}
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div><h2>New recurring charges</h2></div>
+  <section class="fn-section">
+    <div class="fn-section-head">
+      <div><h2 class="fn-role-label" data-fn-role="nancy">New recurring charges</h2></div>
     </div>
     {% if subscription_watchlist %}
-    <div class="table-responsive" role="region" aria-label="Recurring charge candidates" tabindex="0">
-      <table class="table nancy-table">
+    {% call table_region('Recurring charge candidates') %}
+      <table class="table">
         <thead>
           <tr>
             <th scope="col">Merchant</th>
             <th scope="col">Evidence</th>
-            <th scope="col" class="money">Estimate</th>
+            <th scope="col" class="fn-money">Estimate</th>
             <th scope="col">Next</th>
             <th scope="col">Decision</th>
             {% if not read_only %}<th scope="col">Actions</th>{% endif %}
@@ -319,21 +316,21 @@
           <tr>
             <td>
               <b>{{ item.merchant }}</b>
-              <span class="subtle block">{{ item.category_names or 'expense' }} · {{ item.account_name }}</span>
+              <span class="fn-muted small d-block">{{ item.category_names or 'expense' }} · {{ item.account_name }}</span>
             </td>
             <td>
               <span>{{ item.first_seen_on }} &rarr; {{ item.last_seen_on }}</span>
-              <span class="subtle block">txns {{ item.transaction_ids }}</span>
+              <span class="fn-muted small d-block">txns {{ item.transaction_ids }}</span>
               {% if item.statement_line_ids %}
-              <span class="subtle block">lines {{ item.statement_line_ids }}</span>
+              <span class="fn-muted small d-block">lines {{ item.statement_line_ids }}</span>
               {% endif %}
             </td>
-            <td class="money">
-              {{ item.estimated_amount_cents | money | replace(',', ',<wbr>') | safe }}
-              <span class="subtle block">{{ item.previous_amount_cents | money | replace(',', ',<wbr>') | safe }} &rarr; {{ item.current_amount_cents | money | replace(',', ',<wbr>') | safe }}</span>
+            <td class="fn-money">
+              {{ exact_money(item.estimated_amount_cents, wrap=12) }}
+              <span class="fn-muted small d-block">{{ exact_money(item.previous_amount_cents, wrap=12) }} &rarr; {{ exact_money(item.current_amount_cents, wrap=12) }}</span>
             </td>
             <td>{{ item.expected_next_charge_on }}</td>
-            <td><span class="db-pill">{{ item.decision_label }}</span></td>
+            <td><span class="fn-status">{{ item.decision_label }}</span></td>
             {% if not read_only %}
             <td>
               <div class="fn-actions">
@@ -353,28 +350,28 @@
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
     {% else %}
-    <p class="subtle">No new recurring charge candidates for {{ selected_month }}.</p>
+    <p class="fn-state fn-muted">No new recurring charge candidates for {{ selected_month }}.</p>
     {% endif %}
   </section>
 
 
 
-  <section class="nancy-section">
-    <div class="nancy-section-head">
-      <div><h2>Recurring changes</h2></div>
+  <section class="fn-section">
+    <div class="fn-section-head">
+      <div><h2 class="fn-role-label" data-fn-role="nancy">Recurring changes</h2></div>
     </div>
     {% if recurring_deltas %}
-    <div class="table-responsive" role="region" aria-label="Recurring payment changes" tabindex="0">
-      <table class="table nancy-table">
+    {% call table_region('Recurring payment changes') %}
+      <table class="table">
         <thead>
           <tr>
             <th scope="col">Merchant</th>
             <th scope="col">Months</th>
-            <th scope="col" class="money">Previous</th>
-            <th scope="col" class="money">Current</th>
-            <th scope="col" class="money">Change</th>
+            <th scope="col" class="fn-money">Previous</th>
+            <th scope="col" class="fn-money">Current</th>
+            <th scope="col" class="fn-money">Change</th>
             <th scope="col">Evidence</th>
           </tr>
         </thead>
@@ -383,49 +380,49 @@
           <tr>
             <td>
               <b>{{ r.merchant }}</b>
-              <span class="subtle block">{{ r.category_names or 'expense' }} · {{ r.account_name }}</span>
+              <span class="fn-muted small d-block">{{ r.category_names or 'expense' }} · {{ r.account_name }}</span>
             </td>
             <td>{{ r.previous_month }} &rarr; {{ r.month }}</td>
-            <td class="money">{{ r.previous_amount_cents | money | replace(',', ',<wbr>') | safe }}</td>
-            <td class="money">{{ r.current_amount_cents | money | replace(',', ',<wbr>') | safe }}</td>
-            <td class="money {{ r.delta_class }}">
-              {{ r.amount_delta_cents | money | replace(',', ',<wbr>') | safe }}
-              <span class="subtle block">{{ r.direction_label }} {{ r.pct_change }}%</span>
+            <td class="fn-money">{{ exact_money(r.previous_amount_cents, wrap=12) }}</td>
+            <td class="fn-money">{{ exact_money(r.current_amount_cents, wrap=12) }}</td>
+            <td class="fn-money {{ r.delta_class }}">
+              {{ exact_money(r.amount_delta_cents, wrap=12) }}
+              <span class="fn-muted small d-block">{{ r.direction_label }} {{ r.pct_change }}%</span>
             </td>
             <td>
-              <span class="subtle">txns {{ r.previous_transaction_ids }} &rarr; {{ r.current_transaction_ids }}</span>
+              <span class="fn-muted small">txns {{ r.previous_transaction_ids }} &rarr; {{ r.current_transaction_ids }}</span>
               {% if r.current_statement_line_ids or r.previous_statement_line_ids %}
-              <span class="subtle block">lines {{ r.previous_statement_line_ids or 'n/a' }} &rarr; {{ r.current_statement_line_ids or 'n/a' }}</span>
+              <span class="fn-muted small d-block">lines {{ r.previous_statement_line_ids or 'n/a' }} &rarr; {{ r.current_statement_line_ids or 'n/a' }}</span>
               {% endif %}
             </td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
     {% else %}
-    <p class="subtle">No meaningful recurring payment changes for {{ selected_month }}.</p>
+    <p class="fn-state fn-muted">No meaningful recurring payment changes for {{ selected_month }}.</p>
     {% endif %}
   </section>
 
   {% if recurring %}
-  <section class="nancy-section">
-    <div class="nancy-section-head"><div><h2>Repeated merchants</h2></div></div>
-    <div class="table-responsive" role="region" aria-label="Repeated merchants" tabindex="0">
-      <table class="table nancy-table">
-        <thead><tr><th scope="col">Merchant</th><th scope="col">Months</th><th scope="col">Range</th><th scope="col" class="money">Average</th></tr></thead>
+  <section class="fn-section">
+    <div class="fn-section-head"><div><h2 class="fn-role-label" data-fn-role="nancy">Repeated merchants</h2></div></div>
+    {% call table_region('Repeated merchants') %}
+      <table class="table">
+        <thead><tr><th scope="col">Merchant</th><th scope="col">Months</th><th scope="col">Range</th><th scope="col" class="fn-money">Average</th></tr></thead>
         <tbody>
           {% for r in recurring %}
           <tr>
             <td>{{ r.merchant }}</td>
             <td>{{ r.months_seen }}</td>
             <td>{{ r.first_month }} &rarr; {{ r.last_month }}</td>
-            <td class="money">{{ r.avg_monthly_cents | int | money | replace(',', ',<wbr>') | safe }}</td>
+            <td class="fn-money">{{ exact_money(r.avg_monthly_cents | int, wrap=12) }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
   </section>
   {% endif %}
 
@@ -433,10 +430,10 @@
 </div>
 {% endif %}
   {% if generation.comparable and (show_summary_form or insight_prose) %}
-  <details class="nancy-section fn-disclosure nancy-summary">
+  <details class="fn-section fn-disclosure nancy-summary"{% if generation.active_jobs %} open{% endif %}>
     <summary>Monthly summary</summary>
-    <div class="nancy-section-head">
-      <p class="subtle">{{ selected_month }}</p>
+    <div class="fn-section-head">
+      <p class="fn-muted small">{{ selected_month }}</p>
       {% if show_summary_form %}
       <form method="post" action="/insights/prose/generate">
         <input type="hidden" name="month" value="{{ selected_month }}">
@@ -447,12 +444,12 @@
     </div>
     {% if insight_prose %}
     <div class="prose-body">{{ insight_prose.body }}</div>
-    <p class="subtle compact-head">Generated {{ insight_prose.created_at }} · {{ insight_prose.model }}</p>
+    <p class="fn-muted small mt-3">Generated {{ insight_prose.created_at }} · {{ insight_prose.model }}</p>
     {% endif %}
     {% if generation.active_jobs %}
-    <p class="subtle">Monthly summary in progress.</p>
+    <p class="fn-feedback" data-kind="hint" role="status">Monthly summary in progress.</p>
     {% elif generation.can_generate and not insight_prose %}
-    <p class="subtle">Generate a summary, then refresh when processing finishes.</p>
+    <p class="fn-muted small">Generate a summary, then refresh when processing finishes.</p>
     {% endif %}
   </details>
   {% endif %}

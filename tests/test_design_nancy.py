@@ -231,8 +231,9 @@ def test_goals_and_activity_render_peer_actions_and_link_existing_evidence(clien
     activity = Document(client.get("/activity").text).root
     manual_actions = activity.all("a", href="/txn/new")
     assert len(manual_actions) == 1 and manual_actions[0].text.strip() == "Add transaction"
-    assert "btn-link" in manual_actions[0].attrs["class"].split()
-    assert "btn-finn" not in manual_actions[0].attrs["class"].split()
+    classes = manual_actions[0].attrs["class"].split()
+    assert {"btn", "btn-finn"}.issubset(classes)
+    assert "btn-nancy" not in classes and "btn-link" not in classes
     assert client.get(manual_actions[0].attrs["href"]).status_code == 200
 
 
