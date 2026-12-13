@@ -1,9 +1,9 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import page_header, policy_date, role_link %}
+{% from "foundation_macros.html" import page_header, policy_account_label, policy_date, role_link %}
 {% block title %}Statement policy · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
-{% call page_header(a.name ~ ' · Statement policy', heading_attrs={'id': 'policy-review', 'tabindex': '-1'}) %}
+{% call page_header(policy_account_label(a) ~ ' · Statement policy', heading_attrs={'id': 'policy-review', 'tabindex': '-1'}) %}
   <nav class="fn-actions" aria-label="Monthly close">
     {{ role_link('Back to ' ~ month ~ ' close', '/close?month=' ~ month ~ '#policy-account-' ~ a.id, 'finn') }}
   </nav>

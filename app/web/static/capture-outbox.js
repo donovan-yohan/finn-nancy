@@ -841,7 +841,9 @@
 
   async function applyServerStatus(id, status) {
     const record = await store.getCapture(id);
-    if (!record) return false;
+    if (!record || status.client_capture_id !== id) return false;
+    // Polling can report removal, but cannot rebind a committed acknowledgement.
+    if (status.source_document_id !== null && status.source_document_id !== record.serverDocumentId) return false;
     const previousState = record.state;
     const patch = {
       serverDocumentId: status.source_document_id,
@@ -1073,7 +1075,7 @@
     const nodes = Array.from(document.querySelectorAll("[data-server-capture-id]"));
     for (const node of nodes) {
       const id = node.dataset.serverCaptureId;
-      if (!id) continue;
+      if (!id || uploads.has(id)) continue;
       try {
         const response = await fetch("/captures/" + encodeURIComponent(id), {
           credentials: "same-origin",
@@ -1081,7 +1083,7 @@
         });
         if (response.status !== 200) continue;
         const status = await response.json();
-        if (!store.isDurableCapture(status, id) || await store.getCapture(id)) continue;
+        if (!store.isDurableCapture(status, id)) continue;
         const record = await store.importDurableCapture(status);
         if (!acknowledged(record) || record.serverDocumentId !== status.source_document_id) continue;
         trackUpload(record);

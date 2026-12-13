@@ -1,5 +1,5 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import page_header, policy_date, role_link, exact_money, table_region, field %}
+{% from "foundation_macros.html" import page_header, policy_account_label, policy_date, role_link, exact_money, table_region, field %}
 {% block title %}Manage · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
@@ -121,6 +121,7 @@
       <div class="fn-stack">
         <form action="/manage/accounts" method="post" class="fn-editor">
           {% if selected_month %}<input type="hidden" name="setup_month" value="{{ selected_month }}">{% endif %}
+          <p class="fn-muted">New accounts use Canadian dollars (CAD) only.</p>
           <div class="fn-form-grid manage-fields">
             {% call field('new-account-name', 'Name') %}
               <input class="form-control" id="new-account-name" name="name" required>
@@ -151,7 +152,7 @@
     {% set p = statement_policies.get(a.id) %}
     {% set latest = latest_statement_policies.get(a.id) %}
     <details class="fn-disclosure manage-record">
-      <summary><span class="fn-actions"><strong>{{ a.name }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></span></summary>
+      <summary><span class="fn-actions"><strong>{{ policy_account_label(a) }}</strong><span class="fn-muted">{{ p.configuration_state if p else 'Unconfigured' }}{% if p and p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p and p.cadence %} · {{ p.cadence }}{% endif %}</span></span></summary>
       <div class="fn-stack">
         {% if p %}<p class="fn-muted fn-prose">Current for {{ statement_effective_month }}: {{ p.configuration_state }}{% if p.requirement_mode %} · {{ p.requirement_mode | replace('_', ' ') }}{% endif %}{% if p.cadence %} · {{ p.cadence }}{% endif %}</p>{% endif %}
         {% if latest and latest.effective_from_month > statement_effective_month %}<p class="fn-muted fn-prose">Future from {{ latest.effective_from_month }}: {{ latest.configuration_state }}{% if latest.requirement_mode %} · {{ latest.requirement_mode | replace('_', ' ') }}{% endif %}{% if latest.cadence %} · {{ latest.cadence }}{% endif %}</p>{% endif %}

@@ -9,6 +9,7 @@ import threading
 import time
 from queue import Queue
 
+import httpx
 import pytest
 import uvicorn
 from fastapi.responses import JSONResponse, Response
@@ -155,6 +156,47 @@ def _submit(tab, origin, paths, touch, worker, peer=False):
         tab.sample('upload-storing')
         tab.evaluate('releaseStorage()')
     tab.until('document.querySelector(".capture-toast-link")?.innerText.includes("queued")')
+
+
+def test_share_fallback_reload_only_restores_matching_ack(uploads, tmp_path, make_jpeg):
+    origin, replies = uploads
+    files = [('files', (f'{i}.jpg', make_jpeg(color=(i, 0, 0)), 'image/jpeg')) for i in (0, 80, 160)]
+    with httpx.Client(base_url=origin, trust_env=False) as client:
+        redirect = client.post('/share-target', files=files)
+        assert redirect.status_code == 303
+        assert redirect.next_request is not None
+        location = redirect.next_request.url
+        held, conflict, saved = location.params.get_list('capture_id')
+        doc = client.get(f'/captures/{saved}').json()['source_document_id']
+        assert client.get(f'/captures/{conflict}').json()['source_document_id'] != doc
+
+    with _browser(tmp_path) as tab:
+        tab.call('Page.navigate', url=str(location))
+        tab.until('document.querySelectorAll("#results a").length === 3 && !!navigator.serviceWorker.controller')
+        # Let the initial processing poll finish before changing device custody.
+        tab.until('FinnCaptureStore.listCaptures().then(rows => rows.every(r => r.updatedAt !== r.createdAt))')
+        # Simulate a device still awaiting its POST reply and an unrelated document ACK.
+        tab.evaluate(f'''(async () => {{
+            const store = FinnCaptureStore;
+            const file = new File(['device original'], 'held.jpg');
+            await store.putCapture(store.createCaptureRecord(file, {{}}, () => "{held}"));
+            await store.claimDueCapture(Date.now());
+            await store.updateCapture("{conflict}", r => ({{...r, serverDocumentId: {doc}}}));
+            await store.updateCapture("{saved}", r => ({{...r, serverState: null}}));
+        }})()''')
+        tab.call('Page.reload')
+        tab.until('performance.getEntriesByType("navigation")[0].type === "reload" && '
+                  'document.querySelector("#processing-nav-count")?.textContent === "3"')
+        assert tab.evaluate('[...document.querySelectorAll("#results a")].map(a => a.dataset.captureId)') == [saved]
+        assert 'Saved on server' in tab.evaluate('document.querySelector("#results").innerText')
+        assert 'Shared files saved' in tab.evaluate('document.querySelector("#toast").innerText')
+        assert tab.evaluate('document.querySelector("#results a").getAttribute("href")') == (
+            f'/processing?file_id={doc}&capture_id={saved}#returned-file')
+        assert tab.evaluate(f'FinnCaptureStore.getCapture("{held}").then(r => r.file.text())') == 'device original'
+        # A processing poll must not rebind a conflicting ACK for the next reload.
+        tab.until(f'FinnCaptureStore.getCapture("{saved}").then(r => !!r.serverState)')
+        assert tab.evaluate(f'FinnCaptureStore.getCapture("{conflict}").then(r => r.serverDocumentId)') == doc
+        assert replies.empty()
 
 
 @pytest.mark.parametrize('touch', [False, True])
