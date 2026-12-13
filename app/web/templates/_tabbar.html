@@ -15,9 +15,11 @@
   <details class="fn-more" name="nav-sheet">
     <summary{% if path not in primary_paths and active != 'activity' and not path.startswith('/insights/') %} class="is-active"{% endif %} aria-label="More navigation">More{% if pending > 0 %}<span class="fn-count" aria-label="{{ pending }} pending approvals">{{ pending }}</span>{% endif %}</summary>
     <nav aria-label="More destinations">
-      {% for label, href in [('Connections','/connections'),('Bank feed','/bank-feed'),('Goals','/goals'),('Ask Nancy','/chat'),('Processing','/processing'),('Statements','/statements'),('Approvals','/actions'),('Monthly close','/close'),('Reconcile','/recon'),('Review inbox','/review'),('Uncategorized','/backlog'),('Budget','/categories'),('Manage','/manage')] %}
+      {% for label, href in [('Connections','/connections'),('Bank feed','/bank-feed'),('Goals','/goals'),('Ask Nancy','/chat'),('Processing','/processing'),('Statements','/statements'),('Approvals','/actions'),('Monthly close','/close'),('Reconcile','/recon'),('Review inbox','/review'),('Uncategorized','/backlog'),('Budget','/categories'),('Manage','/manage'),('Setup','/setup')] %}
       {% set destination = href %}
-      {% if href == '/goals' and goal_card %}
+      {% if href == '/setup' and selected_month %}
+        {% set destination = href ~ '?month=' ~ selected_month %}
+      {% elif href == '/goals' and goal_card %}
         {% set destination = goal_card.split('#')[0] %}
       {% elif href == '/goals' and selected_month and (active == 'goals' or (path == '/' and request.query_params.get('month'))) %}
         {% set destination = href ~ '?month=' ~ selected_month %}

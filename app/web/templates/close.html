@@ -488,9 +488,12 @@
   <section class="close-report-section" id="statement-matrix" tabindex="-1" aria-labelledby="statement-matrix-title">
     <div class="close-report-section-head">
       <h2 id="statement-matrix-title">Statements by account</h2>
+      {% if statement_setup_required %}
+      <span class="close-report-meta">Requirements not yet saved</span>
+      {% endif %}
       {% if statement_blocker_count %}
       <span class="close-report-meta">{{ statement_blocker_count }} unresolved</span>
-      {% else %}
+      {% elif not statement_setup_required %}
       <span class="close-report-meta">complete</span>
       {% endif %}
     </div>
@@ -558,7 +561,9 @@
               </form>
               </details>
               {% elif row.requirement_state == 'required' and row.lifecycle_state != 'reconciled' %}
-              <a class="close-report-link" href="/recon?month={{ selected_month }}">Reconcile</a>
+              <a class="fn-link-finn" href="/recon?month={{ selected_month }}">Reconcile</a>
+              {% elif not row.materialized %}
+              <span class="fn-muted">{{ 'No statement required' if row.requirement_state == 'exempt' else 'Requirement not saved' }}</span>
               {% else %}
               <span class="fn-muted">No action needed</span>
               {% endif %}

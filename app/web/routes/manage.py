@@ -156,10 +156,24 @@ def _canonical_statement_policy_fields(
     return mode, normalized_cadence, normalized_anchor
 
 
+def _account_destination(setup_month: str | None) -> str:
+    # This is return navigation only. It never changes a policy's effective month.
+    if setup_month is None:
+        return "/manage"
+    try:
+        month = repo_statement_expectations.normalize_month(setup_month)
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid setup month") from exc
+    if month != setup_month:
+        raise HTTPException(400, "Invalid setup month")
+    return f"/manage?setup_month={month}#accounts"
+
+
 @router.get("/manage", response_class=HTMLResponse)
-def manage_page(request: Request):
+def manage_page(request: Request, setup_month: str | None = None):
+    _account_destination(setup_month)
     return templates.TemplateResponse(
-        request, "manage.html", {**_context(request), "active": "more"}
+        request, "manage.html", {**_context(request), "active": "more", "selected_month": setup_month}
     )
 
 
@@ -188,7 +202,8 @@ def record_telegram_transport_decision(
 
 @router.post("/manage/accounts")
 def create_account(name: str = Form(...), institution: str = Form(""), kind: str = Form(...),
-                    external_ref: str = Form("")):
+                    external_ref: str = Form(""), setup_month: str | None = Form(None)):
+    destination = _account_destination(setup_month)
     if kind not in ACCOUNT_KINDS:
         raise HTTPException(400, "invalid account kind")
     settings = get_settings()
@@ -197,12 +212,14 @@ def create_account(name: str = Form(...), institution: str = Form(""), kind: str
             "INSERT INTO accounts(name, institution, kind, external_ref) VALUES (?,?,?,?)",
             (name, institution, kind, external_ref),
         )
-    return RedirectResponse("/manage", status_code=303)
+    return RedirectResponse(destination, status_code=303)
 
 
 @router.post("/manage/accounts/{account_id}")
 def update_account(account_id: int, name: str = Form(...), institution: str = Form(""),
-                    kind: str = Form(...), external_ref: str = Form(""), is_active: int = Form(...)):
+                    kind: str = Form(...), external_ref: str = Form(""), is_active: int = Form(...),
+                    setup_month: str | None = Form(None)):
+    destination = _account_destination(setup_month)
     if kind not in ACCOUNT_KINDS:
         raise HTTPException(400, "invalid account kind")
     if is_active not in (0, 1):
@@ -213,7 +230,7 @@ def update_account(account_id: int, name: str = Form(...), institution: str = Fo
             "UPDATE accounts SET name=?, institution=?, kind=?, external_ref=?, is_active=? WHERE id=?",
             (name, institution, kind, external_ref, is_active, account_id),
         )
-    return RedirectResponse("/manage", status_code=303)
+    return RedirectResponse(destination, status_code=303)
 
 
 def _validate_review_month(month: str) -> None:

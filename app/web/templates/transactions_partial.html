@@ -1,4 +1,4 @@
-{% from "foundation_macros.html" import original_label, role_link %}
+{% from "foundation_macros.html" import original_label, role_link, exact_money, state_message %}
 {% macro review_form(t, action, label, accessible='', pressed=none) -%}
 <form class="activity-review-form" action="/activity/review" method="post">
   <input type="hidden" name="activity_id" value="{{ t.activity_id }}">
@@ -121,14 +121,16 @@
   {% endfor %}
   {% if not transactions and not append %}
   <div class="tx-empty">
-    {% if (filters is defined and (filters.q or filters.category_id or filters.account_id or filters.flow_kind or filters.date_from or filters.date_to or filters.semantic_review or filters.report_bucket or filters.category_resolution or filters.month or filters.mode or filters.contributors or filters.triage)) or (selected_month is defined and selected_month) %}
-    <h2>No matching activity.</h2>
-    <p class="fn-muted">Try another merchant or clear your filters.</p>
-    <a class="btn btn-outline-secondary" href="/activity">Clear filters</a>
+    {% if review_destination == 'home' %}
+    <p class="fn-state fn-muted" data-kind="empty">{{ 'No confirmed activity this period.' if spending.mode == 'confirmed' else 'No activity this period.' }}</p>
+    {% elif filters is defined and (filters.q or filters.category_id or filters.account_id or filters.flow_kind or filters.date_from or filters.date_to or filters.semantic_review or filters.report_bucket or filters.category_resolution or filters.month or filters.mode or filters.contributors or filters.triage) %}
+    {% call state_message('No matching activity.', 'Try another merchant or clear your filters.') %}
+      <a class="btn btn-outline-secondary" href="/activity">Clear filters</a>
+    {% endcall %}
     {% else %}
-    <h2>No activity yet.</h2>
-    <p class="fn-muted">Upload a receipt or statement to get started.</p>
-    <a class="btn btn-primary" href="/upload">Upload</a>
+    {% call state_message('No activity yet.', 'Upload a receipt or statement to get started.') %}
+      <a class="btn btn-finn" href="/upload">Upload</a>
+    {% endcall %}
     {% endif %}
   </div>
   {% endif %}

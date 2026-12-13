@@ -15,6 +15,11 @@ WORKFLOWS = {
     'setup': AgentWorkflow(
         start='GET /api/setup', interface='json',
         operations={
+            'GET /setup': (
+                'Browser setup for month=YYYY-MM. Optional mode=agent or mode=manual selects guidance only. '
+                'Choosing a path or copying instructions neither grants access nor records progress. '
+                'Agents use the keyed GET /api/setup instead.'
+            ),
             'GET /api/setup/members/{member_id}': (
                 'Verify a known member_id from Connections. Compare id, name, is_active and needs_name after '
                 'a rename, even for an inactive person who then leaves the list. Stop on mismatch or 404.'
@@ -336,7 +341,7 @@ WORKFLOWS = {
         start='GET /api/manage', interface='form',
         operations={
             'GET /api/manage': 'JSON. Optional month=YYYY-MM selects policy and requirement only (default current, future allowed). Use row ids and choices for allowed values. Stop if read_only or ambiguous. Refresh before saving because edits do not check prior field values. After authorization use fn api POST <path> --form --data - with scalar fields, redirects off.',
-            'GET /manage': 'Browser editor and current household transport disclosures. Use GET /api/manage for financial settings.',
+            'GET /manage': 'Browser editor and current household transport disclosures. Optional setup_month (YYYY-MM) on this page and account create or update forms keeps the return link to Setup. It does not set policy dates. Use GET /api/manage for financial settings.',
             'POST /manage/accounts': 'Send name, kind from choices.account_kinds, institution and external_ref (blank if none). This creates an active CAD account. Stop if that is not the approved currency. Names need not be unique.',
             'POST /manage/accounts/{account_id}': 'Resend name, kind, institution, external_ref and is_active (0 or 1). Preserve unchanged fields, including the reference. Do not log these values.',
             'POST /manage/accounts/{account_id}/opening': 'Changes ledger history. Check currency and opening (null means absent). Send signed decimal amount in major units and posted_on YYYY-MM-DD. Verify opening.transaction_id, posted_on and signed amount_cents.',

@@ -357,7 +357,9 @@ async function main() {
     await visit('/');
     await cdp.eval("const month=document.querySelector('#home-month');month.value='2026-01';month.dispatchEvent(new Event('change',{bubbles:true}))");
     await cdp.until("location.search==='?month=2026-01'&&document.readyState==='complete'&&document.querySelector('#home-month')?.value==='2026-01'");
-    assert.ok(await cdp.eval("document.querySelector('.home-recent a.btn-link').getAttribute('href')==='/activity?month=2026-01&mode=all'"));
+    assert.equal(await cdp.eval(`[...document.querySelectorAll('.home-recent a')]
+      .find(a => a.checkVisibility() && a.textContent.trim() === 'See activity')?.getAttribute('href')`),
+      '/activity?month=2026-01&mode=all');
     await click('.fn-more > summary');
     await settled();
     assert.equal(await cdp.eval("document.querySelector('.fn-more').open&&[...document.querySelectorAll('.fn-more nav a')].every(n=>n.checkVisibility()&&n.getBoundingClientRect().height>=48)"),true);

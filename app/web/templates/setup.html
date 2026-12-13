@@ -1,0 +1,92 @@
+{% extends 'foundation_base.html' %}
+{% import 'foundation_macros.html' as ui %}
+{% block title %}Setup · Finn Nancy{% endblock %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/activity.css">{% endblock %}
+{% block content %}
+{% set month = setup.month %}
+{% set steps = setup.steps %}
+
+{% set agent = '/setup?month=' ~ month ~ '&mode=agent' %}
+{% set manual = '/setup?month=' ~ month ~ '&mode=manual' %}
+{% call ui.page_header('Setup') %}
+  <form class="fn-actions" action="/setup" method="get">
+    {% if mode %}<input type="hidden" name="mode" value="{{ mode }}">{% endif %}
+    <label class="form-label mb-0" for="setup-month">Period</label>
+    <input class="form-control w-auto mw-100" id="setup-month" name="month" type="month" required value="{{ month }}">
+    <button class="btn btn-outline-secondary" type="submit">View</button>
+  </form>
+{% endcall %}
+{% if read_only %}<p class="fn-status" data-kind="warning">This workspace is read-only. Ask your operator before making changes.</p>{% endif %}
+{% if mode == 'agent' %}
+<section class="fn-editor pb-4" aria-labelledby="agent-title">
+  <h2 id="agent-title">Use your own agent</h2>
+  <p class="fn-prose">Choose a trusted agent that can run the Finn Nancy CLI or make private HTTP requests. It can read and change financial records. Give each agent separate access so you can revoke it independently.</p>
+  {% if not api_enabled %}<p class="fn-status" data-kind="warning">API access is off. Ask your server operator to enable a private client for your agent.</p>{% endif %}
+  <details class="fn-disclosure fn-prose">
+    <summary>Private access for the server operator</summary>
+    <ol class="fn-stack">
+      <li>Check which models, tools, memory services and other agents can see the records.</li>
+      <li>Set <code>FN_API_URL</code> to the private HTTPS address. Generate a unique token with <code>secrets.token_urlsafe(32)</code> in Python. Keep it only in the client’s secret store as <code>FN_API_KEY</code>.</li>
+      <li>Add a distinct client name and the lowercase SHA-256 hex digest of the exact token to <code>API_CLIENT_TOKEN_DIGESTS</code>. Keep existing entries. Apply the server configuration. To revoke this client, remove its entry and apply the change.</li>
+      <li>Run <code>fn api GET /api/help</code> from that agent. A successful response verifies access for that client, not household setup.</li>
+    </ol>
+  </details>
+  <div class="fn-field">
+    <label class="form-label" for="agent-instructions">Instructions for your agent</label>
+    <textarea id="agent-instructions" class="form-control" readonly rows="6" spellcheck="false">Guide me through Finn Nancy setup for {{ month }}. Check GET /api/help with your own private client. Stop if access fails. Ask before reading GET /api/setup?month={{ month }}. Tell me what’s done, what’s missing and what’s optional for my goal. Ask one question at a time. Get my approval for each change. Use the documented workflows and verify the exact result before continuing. If a reply is lost, read back the result before considering a retry. Leave device choices and bank authorization to me. Never ask for keys in chat.</textarea>
+  </div>
+  <div class="fn-actions">
+    <button type="button" class="btn btn-finn" id="copy-instructions" disabled>Copy instructions</button>
+    <a class="btn btn-outline-secondary" href="{{ manual }}">Set up manually</a>
+  </div>
+  <p class="fn-feedback-slot" id="copy-result" role="status" aria-atomic="true">
+    <span class="fn-feedback" data-kind="hint">Paste into your agent’s private chat. Copying grants no access.</span>
+    <span class="fn-feedback" data-kind="success" aria-hidden="true">Copied. Paste into your agent’s private chat.</span>
+    <span class="fn-feedback" data-kind="error" aria-hidden="true">Copy the selected instructions manually.</span>
+  </p>
+</section>
+{% else %}
+<section class="fn-stack pb-4" aria-labelledby="next-title">
+  {% if not steps.accounts.count %}
+  <h2 id="next-title">{{ steps.accounts.action }}</h2>
+  <p class="fn-prose">Start with an active account in Manage. No bank connection is needed.</p>
+  {% else %}
+  <h2 id="next-title">{{ 'Review your accounts' if read_only else 'You can record transactions' }}</h2>
+  {% endif %}
+  <div class="fn-actions">
+    {% if mode != 'manual' %}<a class="btn btn-finn" href="{{ agent }}">Use my agent</a>{% endif %}
+    {% if not steps.accounts.count %}
+    <a class="btn {{ 'btn-finn' if mode == 'manual' else 'btn-outline-secondary' }}" href="{{ steps.accounts.href }}">{{ steps.accounts.action }}</a>
+    {% elif not read_only %}<a class="btn btn-outline-secondary" href="/txn/new">Add transaction</a>{% endif %}
+    {% if mode == 'manual' %}<a class="btn btn-outline-secondary" href="{{ agent }}">Use my agent</a>{% endif %}
+  </div>
+</section>
+{% endif %}
+<section class="fn-section fn-stack" aria-labelledby="status-title">
+  <h2 id="status-title">Setup status</h2>
+  <div class="fn-stack fn-prose">
+    <p><strong>Local records</strong> · {% if steps.accounts.count %}{{ steps.accounts.count }} active {{ 'account' if steps.accounts.count == 1 else 'accounts' }}.{% else %}No active account.{% endif %}
+      {% if mode == 'agent' or steps.accounts.count %}{{ ui.role_link(steps.accounts.action, steps.accounts.href, 'finn') }}{% endif %}</p>
+    <p><strong>Household</strong> · {% if steps.members.count %}{{ steps.members.count }} active {{ 'member' if steps.members.count == 1 else 'members' }}.{% else %}Add people if you need to identify account holders.{% endif %}
+      {% if steps.member_names.count %}Missing names: {{ steps.member_names.count }}. {{ ui.role_link(steps.member_names.action, steps.member_names.href, 'finn') }}
+      {% else %}{{ ui.role_link(steps.members.action, steps.members.href, 'finn') }}{% endif %}</p>
+    <h3>Statements · {{ month }}</h3>
+    {% if setup.locked %}<p>This month is locked.</p>{% elif setup.future %}<p>Review plans now. Prepare statements when the month arrives.</p>{% endif %}
+    {% if not steps.accounts.count %}<p>Add an account first.</p>{% else %}
+      {% for key in ['statement_policy', 'statement_review', 'statement_preparation', 'statement_evidence'] %}
+        {% set step = steps[key] %}
+        {% if step.status == 'needed' %}
+        <p>{{ step.title }}: {{ step.count }}. {{ ui.role_link(step.action, step.href, 'finn') }}</p>
+        {% endif %}
+      {% endfor %}
+      {% if steps.statement_evidence.status == 'ready' %}<p>All required statements for these accounts are reconciled.</p>
+      {% elif steps.statement_evidence.status == 'not_required' %}<p>No statements required for these accounts.</p>{% endif %}
+    {% endif %}
+    <details class="fn-disclosure"><summary>Optional setup</summary>
+      <p>Opening balances, bank connections, budgets, a local model and phone capture can wait.</p>
+    </details>
+    <div class="fn-actions"><a class="btn btn-outline-secondary" href="/setup?month={{ month }}{% if mode %}&amp;mode={{ mode }}{% endif %}">Check progress</a><a class="fn-link-finn" href="/?month={{ month }}">Home</a></div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/setup.js?v=7933db02393f"></script>{% endblock %}
