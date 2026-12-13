@@ -22,7 +22,7 @@ def generated_theme_site(tmp_path):
     (site / "static").mkdir(parents=True)
     # Copy only public UI assets, never configuration, databases, or financial data.
     for name in (
-        "theme.js", "capture-store.js", "capture-outbox.js", "htmx.min.js",
+        "theme.js", "setup.js", "capture-store.js", "capture-outbox.js", "htmx.min.js",
         "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
     ):
         shutil.copyfile(STATIC / name, site / "static" / name)

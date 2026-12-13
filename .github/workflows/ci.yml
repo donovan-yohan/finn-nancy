@@ -62,6 +62,7 @@ jobs:
           # Keep both phases in sync, including API modules that use the shared _browser helper.
           browser_modules=(
             tests/test_ui_theme_browser.py
+            tests/test_setup_browser.py
             tests/test_design_banking.py
             tests/test_design_manage.py
             tests/test_design_shell.py

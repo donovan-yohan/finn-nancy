@@ -54,6 +54,10 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
       await cdp.call('Emulation.setScriptExecutionDisabled', {value:!js});
       await cdp.call('Page.navigate', {url:base+'/'});
       await cdp.until(`location.search==='' && document.readyState==='complete' && ${el}?.value==='2026-06' && typeof htmx==='${js?'object':'undefined'}'`);
+      // Closing the native picker can background headless Chrome. The next
+      // motion-aware click requires a visible animation frame.
+      await cdp.call('Page.bringToFront');
+      await cdp.until("document.visibilityState==='visible'");
       assert.equal(await cdp.eval(`${view}.checkVisibility()`), !js);
       const start = navigations().length;
       // Headless macOS does not expose OS picker rows as pointer targets. Count
@@ -64,6 +68,7 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
       assert.equal(navigations().length, start);
       await key('Escape','Escape',27,53);
       await cdp.until(`!${el}.matches(':open')`);
+      await cdp.call('Page.bringToFront');
       await cdp.eval(`(()=>{const m=${el}; m.value='2026-03'; m.dispatchEvent(new Event('input',{bubbles:true})); m.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       if (!js) {
         assert.equal(navigations().length, start);
@@ -115,6 +120,7 @@ module.exports = async function homeMonth({cdp, base, click, screenshot, data}) 
       await key('ArrowDown','ArrowDown',40,125,undefined,{opensPicker:true,modifiers:1}); // Alt+Down
       await key('Escape','Escape',27,53);
       await cdp.until(`!${el}.matches(':open')`);
+      await cdp.call('Page.bringToFront');
       assert.equal(await cdp.eval(`${el}.value==="2026-03" && document.activeElement===${el}`),true);
       assert.equal(navigations().length,start);
     } else {

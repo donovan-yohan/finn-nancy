@@ -60,6 +60,9 @@
 
   <details class="fn-disclosure manage-record" id="accounts" open>
     <summary class="fn-actions flex-nowrap"><h2>Accounts</h2><span class="fn-muted">{{ accounts | length }}</span></summary>
+    {% if selected_month %}
+    {{ role_link('Return to setup · ' ~ selected_month, '/setup?month=' ~ selected_month ~ '&mode=manual', 'finn') }}
+    {% endif %}
     {% for a in accounts %}
     <details class="fn-disclosure manage-record">
       <summary><span class="fn-actions"><strong>{{ a.name }}</strong><span class="fn-muted">{{ a.institution }} · {{ a.kind }} · {{ 'Active' if a.is_active else 'Inactive' }} · Ledger #{{ a.id }}</span></span></summary>
@@ -70,6 +73,7 @@
         <p class="fn-prose">Opening balance: {% if opening %}<span class="fn-money">{{ exact_money(opening.amount_cents, a.currency) }}</span> on {{ opening.posted_on }}{% else %}Not set{% endif %}</p>
         {% else %}
         <form id="acct-{{ a.id }}" action="/manage/accounts/{{ a.id }}" method="post" class="fn-editor">
+          {% if selected_month %}<input type="hidden" name="setup_month" value="{{ selected_month }}">{% endif %}
           <div class="fn-form-grid manage-fields">
             {% call field('account-name-' ~ a.id, 'Name') %}
               <input class="form-control" id="account-name-{{ a.id }}" form="acct-{{ a.id }}" name="name" value="{{ a.name }}" required>
@@ -116,6 +120,7 @@
       <summary>New account</summary>
       <div class="fn-stack">
         <form action="/manage/accounts" method="post" class="fn-editor">
+          {% if selected_month %}<input type="hidden" name="setup_month" value="{{ selected_month }}">{% endif %}
           <div class="fn-form-grid manage-fields">
             {% call field('new-account-name', 'Name') %}
               <input class="form-control" id="new-account-name" name="name" required>

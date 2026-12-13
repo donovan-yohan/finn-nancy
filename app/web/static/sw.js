@@ -10,6 +10,7 @@ const APP_SHELL = [
   "/static/foundation/tokens.css",
   "/static/foundation/components.css",
   "/static/foundation/motion.js",
+  "/static/setup.js?v=7933db02393f",
   "/static/theme.js",
   "/static/capture-store.js",
   "/static/capture-outbox.js",

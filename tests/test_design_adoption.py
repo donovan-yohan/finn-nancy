@@ -21,7 +21,7 @@ STATIC = ROOT / "app/web/static"
 
 # Explicit ownership makes a newly added or stranded template a review decision.
 PAGE_STYLES = {
-    "activity.css": {"dashboard.html", "activity.html", "activity_view.html", "txn_form.html", "goal_transaction.html"},
+    "activity.css": {"dashboard.html", "setup.html", "activity.html", "activity_view.html", "txn_form.html", "goal_transaction.html"},
     "capture.css": {"upload.html", "processing.html", "structured_import.html", "import_run.html"},
     "evidence.css": {"review.html", "match_review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
     "close-report.css": {"account_groups.html", "close.html", "period_statement.html", "month_comparison.html"},
@@ -159,7 +159,7 @@ def test_runtime_has_no_legacy_stylesheet_caller_or_competing_foundation_palette
             assert not canonical.intersection(re.findall(r"(--[\w-]+)\s*:", path.read_text())), path
 
 
-@pytest.mark.parametrize("route", ["/", "/activity", "/upload", "/processing", "/review", "/recon",
+@pytest.mark.parametrize("route", ["/", "/setup", "/activity", "/upload", "/processing", "/review", "/recon",
     "/close", "/statements?month=2026-03", "/statements/account-groups", "/insights", "/categories", "/goals", "/goals/close",
     "/chat", "/manage", "/backlog", "/actions", "/txn/new", "/txn/3/edit", "/review/import",
     "/connections", "/bank-feed"])

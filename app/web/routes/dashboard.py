@@ -18,6 +18,7 @@ from ...db import repo_activity, repo_activity_views as presets
 from ...db import engine, repo_budgets, repo_category_targets, repo_insight_prose, repo_jobs, repo_period_policy, views
 from ...db.repo_statement_expectations import normalize_month
 from ...diagnostics import version_payload
+from ...setup import home_state, setup_status
 from .activity_review import can_browser_review
 from .activity_views import problem, unique_fields, view_form_fields, view_read_fields
 from ..forms import dollars_to_cents
@@ -42,6 +43,7 @@ def _context(tx_limit: int, month: str | None = None, mode: str = "all") -> dict
     with engine.read_conn(settings.db_path) as conn:
         conn.execute("BEGIN")
         ctx = views.dashboard_context(conn, 0, str(settings.db_path), month=month)
+        ctx.update(home_state=home_state(conn), read_only=settings.read_only)
         summary = repo_activity.query(conn, month=month, mode=mode, limit=tx_limit, home_currency=settings.home_currency)
         ctx.update(spending=summary, months=sorted(set(repo_activity.months(conn)) | {month, current}, reverse=True),
                    transactions=_projected_rows(conn, summary), review_scope=urlencode({"month": month, "mode": mode}),
@@ -62,6 +64,26 @@ def dashboard(request: Request, month: str | None = None, mode: str = "all"):
         request, "dashboard.html", {**context, "active": "home", "brand": "shared",
                                     "can_review_activity": can_browser_review(request)},
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/setup", response_class=HTMLResponse)
+def household_setup(request: Request, month: str | None = None, mode: str | None = None):
+    if mode not in {None, "manual", "agent"}:
+        raise HTTPException(400, "Choose agent or manual setup.")
+    month = date.today().isoformat()[:7] if month is None else month
+    try:
+        repo_activity.month_bounds(month)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        setup = setup_status(conn, month, read_only=settings.read_only)
+    return templates.TemplateResponse(
+        request, "setup.html", {
+            "setup": setup, "mode": mode, "selected_month": month, "read_only": setup.read_only,
+            "api_enabled": bool(settings.api_token or settings.api_client_token_digests),
+        }, headers={"Cache-Control": "no-store"},
     )
 
 
