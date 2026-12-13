@@ -659,7 +659,7 @@
         );
       }
       if (payload.server_state && payload.server_state !== "queued") {
-        await applyServerStatus(record.id, payload);
+        await applyServerStatus(updated, payload);
       }
       pollDelay = POLL_BASE_MS;
       await scheduleServerPoll(POLL_BASE_MS);
@@ -855,48 +855,38 @@
     }
   }
 
-  async function applyServerStatus(id, status) {
-    const record = await store.getCapture(id);
-    if (!record || !acknowledged(record) || status.client_capture_id !== id) return false;
+  async function applyServerStatus({ id, serverDocumentId }, status) {
+    if (status.client_capture_id !== id) return false;
     // Only a matching tombstone can retire a committed document link.
     const unavailable = status.source_document_id === null && status.server_state === "failed" &&
       status.durable === true && status.device_state === "saved";
-    if (!unavailable && status.source_document_id !== record.serverDocumentId) return false;
-    const previousState = record.state;
-    const patch = {
-      serverDocumentId: status.source_document_id,
-      serverState: status.server_state,
-      lastError: status.server_state === "failed" ? "Server processing failed." : "",
-    };
-    if (status.server_state === "processing" && record.state === "saved") {
-      await mutateState(id, "saved", "PROCESS", patch);
-    } else if (
-      status.server_state === "needs_review" &&
-      (record.state === "saved" || record.state === "processing")
-    ) {
-      await mutateState(id, record.state, "NEEDS_REVIEW", patch);
-      announce(record.name + " needs review.");
-    } else if (
-      status.server_state === "logged" &&
-      ["saved", "processing", "needs_review"].indexOf(record.state) !== -1
-    ) {
-      await mutateState(id, record.state, "FILED", patch);
-      announce(record.name + " is filed.");
-    } else if (
-      status.server_state === "failed" &&
-      (record.state === "saved" || record.state === "processing")
-    ) {
-      await mutateState(id, record.state, "FAIL", patch);
-      if (!unavailable) announce(record.name + " failed during server processing.");
-    } else {
-      await store.updateCapture(id, function (current) {
-        if (current.serverDocumentId !== record.serverDocumentId) return current;
-        return Object.assign(current, patch);
-      });
-    }
-    const updated = await store.getCapture(id);
-    if (unavailable && updated && removed(updated)) outboxChanges?.postMessage(null);
-    return Boolean(updated && updated.state !== previousState);
+    if (!unavailable && status.source_document_id !== serverDocumentId) return false;
+    const event = {
+      processing: "PROCESS", needs_review: "NEEDS_REVIEW", logged: "FILED", failed: "FAIL",
+    }[status.server_state];
+    const stale = new Error("Capture acknowledgement changed");
+    let changed = false;
+    const updated = await store.updateCapture(id, function (record) {
+      // A peer can advance processing while this request is in flight. Check
+      // custody, not the old state. Returning the row would still write updatedAt.
+      if (!acknowledged(record) || record.serverDocumentId !== serverDocumentId) throw stale;
+      if (store.TRANSITIONS[record.state]?.[event]) {
+        record.state = store.nextState(record.state, event);
+        changed = true;
+      }
+      record.serverDocumentId = status.source_document_id;
+      record.serverState = status.server_state;
+      record.lastError = status.server_state === "failed" ? "Server processing failed." : "";
+      return record;
+    }).catch(error => {
+      if (error !== stale) throw error;
+    });
+    if (!updated) return false;
+    if (unavailable) outboxChanges?.postMessage(null);
+    else if (changed && event === "NEEDS_REVIEW") announce(updated.name + " needs review.");
+    else if (changed && event === "FILED") announce(updated.name + " is filed.");
+    else if (changed && event === "FAIL") announce(updated.name + " failed during server processing.");
+    return changed || unavailable;
   }
 
   function stopServerPoll() {
@@ -920,15 +910,15 @@
     );
   }
 
-  async function pollServerStates(includeNeedsReview) {
+  async function pollServerStates(recover) {
     stopServerPoll();
     if (document.hidden || navigator.onLine === false) return;
     const records = await store.listCaptures();
     const candidates = records.filter(function (record) {
-      return (
+      return acknowledged(record) && (
         record.state === "saved" ||
         record.state === "processing" ||
-        (includeNeedsReview === true && record.state === "needs_review" && !removed(record))
+        (recover === true && (record.state === "needs_review" || record.state === "failed"))
       );
     });
     if (!candidates.length) return;
@@ -943,7 +933,7 @@
           });
           if (response.status !== 200) return;
           changed =
-            (await applyServerStatus(record.id, await response.json())) || changed;
+            (await applyServerStatus(record, await response.json())) || changed;
         } catch (_error) {
           // The durable server copy already exists; polling failure is not data loss.
         }
@@ -1117,11 +1107,11 @@
     }
   }
 
-  async function resumeServerTracking(includeNeedsReview) {
+  async function resumeServerTracking(recover) {
     try {
       await render();
       pollDelay = POLL_BASE_MS;
-      await pollServerStates(includeNeedsReview);
+      await pollServerStates(recover);
     } catch (_error) {
       announce("Capture status refresh needs attention.");
     }
