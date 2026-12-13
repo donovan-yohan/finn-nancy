@@ -1,45 +1,46 @@
-{% from "foundation_macros.html" import field %}
+{% from "foundation_macros.html" import field, policy_account_label %}
+{% set account_label = policy_account_label(a) %}
 <form id="statement-policy-{{ a.id }}" action="/manage/accounts/{{ a.id }}/statement-policy{% if month %}?month={{ month }}{% endif %}" method="post" class="fn-editor">
   <div class="fn-form-grid manage-fields">
     {% call field('policy-month-' ~ a.id, 'Effective month') %}
-      <input class="form-control" id="policy-month-{{ a.id }}" form="statement-policy-{{ a.id }}" type="month" name="effective_from_month" value="{{ statement_effective_month }}" required aria-label="Policy effective month for {{ a.name }}">
+      <input class="form-control" id="policy-month-{{ a.id }}" form="statement-policy-{{ a.id }}" type="month" name="effective_from_month" value="{{ statement_effective_month }}" required aria-label="Policy effective month for {{ account_label }}">
     {% endcall %}
     {% call field('policy-config-' ~ a.id, 'Configuration') %}
-      <select form="statement-policy-{{ a.id }}" name="configuration_state" class="form-select" id="policy-config-{{ a.id }}" aria-label="Statement policy configuration for {{ a.name }}" required>
+      <select form="statement-policy-{{ a.id }}" name="configuration_state" class="form-select" id="policy-config-{{ a.id }}" aria-label="Statement policy configuration for {{ account_label }}" required>
         {% if month %}<option value="" selected>Choose configuration</option>{% endif %}
         {% for configuration in statement_configurations %}<option value="{{ configuration }}" {% if p and p.configuration_state == configuration %}selected{% endif %}>{{ configuration }}</option>{% endfor %}
       </select>
     {% endcall %}
     {% call field('policy-mode-' ~ a.id, 'Requirement') %}
-      <select form="statement-policy-{{ a.id }}" name="requirement_mode" class="form-select" id="policy-mode-{{ a.id }}" aria-label="Statement requirement for {{ a.name }}">
+      <select form="statement-policy-{{ a.id }}" name="requirement_mode" class="form-select" id="policy-mode-{{ a.id }}" aria-label="Statement requirement for {{ account_label }}">
         <option value="" {% if not p or not p.requirement_mode %}selected{% endif %}>—</option>
         {% for mode in statement_requirement_modes %}<option value="{{ mode }}" {% if p and p.requirement_mode == mode %}selected{% endif %}>{{ mode | replace('_', ' ') }}</option>{% endfor %}
       </select>
     {% endcall %}
     {% call field('policy-cadence-' ~ a.id, 'Cadence') %}
-      <select form="statement-policy-{{ a.id }}" name="cadence" class="form-select" id="policy-cadence-{{ a.id }}" aria-label="Statement cadence for {{ a.name }}">
+      <select form="statement-policy-{{ a.id }}" name="cadence" class="form-select" id="policy-cadence-{{ a.id }}" aria-label="Statement cadence for {{ account_label }}">
         <option value="" {% if not p or not p.cadence %}selected{% endif %}>—</option>
         {% for cadence in statement_cadences %}<option value="{{ cadence }}" {% if p and p.cadence == cadence %}selected{% endif %}>{{ cadence }}</option>{% endfor %}
       </select>
     {% endcall %}
     <div class="manage-wide">
       {% call field('policy-anchor-' ~ a.id, 'Anchor month') %}
-        <input class="form-control" id="policy-anchor-{{ a.id }}" form="statement-policy-{{ a.id }}" type="number" name="anchor_month" min="1" max="12" size="3" value="{{ p.anchor_month if p and p.anchor_month else '' }}" aria-label="Quarterly or annual anchor month for {{ a.name }}" aria-describedby="policy-help-{{ a.id }}">
+        <input class="form-control" id="policy-anchor-{{ a.id }}" form="statement-policy-{{ a.id }}" type="number" name="anchor_month" min="1" max="12" size="3" value="{{ p.anchor_month if p and p.anchor_month else '' }}" aria-label="Quarterly or annual anchor month for {{ account_label }}" aria-describedby="policy-help-{{ a.id }}">
         <p class="form-text" id="policy-help-{{ a.id }}">Quarterly and annual requirements need an anchor month.</p>
       {% endcall %}
     </div>
     {% call field('policy-start-' ~ a.id, 'Active from') %}
-      <input class="form-control" id="policy-start-{{ a.id }}" form="statement-policy-{{ a.id }}" type="date" name="active_from" value="{{ p.active_from if p and p.active_from else '' }}" aria-label="Inclusive active-from date for {{ a.name }}">
+      <input class="form-control" id="policy-start-{{ a.id }}" form="statement-policy-{{ a.id }}" type="date" name="active_from" value="{{ p.active_from if p and p.active_from else '' }}" aria-label="Active from (inclusive) for {{ account_label }}">
     {% endcall %}
     {% call field('policy-end-' ~ a.id, 'Active to') %}
-      <input class="form-control" id="policy-end-{{ a.id }}" form="statement-policy-{{ a.id }}" type="date" name="active_to" value="{{ p.active_to if p and p.active_to else '' }}" aria-label="Inclusive active-to date for {{ a.name }}">
+      <input class="form-control" id="policy-end-{{ a.id }}" form="statement-policy-{{ a.id }}" type="date" name="active_to" value="{{ p.active_to if p and p.active_to else '' }}" aria-label="Active to (inclusive) for {{ account_label }}">
     {% endcall %}
     <p class="form-text manage-wide">Leave dates blank for no limit. One active day counts for the whole month.</p>
     <div class="manage-wide">
       {% call field('policy-reason-' ~ a.id, 'Change reason') %}
-        <input class="form-control" id="policy-reason-{{ a.id }}" form="statement-policy-{{ a.id }}" name="reason" required aria-label="Statement policy change reason for {{ a.name }}">
+        <input class="form-control" id="policy-reason-{{ a.id }}" form="statement-policy-{{ a.id }}" name="reason" required aria-label="Statement policy change reason for {{ account_label }}">
       {% endcall %}
     </div>
   </div>
-  <div class="fn-actions"><button class="btn btn-finn" type="submit">Save policy</button></div>
+  <div class="fn-actions"><button class="btn btn-finn" type="submit" aria-label="Save policy for {{ account_label }}">Save policy</button></div>
 </form>

@@ -61,11 +61,15 @@
   function nearBottom() {
     if (list.scrollTop === pinnedTop) return true;
     if (list.scrollHeight - list.scrollTop - list.clientHeight >= 80) return false;
-    // During expansion the list still looks short, but the last tool row is
-    // already laid out below the clip. A concurrent token must not re-pin it.
+    // While an earlier disclosure expands, a later one can still fit inside
+    // the clip. Don't re-pin until every open disclosure's last row fits.
     const steps = transcript.querySelectorAll('.chat-steps[open] > :last-child');
-    const last = steps[steps.length - 1];
-    return !last || last.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom;
+    if (!steps.length) return true;
+    const bottom = list.getBoundingClientRect().bottom;
+    for (const step of steps) {
+      if (step.getBoundingClientRect().bottom > bottom) return false;
+    }
+    return true;
   }
 
   function followBottom() {
