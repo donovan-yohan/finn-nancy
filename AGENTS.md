@@ -104,6 +104,9 @@ scripts/test tests/test_reconcile.py
 - Stage only the files owned by the current work packet.
 - Add tests at the interface where the invariant can fail. An instruction in a
   document is not enforcement.
+- Review documentation for every feature and maintenance change. Follow the
+  [documentation review](docs/DELIVERY.md#documentation-review) procedure and
+  record the result even when no documentation changes are needed.
 - Ship every new or changed household action with a documented agent path in
   `app/api/workflows.py` and a keyed HTTP test of the same outcome. Reuse the
   UI's domain service and guards. Show how to inspect inputs, act, verify the
@@ -125,6 +128,7 @@ Every PR handoff records:
 - changed files and migrations;
 - exact commands, exit codes, pass/skip counts, and artifacts;
 - review findings and disposition;
+- documentation surfaces checked, updates or a specific no-impact reason;
 - browser, phone, copied-database, local-model, or deploy evidence required by
   the changed risk;
 - rollback and remaining caveats.

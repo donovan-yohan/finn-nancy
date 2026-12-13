@@ -17,6 +17,8 @@ from app.config import Settings, get_settings
 
 
 HELP_PATH = '/api/help'
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE = ROOT / 'app/api/finance_agent_guide.md'
 LEGACY_TOKEN = 'synthetic-agent-help-key'
 NAMED_TOKEN = 'H' * 43
 
@@ -92,20 +94,36 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
     ):
         assert field in guide['workflows'][task]['operations'][readback]
         assert readback in guide['guide_markdown'] and field in guide['guide_markdown']
-    source = Path(__file__).resolve().parents[1] / 'app/api/finance_agent_guide.md'
-    assert guide['guide_markdown'] == source.read_text(encoding='utf-8')
-    for link in re.findall(r'\]\((\.\./[^)#]+)', guide['guide_markdown']):
-        assert (source.parent / link).is_file(), link
+    assert guide['guide_markdown'] == GUIDE.read_text(encoding='utf-8')
 
     schema = help_client.get(guide['openapi_path'])
     assert schema.status_code == 200
     paths = schema.json()['paths']
     assert 'get' in paths[HELP_PATH]
-    route_rows = re.findall(r'^\| `(GET|POST) (/[^` ]+)` \|', guide['guide_markdown'], re.M)
+    route_rows = re.findall(r'^\| `([A-Z]+) (/[^` ]+)` \|', guide['guide_markdown'], re.M)
     assert ('GET', '/api/finance/transactions') in route_rows
     assert ('POST', '/actions/{proposal_id}/approve') in route_rows
     for method, path in route_rows:
         assert method.lower() in paths[path], (method, path)
+
+
+def test_agent_guide_source_links_resolve():
+    content = GUIDE.read_text(encoding='utf-8')
+    links = re.findall(r'\]\(([^\s():#]+)(?:#[^\s)]*)?\)', content)
+    assert links, 'guide should link to source-owned operator documentation'
+    for link in links:
+        target = (GUIDE.parent / link).resolve()
+        assert target.is_relative_to(ROOT) and target.is_file(), link
+
+
+@pytest.mark.parametrize(('source', 'guide_link'), [
+    ('README.md', 'app/api/finance_agent_guide.md'),
+    ('docs/REMOTE_API.md', '../app/api/finance_agent_guide.md'),
+])
+def test_operator_entrypoints_point_to_the_canonical_agent_guide(source, guide_link):
+    content = (ROOT / source).read_text(encoding='utf-8')
+    assert f']({guide_link})' in content
+    assert '`fn api GET /api/help`' in content
 
 
 def _operations(router):

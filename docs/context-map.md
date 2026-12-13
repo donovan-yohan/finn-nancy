@@ -5,6 +5,7 @@ This map points contributors to the executable contracts before they change beha
 ## Entrypoints and runtime
 
 - `app/cli.py` — the `fn` command-line interface.
+- [Finance agent guide](../app/api/finance_agent_guide.md) — daily use of an existing installation, served by authenticated `fn api GET /api/help`; check it in every [documentation review](DELIVERY.md#documentation-review).
 - `docs/REMOTE_API.md` and `app/api/remote.py` — remote shared-key HTTP/form CLI without local ledger access.
 - `app/api/workflows.py` — task instructions served by `/api/help`. `tests/test_agent_help.py` checks coverage against mounted routes and OpenAPI. Feature tests must prove the keyed workflow itself, including actions added to existing routes.
 - `docs/FINANCIAL_SQL.md` and `app/api/analysis.py` — bounded read-only financial SQL over explicit projections, without raw settings/provider/filesystem access.
