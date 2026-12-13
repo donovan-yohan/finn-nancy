@@ -139,7 +139,7 @@ The upstream runtime snapshot is `app/web/static/foundation/tokens.json`, with e
 `global`, `light` and `dark` groups. Its generated `tokens.css` and unchanged
 Bootstrap 5.3.8 CSS load before the shared `components.css` adapter in
 `foundation_base.html`. Feature sheets compose those primitives; they must not
-create competing palettes. `base.html` is only an inheritance compatibility entry.
+create competing palettes.
 There is no runtime `app.css`, CDN, external font or Bootstrap JavaScript dependency.
 Native HTML and existing HTMX/feature scripts own interaction.
 
@@ -221,7 +221,14 @@ never hide money or consequential warnings to satisfy a density target.
 Use one-pixel separators and restrained surface changes. Evidence is attached to
 its row. No decorative elevation. The shared visible focus is an opaque 3px
 `--fn-focus-ring` (neutral ink, system CanvasText in forced colors) outline with
-3px offset. Current/pressed selection uses an underline that survives focus loss.
+3px offset. Underlines identify links and the current navigation destination.
+Selected modes and pressed buttons use a heavier border without changing size.
+Use a solid red button for Mark wrong inside expanded transaction details.
+Use a red outline for rejection and deletion. Keep Undo and Cancel neutral.
+On desktop, center quick review actions on the transaction summary, even
+when the evidence below it is open. Keep them outside the native summary.
+Center controls and text vertically in interactive table rows. Shade expanded
+detail and align its labels and actions to the parent row's columns.
 Normal-flow navigation must not obscure evidence anchors. Motion is limited to
 100ms feedback; reduced motion sets durations to zero and disables smooth scrolling.
 

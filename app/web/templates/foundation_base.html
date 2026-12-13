@@ -50,7 +50,7 @@
       var control = document.activeElement;
       if (event.isTrusted && event.detail > 0 && control && control.contains(event.target) &&
           !control.isContentEditable && control.matches(
-            'button.fn-choice, :is(button,a):is(.btn-primary,.btn-finn,.btn-nancy), ' +
+            'button.fn-choice, :is(button,a):is(.btn-finn,.btn-nancy), ' +
             'a.fn-link-finn, a.fn-link-nancy, .fn-nav a, .fn-nav summary'
           )) {
         control.setAttribute('data-fn-pointer-activation', '');

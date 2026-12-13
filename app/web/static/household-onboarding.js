@@ -26,17 +26,16 @@
       new_name:creating ? String(values.new_name) : null, new_kind:creating ? String(values.new_kind) : null
     };
   }
-
   // Both POST and authoritative GET belong to the same admission. A failed GET
   // leaves mutations fenced; recovery reads state without replaying the POST.
   function createOperationOwner(hooks) {
     let busy = false, blocked = false;
     async function read() {
       try {
-        await hooks.refresh();
+        const next = await hooks.refresh();
         blocked = false;
         busy = false;
-        hooks.unlock();
+        hooks.unlock(next);
       } catch (error) {
         blocked = true;
         busy = false;
@@ -79,7 +78,7 @@
     const win = doc.defaultView;
     const root = initialRoot;
     const baselines = new WeakMap();
-    const disabledStates = new Map();
+    const change = win.fnMotion?.change || ((region, mutate) => mutate());
     let csrf = null;
     let capture = null;
     let context = null;
@@ -190,15 +189,15 @@
     function disableControls() {
       for (const el of all('input,select,textarea,button,fieldset')) {
         if (el.dataset.action === 'refresh') continue;
-        if (!disabledStates.has(el)) disabledStates.set(el, el.disabled);
         el.disabled = true;
       }
       root.setAttribute('aria-busy', 'true');
     }
     function feedback(scope, text, kind = 'error') {
-      const host = findScope(scope);
+      const host = findScope(scope) || findScope('member-' + context?.memberId);
       const region = host?.querySelector('[data-feedback]');
       if (!region) return;
+      if (kind === 'error') region.classList?.remove('visually-hidden', 'invisible');
       region.textContent = text;
       region.dataset.kind = kind;
       region.hidden = false;
@@ -215,7 +214,7 @@
         return;
       }
       const panel = doc.createElement('section');
-      panel.className = 'household-pending';
+      panel.className = 'fn-state household-pending';
       panel.dataset.scope = 'active-link';
       panel.dataset.liveLink = 'true';
       const title = doc.createElement('h3');
@@ -225,7 +224,7 @@
       const anchor = doc.createElement('a');
       anchor.href = hostedLink(activeLink.url);
       anchor.target = '_blank'; anchor.rel = 'noopener noreferrer';
-      anchor.className = 'btn btn-primary';
+      anchor.className = 'btn btn-finn';
       anchor.dataset.focusKey = 'hosted-link';
       anchor.textContent = 'Open Plaid for ' + member.dataset.memberName;
       const check = doc.createElement('button');
@@ -235,6 +234,7 @@
       check.disabled = root.dataset.networkAllowed !== 'true';
       if (root.dataset.networkAllowed !== 'true') anchor.removeAttribute('href');
       const region = doc.createElement('p');
+      region.className = 'fn-feedback';
       region.dataset.feedback = ''; region.setAttribute('role','status'); region.hidden = true;
       panel.append(title,instructions,anchor,check,region);
       // The returned URL is held only in this browser page; server pending state
@@ -249,6 +249,9 @@
       const parsed = new win.DOMParser().parseFromString(html,'text/html');
       const next = parsed.querySelector('[data-household-onboarding]');
       if (!next) throw new Error('Current connection state could not load.');
+      return next;
+    }
+    function publish(next) {
       // No scripts from the fetched page execute. Jinja escapes provider values;
       // all dynamic feedback/Hosted Link content below uses DOM textContent.
       const active = doc.activeElement;
@@ -280,16 +283,8 @@
         if (detail) detail.open = true;
       }
       renderActiveLink();
-      // New server controls also remain locked until the read consumer finishes.
-      // Save/new-account state is recomputed from its canonical baseline below.
-      disabledStates.clear();
-      for (const form of all('form[data-form="binding"]')) {
-        const group = form.querySelector('[data-new-account]');
-        group.hidden = form.elements.account_id.value !== 'new';
-        group.disabled = group.hidden || root.dataset.readOnly === 'true';
-      }
-      disableControls();
-      if (outcome?.message) feedback(outcome.scope || context?.scope, outcome.message, outcome.error ? 'error' : 'success');
+      for (const form of all('form[data-form="binding"]')) updateForm(form);
+      if (outcome?.message) feedback(outcome.scope || context?.scope, outcome.message, outcome.error ? 'error' : 'info');
       capture.focus = focus?.external ? focus : outcome?.focus || focus;
       csrf = null;
     }
@@ -300,36 +295,37 @@
         const retry = root.querySelector('[data-action="refresh"]');
         if (retry) retry.disabled = true;
       },
-      unlock() {
-        for (const [el, disabled] of disabledStates) if (el.isConnected) el.disabled = disabled;
-        disabledStates.clear();
-        root.removeAttribute('aria-busy');
-        for (const form of all('form[data-form]')) updateForm(form);
-        if (outcome?.uncertain) {
-          const scope = findScope(context?.scope);
-          for (const control of scope?.querySelectorAll('input,select,textarea,button') || []) control.disabled = true;
-          const panel = root.querySelector('[data-refresh-panel]');
-          panel.hidden = false;
-          panel.querySelector('[data-refresh-message]').textContent = 'The result is not confirmed. Check current state before repeating this action.';
-        }
-        restoreFocus(capture?.focus);
-        capture = null;
-        root.dataset.lastOperation = 'settled';
+      unlock(next) {
+        change(root, () => {
+          publish(next);
+          root.removeAttribute('aria-busy');
+          if (outcome?.uncertain) {
+            const scope = findScope(context?.scope);
+            for (const control of scope?.querySelectorAll('input,select,textarea,button') || []) control.disabled = true;
+            const panel = root.querySelector('[data-refresh-panel]');
+            panel.hidden = false;
+            panel.querySelector('[data-refresh-message]').textContent = 'The result is not confirmed. Check current state before repeating this action.';
+          }
+          restoreFocus(capture?.focus);
+          capture = null;
+          root.dataset.lastOperation = 'settled';
+        });
       },
       refresh,
       fail(error, readFailed) {
         if (readFailed) {
-          const panel = root.querySelector('[data-refresh-panel]');
-          panel.hidden = false;
-          panel.querySelector('[data-refresh-message]').textContent = 'Current state could not load. Changes are paused. Check current state before trying again.';
-          const retry = panel.querySelector('button'); retry.disabled = false;
-          root.removeAttribute('aria-busy');
-          root.dataset.lastOperation = 'read-failed';
-          feedback(context?.scope, 'The result is not confirmed. Check current state; do not repeat this action.');
-          restoreFocus(capture?.focus);
+          change(root, () => {
+            const panel = root.querySelector('[data-refresh-panel]');
+            panel.hidden = false;
+            panel.querySelector('[data-refresh-message]').textContent = 'Current state could not load. Changes are paused. Check current state before trying again.';
+            const retry = panel.querySelector('button'); retry.disabled = false;
+            root.removeAttribute('aria-busy');
+            root.dataset.lastOperation = 'read-failed';
+            feedback(context?.scope, 'The result is not confirmed. Check current state; do not repeat this action.');
+            restoreFocus(capture?.focus);
+          });
         } else {
           outcome = {message:error.message || 'The result is not confirmed. Check current state before trying again.', error:true, uncertain:error.uncertain === true};
-          feedback(context?.scope, outcome.message);
         }
       }
     });
@@ -356,20 +352,33 @@
       catch (_) { throw uncertainError(); }
       if (!response.ok) {
         const message = messages[value.detail] || 'This change could not be confirmed. Check the values and current state.';
-        const error = String(value.detail).includes('uncertain') ? uncertainError(message) : new Error(message);
+        const error = response.status >= 500 || String(value.detail).includes('uncertain') ? uncertainError(message) : new Error(message);
         error.code = value.detail;
         throw error;
       }
       return value;
     }
-    function begin(el, operation) {
+    function begin(el, operation, control = el) {
       if (owner.busy || owner.blocked || el.disabled || root.dataset.readOnly === 'true') return;
       context = {scope:el.closest('[data-scope]')?.dataset.scope,
         memberId:el.dataset.memberId || el.closest('[data-member]')?.dataset.member};
       outcome = null;
       root.dataset.lastOperation = 'pending';
-      feedback(context.scope, 'Working…', 'success');
-      void owner.run(operation);
+      const motion = win.fnMotion?.begin(control, root);
+      const region = findScope(context.scope)?.querySelector('[data-feedback]');
+      if (region?.hidden) {
+        region.classList?.add('visually-hidden');
+        feedback(context.scope, 'Working…', 'info');
+      } else {
+        // Retain the old message's footprint, not its verdict, during retry.
+        region?.classList?.add('invisible');
+      }
+      void owner.run(operation).then(() => {
+        const result = owner.blocked || outcome?.uncertain ? 'uncertain' : outcome?.result || 'refused';
+        const focus = outcome?.focus;
+        const target = focus?.id ? doc.getElementById(focus.id) : all('[data-focus-key]').find(el => el.dataset.focusKey === focus?.key);
+        motion?.finish(result, target || findScope(context.scope)?.querySelector('[data-feedback]'));
+      });
     }
     // Returning from Plaid needs no click: check open sessions quietly on load,
     // when this tab becomes visible again, and every few seconds while one is open.
@@ -422,7 +431,9 @@
     }
     root.addEventListener('input', event => {
       const form = event.target.closest('form[data-form]');
-      if (form) updateForm(form);
+      if (!form) return;
+      if (event.target.tagName === 'SELECT') change(form, () => updateForm(form));
+      else updateForm(form);
     });
     root.addEventListener('change', event => {
       const form = event.target.closest('form[data-form]');
@@ -440,7 +451,7 @@
       }
       updateForm(form);
       const detail = form.closest('details');
-      if (detail) { detail.open = false; detail.querySelector('summary')?.focus(); }
+      if (detail) { change(detail, () => { detail.open = false; }); detail.querySelector('summary')?.focus(); }
       const region = form.closest('[data-scope]')?.querySelector('[data-feedback]');
       if (region) region.hidden = true;
     });
@@ -452,20 +463,26 @@
       const submitted = values(form);
       let payload;
       try { payload = form.dataset.form === 'binding' ? bindingPayload(form.dataset, submitted) : {name:submitted.name}; }
-      catch (error) { feedback(form.closest('[data-scope]').dataset.scope, error.message); return; }
+      catch (error) { change(root, () => feedback(form.closest('[data-scope]').dataset.scope, error.message)); return; }
       const key = form.dataset.draftKey;
       const mode = form.dataset.form;
       const memberId = form.dataset.memberId;
       begin(form, async () => {
+        const creating = mode === 'member-add';
         const result = await post(mode === 'binding' ? 'bind' : mode === 'member-rename' ? 'member/' + memberId : 'member', payload);
-        outcome = {clearDraft:key, message:mode === 'binding' ? 'Account saved.' : 'Name saved.'};
-        if (mode === 'member-add') {
+        const confirmed = mode === 'binding'
+          ? result?.revision === payload.expected_revision + 1 && Number.isSafeInteger(result.account_id) && result.account_id > 0
+            && (payload.account_id === null || result.account_id === payload.account_id)
+          : Number.isSafeInteger(result?.member_id) && result.member_id > 0 && (creating || result.member_id === Number(memberId));
+        if (!confirmed) throw uncertainError();
+        outcome = {result:'accepted', clearDraft:key, message:mode === 'binding' ? 'Account saved.' : 'Name saved.'};
+        if (creating) {
           context.memberId = result.member_id;
           outcome.focus = {id:'member-' + result.member_id + '-title'};
         } else if (mode === 'binding') {
           outcome.focus = {key:'edit-' + form.closest('[data-account-key]').dataset.accountKey};
         } else outcome.focus = {id:'member-' + memberId + '-title'};
-      });
+      }, event.submitter || form.querySelector('[type=submit]'));
     });
     root.addEventListener('click', event => {
       const hosted = event.target.closest('a[data-focus-key="hosted-link"]');
@@ -476,11 +493,17 @@
       if (action === 'cancel-consent') {
         if (owner.busy) return;
         const disclosure = button.closest('details');
-        disclosure.open = false;
+        change(disclosure, () => { disclosure.open = false; });
         disclosure.querySelector('summary').focus();
         return;
       }
-      if (action === 'refresh') { if (outcome?.uncertain) outcome = null; void owner.retryRead(); return; }
+      if (action === 'refresh') {
+        if (owner.busy) return;
+        if (outcome?.uncertain) outcome = null;
+        const motion = win.fnMotion?.begin(button, root);
+        void owner.retryRead().then(() => motion?.finish(owner.blocked ? 'uncertain' : 'ready'));
+        return;
+      }
       if (owner.busy || owner.blocked || root.dataset.readOnly === 'true') return;
       const memberId = Number(button.dataset.memberId);
       const connectionId = Number(button.dataset.connectionId);
@@ -490,8 +513,9 @@
       if (action === 'withdraw' && !win.confirm('Withdraw consent for ' + button.closest('[data-member]').dataset.memberName + '? Further bank requests will stop.')) return;
       begin(button, async () => {
         if (action === 'consent' || action === 'withdraw') {
-          await post('consent', {member_id:memberId, granted:action === 'consent', version});
-          outcome = {message:action === 'consent' ? 'Consent saved. Connect a bank when ready.' : 'Consent withdrawn.',
+          const result = await post('consent', {member_id:memberId, granted:action === 'consent', version});
+          if (result?.status !== (action === 'consent' ? 'granted' : 'withdrawn')) throw uncertainError();
+          outcome = {result:'accepted', message:action === 'consent' ? 'Consent saved. Connect a bank when ready.' : 'Consent withdrawn.',
             openDisclosure:action === 'consent' ? 'consent-' + memberId : null,
             focus:{key:action === 'consent' ? 'link-' + memberId : 'add-bank-' + memberId}};
         } else if (action === 'link' || action === 'repair') {
@@ -499,19 +523,23 @@
           if (action === 'repair') body.connection_id = connectionId;
           const result = await post('link/start', body);
           activeLink = {memberId, sessionId:result.session_id, url:hostedLink(result.hosted_link_url)};
-          outcome = {focus:{key:'hosted-link'}};
+          outcome = {result:'ready', focus:{key:'hosted-link'}};
         } else if (action === 'finish') {
           const result = await post('link/finish', {session_id:sessionId});
+          if (result?.status === 'connected' && (!Number.isSafeInteger(result.connection_id) || result.connection_id <= 0)) throw uncertainError();
           if (result.status !== 'pending') {
             activeLink = null;
-            outcome = {message:linkStatusMessage(result.status), focus:{id:'member-' + context.memberId + '-title'}};
-          } else outcome = {scope:activeLink?.sessionId === sessionId ? 'active-link' : context.scope,
+            outcome = {result:result.status === 'connected' ? 'accepted' : 'cancelled',
+              scope:'member-' + context.memberId, message:linkStatusMessage(result.status), focus:{id:'member-' + context.memberId + '-title'}};
+          } else outcome = {result:'pending', scope:activeLink?.sessionId === sessionId ? 'active-link' : context.scope,
             message:'Plaid has not finished yet. This page connects the bank as soon as it does.', focus:{key:button.dataset.focusKey}};
         } else if (['accounts','sync','disconnect'].includes(action)) {
           const result = await post(action, {connection_id:connectionId});
-          const syncMessage = result.status === 'not_ready'
+          const pending = action === 'sync' && result?.status === 'not_ready';
+          if (!pending && result?.status !== {accounts:'accounts_loaded', sync:'synced', disconnect:'removed'}[action]) throw uncertainError();
+          const syncMessage = pending
             ? 'Plaid isn’t ready yet. Nothing was staged. Try again later.' : 'Bank feed sync finished.';
-          outcome = {message:action === 'accounts' ? 'Accounts loaded.' : action === 'sync' ? syncMessage : 'Bank disconnected.',
+          outcome = {result:pending ? 'pending' : 'accepted', message:action === 'accounts' ? 'Accounts loaded.' : action === 'sync' ? syncMessage : 'Bank disconnected.',
             focus:{key:action === 'disconnect' ? 'connection-' + connectionId + '-title' : button.dataset.focusKey}};
         }
       });

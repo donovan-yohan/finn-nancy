@@ -11,8 +11,8 @@ Runtime load order in `foundation_base.html` is local Bootstrap **5.3.8**, gener
 `foundation/tokens.css`, shared `foundation/components.css`, then page composition.
 The pinned base values are `app/web/static/foundation/tokens.json`, grouped into
 `global`, `light` and `dark`. `SOURCE.json` pins the imported token/CSS/vendor
-snapshot. `base.html` only extends the shared foundation. The retired `app.css`
-must not return as a dependency. No CDN, external font or Bootstrap JS is loaded.
+snapshot. The retired `app.css` must not return as a dependency. No CDN, external
+font or Bootstrap JS is loaded.
 Native HTML, HTMX and existing feature scripts retain interaction ownership.
 
 The root `tokens.json` and `tailwind.theme.json` are portable exports from DESIGN.md,
@@ -24,20 +24,19 @@ warning, with parity tests against the portable exports. See DESIGN.md.
 
 | Composition owner | Full-page templates | Shared/returned fragments |
 | --- | --- | --- |
-| Shell, `components.css` | `foundation_base`, compatibility `base` | `foundation_macros`, `_tabbar` |
-| Activity, `activity.css` | `dashboard`, `activity`, `txn_form` | `transactions_partial` |
+| Shell, `components.css` | `foundation_base` | `foundation_macros`, `_tabbar` |
+| Activity, `activity.css` | `dashboard`, `setup`, `activity`, `activity_view`, `txn_form`, `goal_transaction` | `transactions_partial` |
 | Capture, `capture.css` | `upload`, `processing`, `structured_import`, `import_run` | `_upload_results`, `_doc_status`, `_import_run_status` |
-| Evidence, `evidence.css` | `review`, `recon_review`, `statement_review`, `statement_source` | `_coverage_breakdown` |
+| Evidence, `evidence.css` | `review`, `match_review`, `recon_review`, `statement_review`, `statement_source` | `_coverage_breakdown` |
 | Close/report, `close-report.css` | `account_groups`, `close`, `period_statement`, `month_comparison` | None |
-| Nancy, `nancy.css` | `insights`, `categories`, `goals`, `goals_close`, `chat` | None |
-| Management, `manage.css` | `manage`, `backlog`, `approvals` | `_backlog_job` |
-| Banking, `banking.css` | `banking_feed`, `banking_review`, `connections_notice`, `sandbox_shell`, `connections`, `sandbox_activity`, `sandbox_accounts`, `sandbox_overview`, `sandbox_unavailable` | Sandbox children inherit `sandbox_shell` |
+| Nancy, `nancy.css` | `insights`, `categories`, `category_target`, `goals`, `goals_close`, `chat` | None |
+| Management, `manage.css` | `manage`, `backlog`, `approvals`, `statement_policy` | `_backlog_job`, `_statement_policy_form` |
+| Banking, `banking.css` | `banking_feed`, `banking_review`, `sandbox_shell`, `connections`, `sandbox_activity`, `sandbox_accounts`, `sandbox_overview`, `sandbox_unavailable` | `_banking_category`. Sandbox children inherit `sandbox_shell` |
 | Household onboarding, `household-onboarding.css` | `banking_connections` | Existing foundation macros |
 
 Names in this table omit `.html`. `/connections` in the normal app renders
 `banking_connections`; Sandbox's `/connections` renders `connections`. They share
-presentation, not provider authority or data. `connections_notice` is retained
-but is not a currently routed destination. A returned fragment belongs to its
+presentation, not provider authority or data. A returned fragment belongs to its
 host's composition sheet, never to an independent shell or palette.
 
 `tests/test_design_adoption.py` enforces the exact template inventory, inheritance,
@@ -96,11 +95,39 @@ coordinates, row-to-region links and source-image aspect. Keep accessible frame
 names, page links, revision/fingerprint/operation fields, approvals and captured
 Undo authority. A successful bank read does not prove statement completeness.
 
+### Shared rendering and motion
+
+Use `foundation_macros.html` for page headers, labeled fields, named table
+regions, and exact money. Keep the native input or table in the caller. Use
+`table_region` in stack mode only when each value cell has its column label.
+Keep names, dates, and amounts as escaped text. `exact_money` inserts optional
+breaks in long amounts, so use it in text, never inside an attribute.
+
+`foundation/motion.js` loads before page scripts, including on first offline
+use. Native disclosures keep their keyboard and focus behavior. The shared
+script measures changes to the local container and moves neighboring content
+with it. Reduced motion skips movement without hiding pending or final states.
+
+For a custom action, call `fnMotion.begin(control, scope)` and keep the returned
+handle with its request. Keep the label, submitter value, and control size intact.
+Use the same scope when a newer request supersedes an earlier one. Call
+`handle.finish('accepted', destination)` only after the action owner verifies
+the result. The destination defaults to the original control. Finish a read
+with `ready`, and other outcomes with `pending`, `refused`, `uncertain`, or
+`cancelled`. A redirect, a poll, and an empty queue are not write receipts.
+Keep the actual result and recovery steps readable after the check disappears.
+
+Use `fnMotion.change(region, mutate)` on a surviving local container when rows
+enter or leave. `mutate` runs synchronously, including under reduced motion.
+Do not tie a write, retry, focus change, or evidence release to animation end.
+Run `scripts/test tests/test_design_shell.py` for the generated Chrome journey.
+
 ### Peer role selector API
 
 | Need | Compose | Contract |
 | --- | --- | --- |
-| Filled action | `.btn.btn-finn` or `.btn.btn-nancy` | Native submit, button or destination link. Same geometry and state hierarchy; `.btn.btn-primary` is legacy Finn. For secondary or administrative actions use neutral `.btn-outline-secondary`. |
+| Filled action | `.btn.btn-finn` or `.btn.btn-nancy` | Use the action's role on a native submit button, button, or destination link. Both roles share the same dimensions and states. Use `.btn-outline-secondary` for neutral actions. |
+| Row action | `.btn.btn-outline-secondary` / `.btn.btn-outline-danger` / `.btn.btn-danger` | Outline task launchers and secondary operations. Use solid red for Mark wrong in expanded details, red outlines for rejection and deletion, and neutral outlines for Undo and Cancel. Keep original files and navigation links underlined. |
 | Task heading / label | `.fn-role-label[data-fn-role]` | Put the role on the heading or label itself. Do not tint a container of amounts. |
 | Quiet handoff | `.fn-link-finn` / `.fn-link-nancy` or `role_link(label, href, role)` from `foundation_macros.html` | Name the destination. Nancy → statement/transaction evidence is Finn; Nancy → Goals is Nancy. Inline prose links can use a plain native anchor instead. |
 | Current location | `.fn-nav a[aria-current="page"]` | Server/owner declares the actual page; an underline marks it without changing its explicit role. Existing `.fn-nancy` nav links retain orange. Use `data-fn-role` on new role-specific nav anchors. |
@@ -130,10 +157,10 @@ Filled actions keep a solid role-colored fill and border when `color-mix` is
 unavailable. Supporting browsers mix the hover and pressed shades.
 
 Pointer/touch activation leaves focus with the browser, even when reactivating
-the keyboard-focused control. Only its keyboard outline clears; the underline
-still marks selection. Tab/Shift-Tab restore the independent neutral outline.
+the keyboard-focused control. Only its keyboard outline clears. A thicker border
+still marks selected controls. Tab/Shift-Tab restore the independent neutral outline.
 Do not add a blur handler, emulate keyboard focus with selection CSS, or suppress
-visible focus on editable fields. Forced colors keep the underline and a system
+visible focus on editable fields. Forced colors keep the selection cue and a system
 outline; exact role hues are not required in that mode. Run the executable
 specimen with `scripts/test -s tests/test_ui_theme_browser.py -k peer` (isolated
 Chromium, synthetic shell, desktop/phone and both themes; PNGs in pytest's temp

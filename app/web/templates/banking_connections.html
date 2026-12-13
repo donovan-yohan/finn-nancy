@@ -1,19 +1,19 @@
 {% extends 'foundation_base.html' %}
 {% import 'foundation_macros.html' as ui %}
 {% block title %}Connections · Finn Nancy{% endblock %}
-{% block styles %}<link rel="stylesheet" href="/static/household-onboarding.css">{% endblock %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/household-onboarding.css">{% endblock %}
 {% block content %}
 <section data-household-onboarding data-consent-version="{{ overview.consent_version }}" data-read-only="{{ 'true' if overview.read_only else 'false' }}" data-network-allowed="{{ 'true' if overview.network_allowed else 'false' }}">
-{% call ui.page_header('Connections') %}<a class="btn btn-link" href="/bank-feed">Review bank feed</a>{% endcall %}
-<div class="household-refresh" data-refresh-panel hidden><p data-refresh-message role="alert"></p><button class="btn btn-outline-secondary" type="button" data-action="refresh">Check current state</button></div>
+{% call ui.page_header('Connections') %}{{ ui.role_link('Review bank feed', '/bank-feed', 'finn') }}{% endcall %}
+<div class="fn-state" data-kind="error" data-refresh-panel hidden><p class="fn-feedback" data-refresh-message role="alert"></p><button class="btn btn-outline-secondary" type="button" data-action="refresh">Check current state</button></div>
 {% if overview.connections %}<p class="fn-muted">Staging times reflect this page load. Reload to check for updates.</p>{% endif %}
-{% if not overview.network_allowed %}<p class="household-setup">{{ overview.setup.message if overview.setup is defined else 'Bank connections are disabled. Ask the operator to configure access.' }}</p>{% endif %}
-<section class="household-add" data-scope="member-add">
+{% if not overview.network_allowed %}<p class="fn-state fn-muted">{{ overview.setup.message if overview.setup is defined else 'Bank connections are disabled. Ask the operator to configure access.' }}</p>{% endif %}
+<section class="fn-section household-add" data-scope="member-add">
   <h2>Your household</h2>
   <p class="fn-muted">This workspace is shared. Adding a person doesn’t create a private login or grant bank access. Bank connections are optional.</p>
   <form class="fn-editor" data-form="member-add" data-draft-key="member-add">
     {{ ui.name_field('member-name', disabled=overview.read_only) }}
-    <div class="fn-actions"><button class="btn btn-primary" type="submit"{% if overview.read_only %} disabled{% endif %}>{{ 'Add household member' if overview.members else 'Add yourself' }}</button></div>
+    <div class="fn-actions"><button class="btn btn-finn" type="submit"{% if overview.read_only %} disabled{% endif %}>{{ 'Add household member' if overview.members else 'Add yourself' }}</button></div>
   </form>
   {{ ui.feedback('member-add-feedback') }}
 </section>
@@ -32,19 +32,19 @@
 {% set pending_state = namespace(any=false, uncertain=false, connection_uncertain=false) %}
 {% for c in overview.connections if c.member_id == m.id and c.state in ['removing','remove_uncertain'] %}{% set pending_state.connection_uncertain = true %}{% endfor %}
 {% for pending in pending_links %}{% if (pending.member_id is defined and pending.member_id == m.id) or (pending.member_id is not defined and pending.member_name == m.name) %}{% set pending_state.any = true %}{% if pending.state != 'pending' %}{% set pending_state.uncertain = true %}{% endif %}{% endif %}{% endfor %}
-<section class="household-member" data-member="{{ m.id }}" data-member-active="{{ 'true' if member_active else 'false' }}" data-link-allowed="{{ 'true' if member_active and not m.needs_name and m.consented and overview.network_allowed and not overview.read_only else 'false' }}" data-member-name="{{ member_label }}" data-scope="member-{{ m.id }}" aria-labelledby="member-{{ m.id }}-title">
-  <header class="household-member-head"><h2 id="member-{{ m.id }}-title" tabindex="-1">{{ member_label }}</h2></header>
+<section class="fn-section household-member" data-member="{{ m.id }}" data-member-active="{{ 'true' if member_active else 'false' }}" data-link-allowed="{{ 'true' if member_active and not m.needs_name and m.consented and overview.network_allowed and not overview.read_only else 'false' }}" data-member-name="{{ member_label }}" data-scope="member-{{ m.id }}" aria-labelledby="member-{{ m.id }}-title">
+  <h2 id="member-{{ m.id }}-title" tabindex="-1">{{ member_label }}</h2>
   {% if not member_active %}<p class="fn-muted">Inactive member · Existing connections retained.</p>{% endif %}
   {% if not m.view_only %}<details class="fn-disclosure household-name" data-disclosure-key="name-{{ m.id }}"{% if m.needs_name %} open{% endif %}>
     <summary>{{ 'Name this member' if m.needs_name else 'Edit name' }}</summary>
     <form class="fn-editor" data-form="member-rename" data-member-id="{{ m.id }}" data-draft-key="member-{{ m.id }}">
       {{ ui.name_field('member-name-' ~ m.id, '' if m.needs_name else m.name, overview.read_only, 'Keeps this member’s existing accounts and connections.') }}
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit"{% if overview.read_only %} disabled{% endif %}>Save name</button><button class="btn btn-link" type="reset"{% if overview.read_only %} disabled{% endif %}>Cancel</button></div>
+      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit"{% if overview.read_only %} disabled{% endif %}>Save name</button><button class="btn btn-outline-secondary" type="reset"{% if overview.read_only %} disabled{% endif %}>Cancel</button></div>
     </form>
   </details>{% endif %}
   {{ ui.feedback('member-' ~ m.id ~ '-feedback') }}
   {% for pending in pending_links %}{% if (pending.member_id is defined and pending.member_id == m.id) or (pending.member_id is not defined and pending.member_name == m.name) %}
-  <div class="household-pending" data-scope="session-{{ pending.session_id }}" data-link-state="{{ pending.state }}">
+  <div class="fn-state household-pending" data-scope="session-{{ pending.session_id }}" data-link-state="{{ pending.state }}">
     {% if pending.state == 'pending' %}<p>Connection in progress for {{ member_label }}. Select your bank and accounts in Plaid; the connection finishes here automatically when Plaid is done.</p>
     <button class="btn btn-outline-secondary" type="button" data-action="finish" data-session-id="{{ pending.session_id }}" data-focus-key="finish-{{ pending.session_id }}"{% if not overview.network_allowed or local_read_only or not m.consented or m.needs_name %} disabled{% endif %}>Check connection for {{ member_label }}</button>
     {% else %}<p>Connection outcome uncertain for {{ member_label }}. Do not connect again. Verify access in Plaid or your bank before recovery.</p>{% endif %}
@@ -53,13 +53,13 @@
   {% endif %}{% endfor %}
   {% for c in overview.connections if c.member_id == m.id %}
   <section class="household-connection" data-connection="{{ c.id }}" data-scope="connection-{{ c.id }}">
-    <header class="household-connection-head"><h3 tabindex="-1" data-focus-key="connection-{{ c.id }}-title">Connection {{ loop.index }} · {{ member_label }}</h3><span class="fn-muted">{{ c.state|replace('_',' ')|capitalize }}</span></header>
+    <div class="fn-section-head"><h3 tabindex="-1" data-focus-key="connection-{{ c.id }}-title">Connection {{ loop.index }} · {{ member_label }}</h3><span class="fn-muted">{{ c.state|replace('_',' ')|capitalize }}</span></div>
     <p class="fn-muted">Last staged successfully: {% if c.last_staged_at %}<time datetime="{{ c.last_staged_at }}">{{ c.last_staged_at|replace('T', ' ')|replace('Z', ' UTC') }}</time>{% else %}Never{% endif %}.{% if c.state == 'needs_repair' %} Repair required before staging can resume.{% endif %}</p>
     {% if member_active %}<div class="fn-actions">
       <button class="btn btn-outline-secondary" type="button" data-action="accounts" data-connection-id="{{ c.id }}" data-focus-key="accounts-{{ c.id }}"{% if not overview.network_allowed or local_read_only or c.state != 'active' %} disabled{% endif %}>Load accounts</button>
       <button class="btn btn-outline-secondary" type="button" data-action="sync" data-connection-id="{{ c.id }}" data-focus-key="sync-{{ c.id }}"{% if not overview.network_allowed or local_read_only or c.state != 'active' %} disabled{% endif %}>Sync</button>
       {% if c.state == 'needs_repair' and not m.needs_name %}<button class="btn btn-outline-secondary" type="button" data-action="repair" data-connection-id="{{ c.id }}" data-member-id="{{ m.id }}" data-focus-key="repair-{{ c.id }}"{% if not overview.network_allowed or local_read_only or not m.consented or pending_state.any or pending_state.connection_uncertain %} disabled{% endif %}>Repair connection for {{ member_label }}</button>{% endif %}
-      <button class="btn btn-link" type="button" data-action="disconnect" data-connection-id="{{ c.id }}" data-focus-key="disconnect-{{ c.id }}"{% if not overview.network_allowed or local_read_only or c.state not in ['active','needs_repair'] %} disabled{% endif %}>Disconnect</button>
+      <button class="btn btn-outline-secondary" type="button" data-action="disconnect" data-connection-id="{{ c.id }}" data-focus-key="disconnect-{{ c.id }}"{% if not overview.network_allowed or local_read_only or c.state not in ['active','needs_repair'] %} disabled{% endif %}>Disconnect</button>
     </div>{% endif %}
     {{ ui.feedback('connection-' ~ c.id ~ '-feedback') }}
     {% if c.state in ['removing','remove_uncertain'] %}<p>Disconnection is not confirmed for {{ member_label }}. Do not retry. Check access in Plaid or your bank before recovery.</p>{% endif %}
@@ -78,14 +78,14 @@
         <summary data-focus-key="edit-{{ key }}">{{ 'Edit account' if a.account_id else 'Set up account' }}</summary>
         <form class="fn-editor household-binding" data-form="binding" data-read-only="{{ 'true' if local_read_only else 'false' }}" data-draft-key="{{ c.id }}:{{ a.provider_account_id }}" data-connection-id="{{ c.id }}" data-provider-account="{{ a.provider_account_id }}" data-revision="{{ a.revision }}">
           <div class="fn-field"><label class="form-label" for="{{ key }}-ledger">Ledger account</label><select class="form-select" id="{{ key }}-ledger" name="account_id" required{% if local_read_only %} disabled{% endif %}><option value=""{% if not a.account_id %} selected{% endif %}>Choose an account</option><option value="new">Create an account</option>{% for account in overview.accounts %}<option value="{{ account.id }}"{% if account.id == a.account_id %} selected{% endif %}>{{ account.name }} · {{ account.currency or 'Currency unknown' }}</option>{% endfor %}</select><p class="form-text">For a joint account connected by another member, choose the same ledger account.</p></div>
-          <fieldset data-new-account hidden disabled><legend class="visually-hidden">New account</legend>
+          <fieldset class="fn-stack" data-new-account hidden disabled><legend class="visually-hidden">New account</legend>
             <div class="fn-field"><label class="form-label" for="{{ key }}-new-name">New account name</label><input class="form-control" id="{{ key }}-new-name" name="new_name" value="{{ a.name }}" maxlength="100" required{% if local_read_only %} disabled{% endif %}></div>
             <div class="fn-field"><label class="form-label" for="{{ key }}-kind">Account kind</label><select class="form-select" id="{{ key }}-kind" name="new_kind"{% if local_read_only %} disabled{% endif %}>{% for kind in ['chequing','savings','credit','cash','investment'] %}<option value="{{ kind }}"{% if kind == a.kind %} selected{% endif %}>{{ kind|capitalize }}</option>{% endfor %}</select></div>
           </fieldset>
           <div class="fn-field"><label class="form-label" for="{{ key }}-owner">Account owner</label><select class="form-select" id="{{ key }}-owner" name="owner" required{% if local_read_only %} disabled{% endif %}><option value=""{% if not a.ownership %} selected{% endif %}>Choose personal or shared</option><option value="shared"{% if a.ownership == 'shared' %} selected{% endif %}>Shared household account</option>{% for owner in overview.members if not owner.needs_name and owner.is_active|default(true) %}<option value="{{ owner.id }}"{% if a.ownership == 'personal' and a.owner_member_id == owner.id %} selected{% endif %}>Personal · {{ owner.name }}</option>{% endfor %}</select></div>
           <div class="fn-field"><label class="form-label" for="{{ key }}-included">Use in household review</label><select class="form-select" id="{{ key }}-included" name="included" required{% if local_read_only %} disabled{% endif %}><option value=""{% if a.included is none %} selected{% endif %}>Choose include or exclude</option><option value="include"{% if a.included %} selected{% endif %}>Include in review</option><option value="exclude"{% if a.included is not none and not a.included %} selected{% endif %}>Exclude from review</option></select></div>
           <div class="fn-field"><label class="form-label" for="{{ key }}-role">Bank feed source</label><select class="form-select" id="{{ key }}-role" name="role" required{% if local_read_only %} disabled{% endif %}><option value=""{% if not a.role %} selected{% endif %}>Choose how to use this feed</option><option value="primary"{% if a.role == 'primary' %} selected{% endif %}>Main source · Record after review</option><option value="secondary"{% if a.role == 'secondary' %} selected{% endif %}>Matching source · Existing transactions only</option></select><p class="form-text">Use one main source per ledger account. A second connection matches evidence without recording duplicates.</p></div>
-          <div class="fn-actions"><button class="btn btn-primary" type="submit" data-save disabled>Save changes</button><button class="btn btn-outline-secondary" type="reset"{% if local_read_only %} disabled{% endif %}>Cancel</button></div>
+          <div class="fn-actions"><button class="btn btn-finn" type="submit" data-save disabled>Save changes</button><button class="btn btn-outline-secondary" type="reset"{% if local_read_only %} disabled{% endif %}>Cancel</button></div>
         </form>
       </details>
       {{ ui.feedback(key ~ '-feedback') }}
@@ -97,24 +97,23 @@
   {% if member_active and not m.needs_name and not pending_state.any and not pending_state.connection_uncertain %}
   <details class="fn-disclosure household-consent" data-disclosure-key="consent-{{ m.id }}">
     <summary data-focus-key="add-bank-{{ m.id }}">Add bank for {{ member_label }}</summary>
-    <div class="household-consent-body" data-scope="consent-{{ m.id }}">
+    <div class="fn-editor household-consent-body" data-scope="consent-{{ m.id }}">
       {% if not overview.network_allowed %}<p class="fn-muted">Bank connections are not available yet. You can still add household members.</p>{% endif %}
       <p>{{ overview.consent_text }}</p>
       <p class="form-text">Finn Nancy requests up to {{ overview.initial_history_days }} days of transactions for a new connection. Your bank may provide less.</p>
       <p class="form-text">Select the bank and accounts in Plaid, then return here and check the connection for {{ member_label }}.</p>
       <div class="fn-actions">
-      {% if m.consented %}<p>Current consent saved for {{ member_label }}.</p><button class="btn btn-primary" type="button" data-action="link" data-member-id="{{ m.id }}" data-focus-key="link-{{ m.id }}"{% if not overview.network_allowed or local_read_only %} disabled{% endif %}>Connect bank for {{ member_label }}</button>
+      {% if m.consented %}<p>Current consent saved for {{ member_label }}.</p><button class="btn btn-finn" type="button" data-action="link" data-member-id="{{ m.id }}" data-focus-key="link-{{ m.id }}"{% if not overview.network_allowed or local_read_only %} disabled{% endif %}>Connect bank for {{ member_label }}</button>
       {% else %}<button class="btn btn-outline-secondary" type="button" data-action="consent" data-member-id="{{ m.id }}" data-focus-key="consent-{{ m.id }}"{% if not overview.network_allowed or local_read_only %} disabled{% endif %}>Give consent for {{ member_label }}</button>{% endif %}
       </div>
-      <div class="fn-actions"><button class="btn btn-link" type="button" data-action="cancel-consent" data-member-id="{{ m.id }}">Cancel</button></div>
+      <div class="fn-actions"><button class="btn btn-outline-secondary" type="button" data-action="cancel-consent" data-member-id="{{ m.id }}">Cancel</button></div>
       {{ ui.feedback('consent-' ~ m.id ~ '-feedback') }}
     </div>
   </details>
   {% endif %}
-  {% if member_active and m.consented %}<details class="fn-disclosure" data-disclosure-key="withdraw-{{ m.id }}"><summary>Manage consent for {{ member_label }}</summary><div data-scope="withdraw-{{ m.id }}"><p class="form-text">Disconnect first to revoke bank access. Withdrawing consent only stops new requests.</p><button class="btn btn-link" type="button" data-action="withdraw" data-member-id="{{ m.id }}" data-focus-key="withdraw-{{ m.id }}"{% if local_read_only %} disabled{% endif %}>Withdraw consent for {{ member_label }}</button>{{ ui.feedback('withdraw-' ~ m.id ~ '-feedback') }}</div></details>{% endif %}
+  {% if member_active and m.consented %}<details class="fn-disclosure" data-disclosure-key="withdraw-{{ m.id }}"><summary>Manage consent for {{ member_label }}</summary><div data-scope="withdraw-{{ m.id }}"><p class="form-text">Disconnect first to revoke bank access. Withdrawing consent only stops new requests.</p><button class="btn btn-outline-secondary" type="button" data-action="withdraw" data-member-id="{{ m.id }}" data-focus-key="withdraw-{{ m.id }}"{% if local_read_only %} disabled{% endif %}>Withdraw consent for {{ member_label }}</button>{{ ui.feedback('withdraw-' ~ m.id ~ '-feedback') }}</div></details>{% endif %}
 </section>
 {% endfor %}
-<div data-active-link hidden></div>
 <noscript><p>Enable JavaScript to add members or manage bank connections.</p></noscript>
 </section>
 {% endblock %}

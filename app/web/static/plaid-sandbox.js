@@ -4,6 +4,7 @@
   const $ = id => document.getElementById(id);
   const page = document.querySelector('.sandbox-page');
   if (!page) return;
+  const change = (region, mutate) => window.fnMotion ? window.fnMotion.change(region, mutate) : mutate();
   const consentVersion = 'plaid-sandbox.v1';
   let state = null, busy = false, linkScript = null, activityRequest = 0, activityAbort;
   let ready = false;
@@ -70,12 +71,12 @@
     return (amount < 0n ? '−' : amount > 0n ? '+' : '') + new Intl.NumberFormat(undefined, {maximumFractionDigits: 0}).format(absolute / 100n) + '.' + (absolute % 100n).toString().padStart(2, '0') + ' ' + code;
   }
   function activityURL(fields) { const params = new URLSearchParams(fields); return '/activity' + (params.size ? '?' + params : ''); }
-  function link(text, href) { const a = el('a', text, 'link'); a.href = href; return a; }
-  function button(text, action, primary = false) {
-    const b = el('button', text, primary ? 'primary' : 'ghost'); b.type = 'button'; b.onclick = action; return b;
+  function link(text, href) { const a = el('a', text, 'fn-link-finn'); a.href = href; return a; }
+  function button(text, action, prominent = false) {
+    const b = el('button', text, prominent ? 'btn btn-finn' : 'btn btn-outline-secondary'); b.type = 'button'; b.onclick = action; return b;
   }
   function detail(title, values) {
-    const d = el('details', undefined, 'sandbox-details'); d.append(el('summary', title));
+    const d = el('details', undefined, 'fn-disclosure sandbox-details'); d.append(el('summary', title));
     const list = el('dl', undefined, 'sandbox-facts');
     for (const [key, value] of values) list.append(el('dt', key), el('dd', value ?? 'Unknown'));
     d.append(list); return d;
@@ -90,10 +91,13 @@
       headers: {'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf}, body: JSON.stringify(body)});
     const data = await response.json();
     if (!response.ok) throw Error(data.error || 'sandbox_request_failed');
+    if (action === 'exchange' ? !data?.connection_id : action === 'link' ? !data?.session_id || !data.link_token : data?.ok !== true) {
+      throw Error('sandbox_unconfirmed');
+    }
     return data;
   }
   function empty(holder, text, destination = '/connections', label = 'Manage connections') {
-    holder.replaceChildren(el('p', text, 'tx-empty subtle'), link(label, destination));
+    holder.replaceChildren(el('p', text, 'fn-state fn-muted'), link(label, destination));
   }
   function suppliedText(value) { return typeof value === 'string' && value.trim() ? value : null; }
   function metadata(value) { return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
@@ -110,14 +114,14 @@
     const enrichment = metadata(r.enrichment);
     const merchantName = suppliedText(enrichment.merchant_name);
     const merchant = el('strong', merchantName || suppliedText(r.name) || 'Unnamed transaction', 'sandbox-merchant');
-    const account = el('span', accountLabel(r), 'sandbox-account-label subtle');
+    const account = el('span', accountLabel(r), 'sandbox-account-label fn-muted');
     const meta = el('span', undefined, 'sandbox-row-meta');
     const status = (r.state || 'Unknown status').replaceAll('_', ' ');
-    meta.append(el('span', r.date || 'Unknown date', 'sandbox-date subtle'), el('span', status.charAt(0).toUpperCase() + status.slice(1) + (r.selected ? '' : ' · Excluded'), 'sandbox-state subtle'));
+    meta.append(el('span', r.date || 'Unknown date', 'sandbox-date fn-muted'), el('span', status.charAt(0).toUpperCase() + status.slice(1) + (r.selected ? '' : ' · Excluded'), 'sandbox-state fn-muted'));
     const formattedAmount = money(r.amount_cents, r.currency);
     if (formattedAmount.length > 22) summary.classList.add('sandbox-wide-amount');
     const chevron = el('span', '›', 'sandbox-chevron'); chevron.ariaHidden = 'true';
-    summary.append(merchant, account, meta, el('span', formattedAmount, 'sandbox-money'), chevron);
+    summary.append(merchant, account, meta, el('span', formattedAmount, 'fn-money sandbox-money'), chevron);
     if (!recent) {
       article.append(summary);
       const facts = el('dl', undefined, 'sandbox-facts');
@@ -128,7 +132,9 @@
         const suggestion = ['Suggested by Plaid', ...categories];
         if (suppliedText(category.confidence_level)) suggestion.push('Confidence: ' + readableLabel(category.confidence_level));
         if (suppliedText(category.version)) suggestion.push('Version: ' + category.version);
-        facts.append(el('dt', 'Category suggestion'), el('dd', suggestion.join(' · '), 'nancy'));
+        const suggestionValue = el('dd', suggestion.join(' · '), 'fn-role-label nancy');
+        suggestionValue.dataset.fnRole = 'nancy';
+        facts.append(el('dt', 'Category suggestion'), suggestionValue);
       }
       const source = [['Provider', r.provider || 'Plaid'], ['Environment', r.environment || 'sandbox'],
         ['Provider description', suppliedText(r.name) || 'Not supplied'],
@@ -153,9 +159,8 @@
     const summary = $('sandbox-summary'); if (!summary) return;
     summary.replaceChildren();
     for (const [key, label] of [['connection_count', 'Connections'], ['account_count', 'Accounts'], ['transaction_count', 'Current transactions'], ['pending_count', 'Pending']]) {
-      const card = el('div', undefined, 'stat-card'); card.append(el('div', String(state.summary[key]), 'stat-number'), el('div', label, 'subtle')); summary.append(card);
+      const card = el('div', undefined, 'stat-card'); card.append(el('div', String(state.summary[key]), 'stat-number'), el('div', label, 'fn-muted')); summary.append(card);
     }
-
     const holder = $('sandbox-recent'); holder.replaceChildren(...state.recent.map(r => row(r, true)));
     if (!state.recent.length) empty(holder, state.connections.length ? 'No activity imported yet. Sync a connected bank to begin.' : 'Connect a test bank to see imported accounts and activity.');
   }
@@ -164,7 +169,7 @@
     holder.replaceChildren();
     const requestedConnection = new URLSearchParams(location.search).get('connection_id');
     if (requestedConnection) holder.append(link('All accounts', '/accounts'));
-    if (!state.accounts.length) { holder.append(el('p', emptyAccountMessage(requestedConnection), 'subtle'), link('Manage connections', '/connections')); return; }
+    if (!state.accounts.length) { holder.append(el('p', emptyAccountMessage(requestedConnection), 'fn-muted'), link('Manage connections', '/connections')); return; }
     for (const [index, c] of state.connections.entries()) {
       if (requestedConnection && c.id !== requestedConnection) continue;
       const accounts = state.accounts.filter(a => a.connection_id === c.id);
@@ -176,7 +181,7 @@
       holder.append(group);
     }
     if (requestedConnection && !holder.querySelector('.sandbox-account-group')) {
-      holder.append(el('p', emptyAccountMessage(requestedConnection), 'subtle'), link('Manage connections', '/connections'));
+      holder.append(el('p', emptyAccountMessage(requestedConnection), 'fn-muted'), link('Manage connections', '/connections'));
     }
   }
   function emptyAccountMessage(connectionId) {
@@ -205,13 +210,13 @@
     }
     const article = el('article', undefined, 'sandbox-account'); article.dataset.accountKey = key;
     const identity = el('div', undefined, 'sandbox-account-identity');
-    identity.append(el('h3', a.name || 'Unnamed account'), el('p', [a.type || 'Unknown type', a.subtype, a.mask ? 'Ending ' + a.mask : 'No suffix available'].filter(Boolean).join(' · '), 'subtle'));
+    identity.append(el('h3', a.name || 'Unnamed account'), el('p', [a.type || 'Unknown type', a.subtype, a.mask ? 'Ending ' + a.mask : 'No suffix available'].filter(Boolean).join(' · '), 'fn-muted'));
     const mapping = el('p', (a.selected ? 'Included' : 'Excluded') + ' · Account owner: ' + ownership(a.ownership), 'sandbox-account-mapping');
-    const actions = el('div', undefined, 'sandbox-actions');
+    const actions = el('div', undefined, 'fn-actions');
     const edit = button('Edit', () => {
       const baseline = accountMapping(a);
       accountDrafts.set(key, {...baseline, baseline});
-      renderAccounts(); focusAccount(key, 'select');
+      change($('sandbox-accounts'), () => { renderAccounts(); focusAccount(key, 'select'); });
     });
     const peers = state.accounts.filter(other => other.connection_id === c.id);
     const ambiguous = peers.filter(other => other.name === a.name && other.mask === a.mask).length > 1;
@@ -227,26 +232,32 @@
     return article;
   }
   function accountEditor(a, key, draft) {
-    const form = el('form'); form.dataset.accountForm = '';
-    const ownerLabel = el('label', 'Account owner'), owner = el('select');
+    const form = el('form', undefined, 'fn-editor'); form.dataset.accountForm = '';
+    const ownerLabel = el('label', 'Account owner', 'fn-field'), owner = el('select', undefined, 'form-select');
     owner.append(option('unassigned', 'Unassigned'), option('shared', 'Joint / shared'), ...state.members.map(m => option(m.id, m.name))); owner.value = draft.ownership; ownerLabel.append(owner);
-    const includeLabel = el('label', undefined, 'sandbox-check'), include = el('input'); include.type = 'checkbox'; include.checked = draft.selected; includeLabel.append(include, document.createTextNode('Include account in household view'));
-    const save = el('button', 'Save changes', 'primary'); save.type = 'submit';
+    const includeLabel = el('label', undefined, 'fn-check sandbox-check'), include = el('input', undefined, 'form-check-input'); include.type = 'checkbox'; include.checked = draft.selected; includeLabel.append(include, document.createTextNode('Include account in household view'));
+    const save = el('button', 'Save changes', 'btn btn-finn'); save.type = 'submit';
     const update = () => {
       draft.ownership = owner.value; draft.selected = include.checked;
       save.disabled = !owner.value || (draft.ownership === draft.baseline.ownership && draft.selected === draft.baseline.selected);
     };
     owner.onchange = update; include.onchange = update; update();
-    const cancel = button('Cancel', () => {accountDrafts.delete(key); renderAccounts(); focusAccount(key, '[data-action=edit-account]');}); cancel.dataset.action = 'cancel-account';
-    form.append(ownerLabel, includeLabel, save, cancel);
+    const cancel = button('Cancel', () => change($('sandbox-accounts'), () => {
+      accountDrafts.delete(key); renderAccounts(); focusAccount(key, '[data-action=edit-account]');
+    }));
+    cancel.dataset.action = 'cancel-account';
+    const actions = el('div', undefined, 'fn-actions');
+    actions.append(save, cancel);
+    form.append(ownerLabel, includeLabel, actions);
     form.onsubmit = e => {
       e.preventDefault(); if (save.disabled || busy || !ready) return;
       const body = {connection_id: a.connection_id, account_id: a.account_id, selected: draft.selected, ownership: draft.ownership};
       let saved = false;
-      run(async () => {
+      run(save, async () => {
         try {await api('mapping', body);}
         catch {throw Error('mapping_failed');}
-        accountDrafts.delete(key); saved = true; message('');
+        accountDrafts.delete(key); saved = true;
+        return {outcome:'accepted', mapping:body};
       }, () => focusAccount(key, saved ? '[data-action=edit-account]' : 'button[type=submit]'));
     };
     return form;
@@ -278,16 +289,16 @@
       } else {
         history.append(el('p', 'Check this exact attempt in the Plaid Sandbox dashboard before allowing a separate connection. Recording a check does not prove remote deletion or exchange failure.'));
         if (!a.connection_id) {
-          const label = el('label', undefined, 'sandbox-check'), checked = el('input'); checked.type = 'checkbox';
+          const label = el('label', undefined, 'fn-check sandbox-check'), checked = el('input', undefined, 'form-check-input'); checked.type = 'checkbox';
           label.append(checked, document.createTextNode('I checked this attempt in Plaid Sandbox and want to start a separate connection'));
           const record = button('Record check', () => {
             if (!checked.checked) return;
             checked.checked = false; record.disabled = true;
             let recorded = false;
-            run(async () => {
+            run(record, async () => {
               await api('acknowledge-exchange', {session_id: a.id, consent: 'plaid-sandbox-recovery.v1'});
               recorded = true;
-              message('Dashboard check recorded. Remote outcome remains unverified. Confirm fresh owner consent to connect separately.');
+              return {outcome:'uncertain', text:'Dashboard check recorded. Remote outcome remains unverified. Confirm fresh owner consent to connect separately.'};
             }, () => {
               if (recorded && $('link-owner').value === a.owner_id) {
                 document.querySelector('.sandbox-connect-panel').open = true; $('link-consent').focus();
@@ -310,33 +321,46 @@
     attempts.parentElement.hidden = !uncertain.length;
     holder.closest('section').hidden = !state.connections.length && !uncertain.length;
     holder.replaceChildren();
-    if (!state.connections.length && state.enabled && state.members.length) holder.append(el('p', 'No connected banks.', 'subtle'));
+    if (!state.connections.length && state.enabled && state.members.length) holder.append(el('p', 'No connected banks.', 'fn-muted'));
     for (const [index, c] of state.connections.entries()) {
       const article = el('article', undefined, 'sandbox-connection'); article.dataset.connectionId = c.id;
       const active = ['connected', 'needs_repair'].includes(c.status);
       const loginRequired = active && c.error === 'ITEM_LOGIN_REQUIRED', usable = state.enabled && active;
       const status = loginRequired ? 'Bank login required' : active && c.error ? 'Sync needs attention' : ({connected: 'Connected', needs_repair: 'Needs attention', disconnected: 'Disconnected', revoking: 'Disconnect in progress', revocation_uncertain: 'Revocation uncertain', revocation_unconfirmed: 'Access invalid · remote revocation unconfirmed'}[c.status] || c.status.replaceAll('_', ' '));
-      article.append(el('h3', 'Connection ' + (index + 1) + ' · ' + person(c.owner_id)), el('p', status + ' · ' + state.accounts.filter(a => a.connection_id === c.id).length + ' accounts', 'subtle'), el('p', 'Last local sync: ' + timestamp(c.last_local_sync), 'subtle'));
-      if (active && c.error && !loginRequired) article.append(el('p', 'Sync failed: ' + c.error + '. Try Sync; do not add this bank again.', 'subtle'));
-      const actions = el('div', undefined, 'sandbox-actions');
-      const sync = button('Sync', () => run(async () => {message('Syncing…'); await api('sync', {connection_id: c.id}); message('');}, () => focusConnection(c.id)), !loginRequired);
+      article.append(el('h3', 'Connection ' + (index + 1) + ' · ' + person(c.owner_id)), el('p', status + ' · ' + state.accounts.filter(a => a.connection_id === c.id).length + ' accounts', 'fn-muted'), el('p', 'Last local sync: ' + timestamp(c.last_local_sync), 'fn-muted'));
+      if (active && c.error && !loginRequired) article.append(el('p', 'Sync failed: ' + c.error + '. Try Sync; do not add this bank again.', 'fn-muted'));
+      const actions = el('div', undefined, 'fn-actions');
+      const sync = button('Sync', () => run(sync, async () => {
+        await api('sync', {connection_id: c.id});
+        return {outcome:'accepted', synced:c.id};
+      }, () => focusConnection(c.id)), !loginRequired);
       sync.dataset.action = 'sync'; sync.disabled = !usable || loginRequired;
       actions.append(link('View accounts', '/accounts?connection_id=' + encodeURIComponent(c.id)), link('View activity', activityURL({connection_id: c.id})), sync);
       const advanced = detail('Connection details', [['Connection owner', person(c.owner_id)], ['Provider', c.provider || 'Plaid'], ['Environment', c.environment || 'sandbox'], ['Last bank update', c.last_bank_update ? timestamp(c.last_bank_update) : 'Unknown'], ['Connection ID', c.id], ['Item ID', c.item_id]]);
-      const repairPanel = el('details', undefined, 'sandbox-details'); repairPanel.append(el('summary', 'Repair connection')); repairPanel.open = loginRequired;
-      const label = el('label', undefined, 'sandbox-check'); const consent = el('input'); consent.type = 'checkbox'; consent.dataset.repairConsent = '';
+      const repairPanel = el('details', undefined, 'fn-disclosure sandbox-details'); repairPanel.append(el('summary', 'Repair connection')); repairPanel.open = loginRequired;
+      const label = el('label', undefined, 'fn-check sandbox-check'); const consent = el('input', undefined, 'form-check-input'); consent.type = 'checkbox'; consent.dataset.repairConsent = '';
       label.append(consent, document.createTextNode('As this connection’s consent grantor, I authorize Sandbox repair (plaid-sandbox.v1).'));
-      const repair = button('Repair connection', () => {if (!consent.checked || !usable) return; consent.checked = false; repair.disabled = true; run(() => openLink(c.owner_id, c.id), () => focusConnection(c.id, '[data-repair-consent]'));}, loginRequired);
+      const repair = button('Repair connection', () => {
+        if (!consent.checked || !usable) return;
+        consent.checked = false; repair.disabled = true;
+        run(repair, () => openLink(c.owner_id, c.id), () => focusConnection(c.id, '[data-repair-consent]'));
+      }, loginRequired);
       repair.dataset.action = 'repair'; repair.disabled = true; consent.disabled = !usable;
       consent.onchange = () => {repair.disabled = !usable || !consent.checked;};
       repairPanel.append(label, repair);
       const disconnect = button(['revoking', 'revocation_uncertain'].includes(c.status) ? 'Reconcile uncertain revocation' : 'Disconnect', () => {
-        if (window.confirm('Revoke this Sandbox connection? Local imported data and audit will be retained.')) run(async () => {message('Disconnecting…'); const result = await api('disconnect', {connection_id: c.id}); message(result.revocation === 'confirmed' ? 'Disconnected. Local evidence retained.' : 'Access is invalid; remote revocation is unconfirmed. Verify this Item in the Plaid Sandbox dashboard. Evidence retained.');}, () => focusConnection(c.id, 'summary'));
+        if (!window.confirm('Revoke this Sandbox connection? Local imported data and audit will be retained.')) return;
+        run(disconnect, async () => {
+          const result = await api('disconnect', {connection_id: c.id});
+          return result.revocation === 'confirmed'
+            ? {outcome:'accepted', disconnected:c.id, text:'Disconnected. Local evidence retained.'}
+            : {outcome:'uncertain', text:'Access is invalid; remote revocation is unconfirmed. Verify this Item in the Plaid Sandbox dashboard. Evidence retained.'};
+        }, () => focusConnection(c.id, 'summary'));
       }); disconnect.dataset.action = 'disconnect'; disconnect.disabled = !state.enabled || ['disconnected', 'revocation_unconfirmed'].includes(c.status);
       if (loginRequired) article.append(repairPanel);
       else advanced.append(repairPanel);
       if (['revoking', 'revocation_uncertain', 'revocation_unconfirmed'].includes(c.status)) {
-        article.append(el('p', 'Remote revocation is unconfirmed. Check this Item in the Plaid Sandbox dashboard; do not assume it was deleted.', 'subtle'));
+        article.append(el('p', 'Remote revocation is unconfirmed. Check this Item in the Plaid Sandbox dashboard; do not assume it was deleted.', 'fn-muted'));
         actions.append(disconnect);
       } else advanced.append(disconnect);
       article.append(actions, advanced); holder.append(article);
@@ -373,50 +397,72 @@
     if (value && ![...account.options].some(o => o.value === value)) account.append(option(value, 'Unavailable account'));
     account.value = value; account.disabled = !c;
   }
-  async function loadActivity() {
-    if (!$('sandbox-staged')) return;
+  async function loadActivity(control) {
+    const holder = $('sandbox-staged');
+    const motion = window.fnMotion?.begin(control, holder);
     const ordinal = ++activityRequest;
     activityAbort?.abort(); activityAbort = new AbortController();
     const params = new URLSearchParams(location.search);
-    const activeFilters = ['owner_id', 'connection_id', 'account_id', 'date_from', 'date_to'].filter(key => params.get(key)).length + Number(Boolean(params.get('state') && params.get('state') !== 'current')) + Number(Boolean(params.get('inclusion') && params.get('inclusion') !== 'all'));
-    $('sandbox-advanced-filters').querySelector('summary').textContent = 'Filters' + (activeFilters ? ' · ' + activeFilters + ' active' : '');
     $('sandbox-previous').disabled = true; $('sandbox-next').disabled = true;
-    $('sandbox-result-count').textContent = 'Loading activity…'; $('sandbox-staged').replaceChildren();
-    $('sandbox-page-status').textContent = '';
-    if (params.get('account_id') && !params.get('connection_id')) {
-      $('sandbox-result-count').textContent = 'Choose a connection to filter by account.'; return;
-    }
+    holder.setAttribute('aria-busy', 'true');
+    holder.inert = true;
     try {
+      if (params.get('account_id') && !params.get('connection_id')) throw Error('Choose a connection to filter by account.');
       const result = await get('activity?' + params, activityAbort.signal);
       if (ordinal !== activityRequest) return;
-      pagination = result;
-      $('sandbox-staged').replaceChildren(...result.rows.map(r => row(r)));
-      $('sandbox-result-count').textContent = result.total ? (result.rows.length ? (result.offset + 1) + '–' + (result.offset + result.rows.length) + ' of ' + result.total + ' transactions' : 'No transactions on this page · ' + result.total + ' match these filters') : '0 transactions';
-      if (!result.rows.length) empty($('sandbox-staged'), 'No imported activity matches these filters.', '/activity', 'Clear filters');
-      $('sandbox-previous').disabled = result.offset <= 0;
-      $('sandbox-next').disabled = !result.has_more;
-      $('sandbox-page-status').textContent = result.has_more ? 'More activity available' : 'End of results';
+      change(page, () => {
+        message(''); $('sandbox-retry').hidden = true;
+        const activeFilters = ['owner_id', 'connection_id', 'account_id', 'date_from', 'date_to'].filter(key => params.get(key)).length + Number(Boolean(params.get('state') && params.get('state') !== 'current')) + Number(Boolean(params.get('inclusion') && params.get('inclusion') !== 'all'));
+        $('sandbox-advanced-filters').querySelector('summary').textContent = 'Filters' + (activeFilters ? ' · ' + activeFilters + ' active' : '');
+        pagination = result;
+        $('sandbox-staged').replaceChildren(...result.rows.map(r => row(r)));
+        $('sandbox-result-count').textContent = result.total ? (result.rows.length ? (result.offset + 1) + '–' + (result.offset + result.rows.length) + ' of ' + result.total + ' transactions' : 'No transactions on this page · ' + result.total + ' match these filters') : '0 transactions';
+        if (!result.rows.length) empty($('sandbox-staged'), 'No imported activity matches these filters.', '/activity', 'Clear filters');
+        $('sandbox-previous').disabled = result.offset <= 0;
+        $('sandbox-next').disabled = !result.has_more;
+        $('sandbox-page-status').textContent = result.has_more ? 'More activity available' : 'End of results';
+      });
+      motion?.finish('ready');
     } catch (error) {
       if (ordinal !== activityRequest || error.name === 'AbortError') return;
-      $('sandbox-result-count').textContent = 'Activity could not be loaded.';
-      message(error.message); $('sandbox-retry').hidden = false;
+      change(page, () => {
+        holder.replaceChildren();
+        $('sandbox-result-count').textContent = 'Activity could not be loaded.';
+        $('sandbox-page-status').textContent = '';
+        message(error.message); $('sandbox-retry').hidden = false;
+      });
+      motion?.finish('refused');
+    } finally {
+      if (ordinal === activityRequest) {
+        holder.removeAttribute('aria-busy');
+        holder.inert = false;
+      }
     }
   }
-  async function refresh() {
+  async function refresh(result) {
     ready = false; lockControls();
-    $('sandbox-retry').hidden = true;
     try {
       state = await get('overview');
-      unlockControls();
-      $('sandbox-status').textContent = state.enabled ? '' : 'Disabled · ' + (state.configured ? 'private setup available' : 'Sandbox setup required');
-      renderHome(); renderAccounts(); renderConnections();
+      if (result?.outcome === 'accepted' && !confirmed(result)) {
+        result.outcome = 'uncertain';
+        result.text = 'The current view does not confirm this change. Reload and check before trying again.';
+      }
+      change(page, () => {
+        unlockControls();
+        if (result) message(result.text || '', result.reviewConnection);
+        if (!$('sandbox-filters')) $('sandbox-retry').hidden = true;
+        $('sandbox-status').textContent = state.enabled ? '' : 'Disabled · ' + (state.configured ? 'private setup available' : 'Sandbox setup required');
+        renderHome(); renderAccounts(); renderConnections();
+      });
       if ($('sandbox-filters')) {fillFilterOptions(); await loadActivity();}
       page.dataset.loaded = 'true';
       ready = true;
     } catch (error) {
-      page.dataset.loaded = 'false'; $('sandbox-status').textContent = 'Import status unavailable.';
-      message(error.message); $('sandbox-retry').hidden = false;
-      for (const id of ['sandbox-summary', 'sandbox-recent', 'sandbox-accounts', 'sandbox-connections']) if ($(id)) $(id).replaceChildren(el('p', 'Unable to load data. Try loading again.', 'subtle'));
+      change(page, () => {
+        page.dataset.loaded = 'false'; $('sandbox-status').textContent = 'Import status unavailable.';
+        message(error.message); $('sandbox-retry').hidden = false;
+        for (const id of ['sandbox-summary', 'sandbox-recent', 'sandbox-accounts', 'sandbox-connections']) if ($(id)) $(id).replaceChildren(el('p', 'Unable to load data. Try loading again.', 'fn-muted'));
+      });
     }
     lockControls();
   }
@@ -430,16 +476,18 @@
     return linkScript;
   }
   async function openLink(owner_id, connection_id) {
-    message('Opening official Sandbox Link…');
     const result = await api('link', {owner_id, connection_id, consent: consentVersion});
     await loadLink();
-    await new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       let completed = false;
       const handler = window.Plaid.create({token: result.link_token,
         onSuccess: async publicToken => {
           if (completed) return; completed = true;
           try {
-            if (connection_id) {await api('repair-complete', {session_id: result.session_id}); message('Repair checked. Existing connection retained; ready to sync.');}
+            if (connection_id) {
+              await api('repair-complete', {session_id: result.session_id});
+              resolve({outcome:'accepted', synced:connection_id, text:'Repair checked. Existing connection retained; ready to sync.'});
+            }
             else {
               let linked;
               try {linked = await api('exchange', {session_id: result.session_id, public_token: publicToken});}
@@ -448,51 +496,96 @@
                 throw Error('exchange_check_required');
               }
               // Only a successfully authenticated exchange authorizes the first import. Never replay exchange.
-              try {await api('sync', {connection_id: linked.connection_id}); message('Bank connected.', linked.connection_id);}
-              catch {message('Bank connected, but first sync failed. Use Sync on this connection; do not relink.', linked.connection_id);}
+              const reviewConnection = linked.connection_id;
+              try {
+                await api('sync', {connection_id: reviewConnection});
+                resolve({outcome:'accepted', synced:reviewConnection, text:'Bank connected.', reviewConnection});
+              } catch {
+                resolve({outcome:'uncertain', text:'Bank connected, but first sync failed. Use Sync on this connection; do not relink.', reviewConnection});
+              }
             }
-            resolve();
           } catch (error) {reject(error);} finally {handler.destroy(); result.link_token = ''; publicToken = '';}
         },
-        onExit: () => {if (completed) return; completed = true; handler.destroy(); result.link_token = ''; message('Link closed. No automatic relink or exchange retry.'); resolve();}
+        onExit: () => {
+          if (completed) return;
+          completed = true; handler.destroy(); result.link_token = '';
+          resolve({outcome:'cancelled', text:'Link closed. No automatic relink or exchange retry.'});
+        }
       });
       handler.open();
     });
   }
-  async function run(work, focus) {
+  function confirmed(result) {
+    if ('enabled' in result) return state.enabled === result.enabled;
+    if ('member' in result) return state.members.some(m => m.name === result.member);
+    if (result.disconnected) return state.connections.some(c => c.id === result.disconnected && c.status === 'disconnected');
+    if (result.synced) return state.enabled && state.connections.some(c => c.id === result.synced && c.status === 'connected' && !c.error);
+    if (result.mapping) {
+      const key = accountKey(result.mapping);
+      const account = state.accounts.find(a => accountKey(a) === key);
+      return account && Boolean(account.selected) === result.mapping.selected && account.ownership === result.mapping.ownership;
+    }
+    return false;
+  }
+  function confirmationTarget(result, control) {
+    if (result.text) return $('sandbox-message');
+    if (result.mapping) {
+      const key = accountKey(result.mapping);
+      return [...page.querySelectorAll('.sandbox-account')].find(n => n.dataset.accountKey === key)?.querySelector('[data-action=edit-account]');
+    }
+    if (result.synced) return [...page.querySelectorAll('.sandbox-connection')].find(n => n.dataset.connectionId === result.synced)?.querySelector('[data-action=sync]');
+    return control.closest('details')?.querySelector('summary') || control;
+  }
+  async function run(control, work, focus) {
     if (busy || !ready || !state) return;
+    const motion = window.fnMotion?.begin(control, page);
+    let result;
     busy = true; page.setAttribute('aria-busy', 'true'); lockControls();
-    try {await work();}
+    try { result = await work(); }
     catch (error) {
       const safe = {revocation_uncertain: 'Revocation delivery is uncertain. Use Reconcile uncertain revocation; do not assume this connection is active or deleted.', link_completion_unverified: 'Plaid has not authenticated this Link completion. Nothing was exchanged or attributed. Verify Link event access with Plaid before creating another Item.', exchange_uncertain_do_not_replay: 'Exchange delivery is uncertain. Do not replay or relink. Check Link recovery and the Plaid Sandbox dashboard.', ITEM_LOGIN_REQUIRED: 'Bank login repair required. Use Repair connection.', sandbox_disabled: 'Sandbox network access is disabled.', member_consent_required: 'Select a member and confirm current Sandbox consent.'};
-      message(error.message === 'mapping_failed' ? 'Account changes could not be saved. Your draft is still open.' : error.message === 'exchange_check_required' ? 'Connection outcome needs checking. Do not relink or replay the exchange. If a connection appears below, use its Sync action; otherwise check Link recovery and the Plaid Sandbox dashboard.' : safe[error.message] || 'The operation failed. Reload to check current state before retrying. No automatic exchange retry was made.');
+      result = {outcome:'refused', text:error.message === 'mapping_failed' ? 'Account changes could not be saved. Your draft is still open.' : error.message === 'exchange_check_required' ? 'Connection outcome needs checking. Do not relink or replay the exchange. If a connection appears below, use its Sync action; otherwise check Link recovery and the Plaid Sandbox dashboard.' : safe[error.message] || 'The operation failed. Reload to check current state before retrying. No automatic exchange retry was made.'};
     } finally {
-      await refresh(); busy = false; page.removeAttribute('aria-busy'); lockControls();
+      await refresh(result); busy = false; page.removeAttribute('aria-busy'); lockControls();
       pendingFocus = focus || null;
       if (ready) restoreFocus(); else $('sandbox-retry').focus();
+      const outcome = ready ? result.outcome : 'uncertain';
+      motion?.finish(outcome, outcome === 'accepted' ? confirmationTarget(result, control) : null);
     }
   }
   function restoreFocus() { const focus = pendingFocus; pendingFocus = null; focus?.(); }
-  $('sandbox-retry').onclick = async () => {if (busy) return; busy = true; message(''); await refresh(); busy = false; lockControls(); if (ready) restoreFocus();};
-  $('sandbox-link-form')?.addEventListener('submit', e => {e.preventDefault(); if (!busy && state?.enabled && !$('sandbox-link').disabled && $('link-consent').checked) {const owner = $('link-owner').value; $('link-consent').checked = false; updateLinkAvailability(); run(() => openLink(owner, null), () => ($('sandbox-message').querySelector('a') || $('link-consent')).focus());}});
+  $('sandbox-retry').onclick = async event => {
+    if (busy) return;
+    const motion = window.fnMotion?.begin(event.currentTarget, page);
+    busy = true;
+    await refresh({});
+    busy = false; lockControls();
+    if (ready) restoreFocus();
+    motion?.finish(ready ? 'ready' : 'refused');
+  };
+  const submitter = e => e.submitter || e.currentTarget.querySelector('[type=submit]');
+  $('sandbox-link-form')?.addEventListener('submit', e => {e.preventDefault(); if (!busy && state?.enabled && !$('sandbox-link').disabled && $('link-consent').checked) {const owner = $('link-owner').value; $('link-consent').checked = false; updateLinkAvailability(); run(submitter(e), () => openLink(owner, null), () => ($('sandbox-message').querySelector('a') || $('link-consent')).focus());}});
   $('link-owner')?.addEventListener('change', () => {$('link-consent').checked = false; updateLinkAvailability();});
   $('link-consent')?.addEventListener('change', updateLinkAvailability);
-  $('sandbox-member')?.addEventListener('submit', e => {e.preventDefault(); const name = $('member-name').value; run(async () => {await api('member', {name}); $('member-name').value = ''; message('');}, focusNextPrerequisite);});
-  $('sandbox-file-setup')?.addEventListener('submit', e => {e.preventDefault(); if (!busy && $('sandbox-file-consent').checked) run(async () => {await api('enable-private-file', {consent: consentVersion}); $('sandbox-file-consent').checked = false; message('');}, focusNextPrerequisite);});
+  $('sandbox-member')?.addEventListener('submit', e => {e.preventDefault(); const name = $('member-name').value; run(submitter(e), async () => {await api('member', {name}); $('member-name').value = ''; return {outcome:'accepted', member:name.trim()};}, focusNextPrerequisite);});
+  $('sandbox-file-setup')?.addEventListener('submit', e => {e.preventDefault(); if (!busy && $('sandbox-file-consent').checked) run(submitter(e), async () => {await api('enable-private-file', {consent: consentVersion}); $('sandbox-file-consent').checked = false; return {outcome:'accepted', enabled:true};}, focusNextPrerequisite);});
   $('sandbox-setup')?.addEventListener('submit', e => {
     e.preventDefault(); if (busy || !$('sandbox-enable-consent').checked) return;
     const body = {client_id: $('sandbox-client').value, secret: $('sandbox-secret').value, consent: consentVersion};
     $('sandbox-client').value = ''; $('sandbox-secret').value = ''; $('sandbox-enable-consent').checked = false;
-    run(async () => {try {await api('setup', body); message('');} finally {body.client_id = ''; body.secret = ''; }}, focusNextPrerequisite);
+    run(submitter(e), async () => {try {await api('setup', body); return {outcome:'accepted', enabled:true};} finally {body.client_id = ''; body.secret = ''; }}, focusNextPrerequisite);
   });
-  $('sandbox-disable')?.addEventListener('click', () => run(async () => {await api('disable', {}); message('Sandbox network access disabled. Local evidence retained.');}));
+  $('sandbox-disable')?.addEventListener('click', event => run(event.currentTarget, async () => {
+    await api('disable', {});
+    return {outcome:'accepted', enabled:false, text:'Sandbox network access disabled. Local evidence retained.'};
+  }));
   $('sandbox-filters')?.addEventListener('submit', e => {
     e.preventDefault(); const form = e.currentTarget, url = new URL(location.href);
     for (const name of ['q', 'owner_id', 'connection_id', 'account_id', 'date_from', 'date_to', 'state', 'inclusion']) {const value = form.elements[name].value; value ? url.searchParams.set(name, value) : url.searchParams.delete(name);}
-    url.searchParams.delete('offset'); history.pushState(null, '', url); message(''); loadActivity();
+    url.searchParams.delete('offset'); history.pushState(null, '', url); loadActivity(submitter(e));
   });
   document.querySelector('#sandbox-filters [name=connection_id]')?.addEventListener('change', () => accountOptions());
-  for (const [id, direction] of [['sandbox-previous', -1], ['sandbox-next', 1]]) if ($(id)) $(id).onclick = () => {const url = new URL(location.href); url.searchParams.set('offset', String(Math.max(0, pagination.offset + direction * pagination.limit))); history.pushState(null, '', url); loadActivity();};
+  for (const [id, direction] of [['sandbox-previous', -1], ['sandbox-next', 1]]) if ($(id)) $(id).onclick = () => {const url = new URL(location.href); url.searchParams.set('offset', String(Math.max(0, pagination.offset + direction * pagination.limit))); history.pushState(null, '', url); loadActivity($(id));};
   window.addEventListener('popstate', () => {if ($('sandbox-filters') && state) { $('sandbox-filters').reset(); fillFilterOptions(); loadActivity();}});
   refresh();
 })();

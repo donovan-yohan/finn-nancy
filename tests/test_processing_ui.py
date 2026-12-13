@@ -81,7 +81,7 @@ def test_page_role_colors(app_env, path, brand):
 
 def test_theme_has_no_gradients_or_blur():
     static = Path(__file__).resolve().parents[1] / "app/web/static"
-    for path in [*static.joinpath("foundation").glob("*.css"), static / "household-onboarding.css"]:
+    for path in static.joinpath("foundation").glob("*.css"):
         css = path.read_text()
         assert "gradient(" not in css, path
         assert "blur(" not in css, path

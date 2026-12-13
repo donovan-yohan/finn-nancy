@@ -27,10 +27,10 @@ PAGE_STYLES = {
     "close-report.css": {"account_groups.html", "close.html", "period_statement.html", "month_comparison.html"},
     "nancy.css": {"category_target.html", "insights.html", "categories.html", "goals.html", "goals_close.html", "chat.html"},
     "manage.css": {"manage.html", "backlog.html", "approvals.html", "statement_policy.html"},
-    "banking.css": {"banking_feed.html", "banking_review.html", "connections_notice.html",
+    "banking.css": {"banking_feed.html", "banking_review.html",
                     "sandbox_shell.html", "connections.html", "sandbox_activity.html",
                     "sandbox_accounts.html", "sandbox_overview.html", "sandbox_unavailable.html"},
-    "../household-onboarding.css": {"banking_connections.html"},
+    "household-onboarding.css": {"banking_connections.html"},
 }
 FRAGMENT_HOSTS = {
     "transactions_partial.html": {"activity.html", "dashboard.html"},
@@ -107,7 +107,7 @@ def test_each_page_inherits_shared_assets_and_its_composition_sheet():
     positions = [base.index(sheet) for sheet in SHEETS]
     assert positions == sorted(positions)
     for sheet, pages in PAGE_STYLES.items():
-        url = "/static/household-onboarding.css" if sheet.startswith("../") else "/static/foundation/" + sheet
+        url = "/static/foundation/" + sheet
         for page in pages:
             source = "\n".join((TEMPLATES / parent).read_text() for parent in ancestry(page))
             assert url in source, (page, url)
@@ -120,7 +120,7 @@ def test_each_page_inherits_shared_assets_and_its_composition_sheet():
     used = {node.value for path in route_files for node in ast.walk(ast.parse(path.read_text()))
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".html")}
     include_only = {"_tabbar.html", "_coverage_breakdown.html", "_statement_policy_form.html"}
-    assert used == (PAGES - {"sandbox_shell.html", "connections_notice.html"}) | (set(FRAGMENT_HOSTS) - include_only)
+    assert used == (PAGES - {"sandbox_shell.html"}) | (set(FRAGMENT_HOSTS) - include_only)
 
 
 @pytest.mark.parametrize("page", sorted(PAGES))
@@ -139,7 +139,7 @@ def test_each_page_head_renders_effective_foundation_and_composition_assets(page
     parsed = Markup(wrapper.render(request=request, pending_action_count=lambda: 0)).elements
     sheets = [attrs["href"] for tag, attrs in parsed if tag == "link" and attrs.get("rel") == "stylesheet"]
     composition = next(sheet for sheet, pages in PAGE_STYLES.items() if page in pages)
-    url = "/static/household-onboarding.css" if composition.startswith("../") else "/static/foundation/" + composition
+    url = "/static/foundation/" + composition
     assert sheets == [*SHEETS, url], page
     assert all(not (tag == "script" and attrs.get("src", "").startswith("http")) for tag, attrs in parsed)
 
@@ -149,12 +149,16 @@ def test_runtime_has_no_legacy_stylesheet_caller_or_competing_foundation_palette
     for path in (ROOT / "app").rglob("*"):
         if path.is_file() and path.suffix in {".py", ".html", ".js", ".css"}:
             assert not re.search(r"(?:/static/|[\"'/])app\.css(?:[\"'?\s]|$)", path.read_text()), path
+            if "vendor" not in path.parts:
+                assert "btn-primary" not in path.read_text(), path
     # Primitive values come from tokens.css. Page styles must consume them,
     # rather than silently overriding a canonical variable with another value.
     canonical = set(re.findall(r"(--[\w-]+):", (STATIC / "foundation/tokens.css").read_text()))
-    sheets = [*(STATIC / "foundation").glob("*.css"), STATIC / "household-onboarding.css",
-              STATIC / "banking.css", STATIC / "plaid-sandbox.css"]
-    for path in sheets:
+    sheets = {path.relative_to(STATIC).as_posix() for path in STATIC.rglob("*.css")}
+    assert sheets == {url.removeprefix("/static/") for url in SHEETS} | {
+        "foundation/" + name for name in PAGE_STYLES
+    }
+    for path in (STATIC / "foundation").glob("*.css"):
         if path.name != "tokens.css":
             assert not canonical.intersection(re.findall(r"(--[\w-]+)\s*:", path.read_text())), path
 

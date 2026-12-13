@@ -24,7 +24,7 @@ from tests.test_banking_feed import banking  # noqa: F401
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / 'app/web/static'
 SURFACES = ['banking_feed', 'banking_review', 'connections', 'sandbox_activity',
-            'sandbox_accounts', 'sandbox_overview', 'sandbox_unavailable', 'connections_notice']
+            'sandbox_accounts', 'sandbox_overview', 'sandbox_unavailable']
 
 
 def generated_context() -> dict[str, Any]:
@@ -70,7 +70,12 @@ def test_every_destination_uses_one_foundation_and_no_legacy_styles(surface):
         assert html.index('/static/plaid-sandbox.js') > html.index('</main>')
         assert 'Sandbox · test data' in html and '>Not booked<' in html
         assert 'capture-outbox.js' not in html and 'serviceWorker.register' not in html
-        assert 'aria-label="Sandbox destinations"' in html
+        assert html.count('aria-current="page"') == 1
+        destinations = [part.split('</nav>', 1)[0] for part in html.split('<nav ')[1:]
+                        if 'href="/accounts"' in part.split('</nav>', 1)[0]]
+        assert len(destinations) == 1
+        for path in ('/', '/activity', '/accounts', '/connections'):
+            assert f'href="{path}"' in destinations[0]
 
 
 def test_bank_forms_preserve_authority_and_unknowns():
@@ -103,8 +108,8 @@ def test_bank_forms_preserve_authority_and_unknowns():
                              (dict(pending=False, kind='removed'), 'Removed')]:
         context['rows'][0].update(update)
         assert expected in render('banking_feed', **context)
-    for filename in ['banking.css', 'plaid-sandbox.css']:
-        assert "@import url('/static/foundation/banking.css');" in (STATIC / filename).read_text()
+    assert not (STATIC / 'banking.css').exists()
+    assert not (STATIC / 'plaid-sandbox.css').exists()
 
 
 def test_generated_router_review_and_read_only_authority(banking):

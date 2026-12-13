@@ -71,9 +71,11 @@ class Cdp {
     })()`);
   }
   async click(selector) {
+    await this.eval(`Promise.allSettled(document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished))`);
     const p=await this.verifyPointer(selector,await this.pointer(selector));
     await this.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...p});
     await this.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...p});
+    return p;
   }
   // Printable Space needs the same native keyDown/text envelope as Enter;
   // rawKeyDown alone stalls macOS headless Chromium even on a bare checkbox.
@@ -90,10 +92,12 @@ async function firstRun(c,base,control) {
   await geometryChecks(c,'first-run');
   await c.click('#sandbox-file-consent');await c.click('#sandbox-file-setup button');
   await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy') && document.querySelector('#members-details').open");
+  assert.equal(await c.eval("document.querySelector('#setup-details > summary').dataset.fnMotion"),'accepted');
   assert.equal(await c.eval("document.activeElement.id"),'member-name','next action receives focus');
   assert.equal((await control()).counts.link||0,0);
   await control({fail:'member'});await c.type('#member-name','Generated Alpha');await c.click('#sandbox-member button');
   await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0);
   assert.equal(await c.eval("document.querySelector('#member-name').value"),'Generated Alpha','failed member draft retained');
   assert.equal(await c.eval("document.activeElement.id"),'member-name');
   await control({fail:''});await c.click('#sandbox-member button');
@@ -107,6 +111,7 @@ async function firstRun(c,base,control) {
   await c.until("!!document.querySelector('#generated-exit')");
   assert.equal(await c.eval("[...document.querySelectorAll('.sandbox-page button,.sandbox-page input,.sandbox-page select')].filter(n=>n.id!=='sandbox-retry').every(n=>n.disabled)"),true,'actual controls locked during Link');
   await c.click('#generated-exit');await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0,'Link exit is not acceptance');
   assert.equal(await c.eval("document.querySelector('#link-consent').checked"),false);
   assert.equal(await c.eval("document.querySelector('#sandbox-link').disabled"),true);
   assert.equal(await c.eval("document.activeElement.id"),'link-consent');
@@ -135,14 +140,23 @@ async function accountJourney(c,base,control) {
   await c.click(b+' [data-action=edit-account]');await c.click(b+' input');
   await c.eval(`(()=>{const owner=document.querySelector('${b} select');owner.value='shared';owner.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await geometryChecks(c,'accounts-editing');
+  const boxes = () => c.eval(`Array.from(document.querySelectorAll('${a} form button,${a} select'), n=>{const r=n.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]})`);
+  const before=await boxes();
   await control({fail:'mapping',hold:'mapping'});
-  await c.click(a+' button[type=submit]');
+  const point=await c.click(a+' button[type=submit]');
   await c.until("fetch('/__fixture').then(r=>r.json()).then(s=>s.waiting==='mapping')");
   assert.equal(await c.eval("[...document.querySelectorAll('.sandbox-page button,.sandbox-page input,.sandbox-page select')].filter(n=>n.id!=='sandbox-retry').every(n=>n.disabled)"),true);
-  await c.click(a+' button[type=submit]');
+  assert.deepEqual(await boxes(),before);
+  assert.equal(await c.eval(`document.querySelector('${a} button[type=submit]').dataset.fnMotion`),'pending');
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),1);
+  // Bootstrap removes disabled buttons from hit testing. Re-tap the exact
+  // admitted position and require that its disabled action row still owns it.
+  assert.equal(await c.eval(`document.elementFromPoint(${point.x},${point.y})===document.querySelector('${a} form .fn-actions')`),true);
+  for (const type of ['mousePressed','mouseReleased']) await c.call('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});
   assert.equal((await control()).counts.mapping,1,'repeated action never duplicates while request is held');
   await control({release:true});
   await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0);
   assert.equal((await control()).counts.mapping,1,'repeated action never duplicates');
   assert.equal(await c.eval(`document.querySelector('${a} input').checked`),false,'failed draft retained');
   assert.equal(await c.eval(`document.querySelector('${b} input').checked`),false,'unrelated draft retained');
@@ -151,8 +165,10 @@ async function accountJourney(c,base,control) {
   await control({fail:'',hold:'overview'});await c.click(a+' button[type=submit]');
   await c.until("fetch('/__fixture').then(r=>r.json()).then(s=>s.waiting==='overview')");
   assert.equal(await c.eval(`document.querySelector('${b} input').disabled`),true,'busy lock includes authoritative refresh');
+  assert.equal(await c.eval(`document.querySelector('${a} button[type=submit]').dataset.fnMotion`),'pending');
   await control({release:true});
   await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+  assert.equal(await c.eval(`document.querySelector('${a} [data-action=edit-account]').dataset.fnMotion`),'accepted');
   assert.equal(await c.eval(`document.activeElement===document.querySelector('${a} [data-action=edit-account]')`),true,'Save returns focus after DOM replacement');
   assert.equal(await c.eval(`document.querySelector('${a} form')===null`),true);
   assert.equal(await c.eval(`document.querySelector('${b} input').checked`),false);
@@ -161,6 +177,7 @@ async function accountJourney(c,base,control) {
   await control({fail_overview:true});await c.click(b+' button[type=submit]');
   await c.until("document.querySelector('.sandbox-page').dataset.loaded==='false'");
   assert.equal(await c.eval("[...document.querySelectorAll('.sandbox-page button,.sandbox-page input,.sandbox-page select')].filter(n=>n.id!=='sandbox-retry').every(n=>n.disabled)"),true,'refresh failure fails closed');
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0);
   await control({fail_overview:false});await c.click('#sandbox-retry');await c.until("document.querySelector('.sandbox-page').dataset.loaded==='true'");
   assert.equal((await control()).counts.mapping,3);
   assert.equal(await c.eval(`document.activeElement===document.querySelector('${b} [data-action=edit-account]')`),true,'refresh retry restores deferred Save focus');
@@ -290,6 +307,7 @@ async function lifecycleJourney(c,base,control) {
   assert.equal(await c.eval("document.querySelectorAll('.sandbox-connection').length"),2);
   await c.click('#link-consent');await control({fail:'sync'});await c.click('#sandbox-link');await c.until("!!document.querySelector('#generated-success')");await c.click('#generated-success');
   await c.until("document.querySelectorAll('.sandbox-connection').length===3 && !document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0,'first sync failure is not acceptance');
   assert.equal(await c.eval("document.querySelector('#sandbox-message').textContent.includes('do not relink')"),true);
   assert.equal(await c.eval("document.querySelector('#sandbox-message a').textContent"),'Review accounts');
   assert.deepEqual((await control()).counts,{'acknowledge-exchange':1,link:2,exchange:1,sync:1});
@@ -324,6 +342,7 @@ async function syncFocusJourney(c,base,control) {
     await c.until("fetch('/__fixture').then(r=>r.json()).then(s=>s.waiting==='sync')");
     assert.equal((await control()).counts.sync,before+1);await control({release:true});
     await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+    assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0,`incomplete sync: ${outcome}`);
   };
   await sync(first,'ITEM_LOGIN_REQUIRED');
   await assertVisibleFocus(c,first+' [data-repair-consent]','Sync becoming login-required focuses eligible repair consent');
@@ -342,8 +361,17 @@ async function manualJourney(c,base,control) {
   assert.equal(await c.eval("document.querySelector('#setup-details').open"),true,'configured but disabled manual setup still needs credentials');
   assert.equal(await c.eval("document.querySelector('#sandbox-link-form').hidden"),true);
   assert.equal(await c.eval("document.querySelector('#sandbox-client').type"),'password');
+  // Let setup reach the synthetic server but deliver the prior disabled overview.
+  await c.eval(`(async () => {
+    const request=window.fetch, stale=await request('/api/sandbox/overview');
+    window.fetch=(path,options)=>path==='/api/sandbox/overview'?Promise.resolve(stale):request(path,options);
+  })()`);
   await c.type('#sandbox-client','generated-client');await c.type('#sandbox-secret','generated-secret');await c.click('#sandbox-enable-consent');await c.click('#sandbox-setup button');
-  await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy') && document.querySelector('#members-details').open");
+  await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy')");
+  assert.equal(await c.eval("document.querySelectorAll('[data-fn-motion]').length"),0,'disabled readback cannot confirm setup');
+  assert.equal(await c.eval("document.querySelector('#sandbox-secret').value"),'');
+  await c.call('Page.reload');
+  await c.until("document.querySelector('.sandbox-page')?.dataset.loaded==='true' && document.querySelector('#members-details').open");
   assert.deepEqual((await control()).counts,{setup:1});
   assert.equal(await c.eval("document.querySelector('#sandbox-secret').value"),'');
 }
@@ -370,6 +398,7 @@ async function revocationJourney(c,base,control) {
   c.listeners.push(m=>{if(m.method==='Page.javascriptDialogOpening')c.call('Page.handleJavaScriptDialog',{accept:true});});
   await c.click('.sandbox-connection:first-child [data-action=disconnect]');
   await c.until("!document.querySelector('.sandbox-page').hasAttribute('aria-busy') && document.querySelector('.sandbox-connection > p').textContent.startsWith('Disconnected')");
+  assert.equal(await c.eval("document.querySelector('#sandbox-message').dataset.fnMotion"),'accepted');
   assert.deepEqual((await control()).counts,{disconnect:1});
 }
 async function geometryChecks(c,label) {
