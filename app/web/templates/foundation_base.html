@@ -20,7 +20,7 @@
   <script src="/static/htmx.min.js"></script>
   {% if not sandbox_candidate %}
   <script defer src="/static/capture-store.js"></script>
-  <script defer src="/static/capture-outbox.js"></script>
+  <script defer src="/static/capture-outbox.js?v=131511fe3f0e"></script>
   {% endif %}
 </head>
 <body class="fn-app app brand-{{ brand | default('shared') }}{% if sandbox_candidate %} sandbox-candidate{% else %} workspace-ui{% endif %}">

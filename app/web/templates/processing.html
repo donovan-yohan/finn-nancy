@@ -3,23 +3,23 @@
 <link rel="stylesheet" href="/static/foundation/capture.css">
 {% endblock %}
 {% block title %}Processing · Finn Nancy{% endblock %}
+{% from "foundation_macros.html" import page_header %}
 {% block content %}
-<header class="fn-page-head">
-  <h1>Processing</h1>
-  {% if not capture_read_only %}<a class="btn btn-primary" href="/upload">Upload files</a>{% endif %}
-</header>
-<div class="fn-capture-stack">
-  <section id="capture-center" class="capture-center fn-capture-section" aria-labelledby="capture-center-title" hidden>
-    <header class="capture-center-head fn-capture-section-head">
+{% call page_header('Processing') %}
+  {% if not capture_read_only %}<a class="btn btn-finn" href="/upload">Upload files</a>{% endif %}
+{% endcall %}
+<div class="fn-stack">
+  <section id="capture-center" class="capture-center fn-section" aria-labelledby="capture-center-title" hidden>
+    <header class="capture-center-head fn-section-head">
       <h2 id="capture-center-title">On this device</h2>
-      <span id="capture-count" class="capture-count" aria-label="files on this device">0</span>
+      <span id="capture-count" class="fn-count fn-muted" aria-label="files on this device">0</span>
     </header>
-    <p id="capture-sync-note" class="capture-sync-note"></p>
+    <p id="capture-sync-note" class="fn-feedback capture-sync-note" data-kind="hint"></p>
     <div id="capture-status-list" class="capture-status-list" role="list"></div>
   </section>
-  <section class="fn-capture-section" aria-labelledby="uploaded-heading">
-    <div class="fn-capture-section-head"><h2 id="uploaded-heading">Saved on server</h2><a class="btn btn-outline-secondary" href="/processing?page={{ page }}">Refresh</a></div>
-    {% if file_missing %}<p class="fn-capture-notice" id="returned-file" tabindex="-1">This file is no longer in Processing.</p>{% endif %}
+  <section class="fn-section" aria-labelledby="uploaded-heading">
+    <div class="fn-section-head"><h2 id="uploaded-heading" tabindex="-1">Saved on server</h2><a class="btn btn-outline-secondary" href="/processing?page={{ page }}">Refresh</a></div>
+    {% if file_missing %}<p class="fn-feedback" data-kind="notice" id="returned-file" tabindex="-1">This file is no longer in Processing.</p>{% endif %}
     <noscript><p class="fn-muted">Device-pending uploads need JavaScript. Uploaded files are listed below.</p></noscript>
     <div class="capture-status-list" id="server-document-list">
       {% for doc in documents %}
@@ -29,16 +29,16 @@
           {% set failure = extraction_failure(doc) %}
           {% include "_doc_status.html" %}
         </div>
-        {% if doc.import_run_id %}<div class="capture-status-actions">
-          <a class="btn btn-outline-secondary compact-action" href="/imports/runs/{{ doc.import_run_id }}">Batch</a>
+        {% if doc.import_run_id %}<div class="fn-actions capture-status-actions">
+          <a class="btn btn-outline-secondary" href="/imports/runs/{{ doc.import_run_id }}">Batch</a>
         </div>{% endif %}
       </article>
       {% else %}
-      <p class="fn-capture-empty fn-muted">No uploaded files.</p>
+      <p class="fn-state fn-muted">No uploaded files.</p>
       {% endfor %}
     </div>
     {% if page > 1 or has_more %}
-    <nav class="fn-capture-pagination" aria-label="File pages">
+    <nav class="fn-pagination" aria-label="File pages">
       <span class="fn-muted">Page {{ page }}</span>
       <div class="fn-actions">
         {% if page > 1 %}<a class="btn btn-outline-secondary" href="/processing?page={{ page - 1 }}">Previous</a>{% endif %}

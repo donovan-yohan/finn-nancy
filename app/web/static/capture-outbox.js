@@ -1,6 +1,37 @@
 (function () {
   "use strict";
 
+  const change = window.fnMotion?.change || ((_region, mutate) => mutate());
+
+  // A final poll can detach the retry button before its POST returns. Listen
+  // on the request itself: events from a detached button no longer bubble.
+  document.addEventListener("htmx:beforeSend", function ({ detail }) {
+    const url = detail.elt?.dataset.retryStatus;
+    if (!url) return;
+    const original = detail.target;
+    detail.xhr.addEventListener("loadend", () => {
+      const target = original.id === "run-status" ? element("run-status") : original;
+      if (!target?.isConnected) return;
+      // A document response cannot replace the batch or a source-bound row.
+      // Re-read even after a lost reply. Only this node's GET is superseded.
+      window.htmx.trigger(target, "htmx:abort");
+      const check = () => checkRefresh(target);
+      window.htmx.ajax("GET", url, { source: target, target, swap: "outerHTML" }).then(check, check);
+    }, { once: true });
+  });
+
+  function checkRefresh(target) {
+    // HTMX also resolves its promise for HTTP errors. A successful outerHTML
+    // swap removes the old target; a superseding request owns its own result.
+    if (!target.isConnected || target.classList.contains("htmx-request") || target.querySelector("[data-refresh-error]")) return;
+    const message = document.createElement("p");
+    message.className = "fn-feedback";
+    message.dataset.refreshError = "";
+    message.setAttribute("role", "alert");
+    message.textContent = "Could not check processing status. Reload this page before retrying.";
+    change(target, () => target.prepend(message));
+  }
+
   const store = window.FinnCaptureStore;
   if (!store) {
     return;
@@ -22,6 +53,18 @@
   let outboxChanges = null;
   // Page-local feedback only. Never retain a File or show other tabs' history.
   const uploads = new Map();
+  const deviceRows = new Map();
+
+  function acknowledged(record) {
+    return Boolean(record.durableAt) && record.file === null &&
+      Number.isSafeInteger(record.serverDocumentId) && record.serverDocumentId > 0;
+  }
+
+  // A removed submission retains its historical ACK, not a usable copy.
+  function removed(record) {
+    return Boolean(record.durableAt) && record.file === null &&
+      record.serverDocumentId === null && record.serverState === "failed";
+  }
 
   function element(id) {
     return document.getElementById(id);
@@ -36,7 +79,7 @@
     }, 20);
   }
 
-  function notifyUpload(message, persistent, ids) {
+  function notifyUpload(message, persistent, ids, shared = false) {
     const region = element("toast");
     if (!region) return;
     window.clearTimeout(toastTimer);
@@ -47,23 +90,23 @@
     link.className = "capture-toast-link";
     link.href = "/processing";
     link.textContent = message + " · View processing";
-    const dismiss = actionButton("Dismiss", "capture-toast-dismiss", function () {
+    const dismiss = actionButton("Dismiss", "btn btn-outline-secondary capture-toast-dismiss", function () {
       window.clearTimeout(toastTimer);
-      notice.remove();
+      change(region, () => notice.remove());
     });
     notice.append(link, dismiss);
     function expire() {
       window.clearTimeout(toastTimer);
       if (!persistent) toastTimer = window.setTimeout(function () {
-        if (!hovering && !notice.contains(document.activeElement)) notice.remove();
+        if (!hovering && !notice.contains(document.activeElement)) change(region, () => notice.remove());
       }, 8_000);
     }
     notice.addEventListener("pointerenter", function () { hovering = true; window.clearTimeout(toastTimer); });
     notice.addEventListener("focusin", function () { window.clearTimeout(toastTimer); });
     notice.addEventListener("pointerleave", function () { hovering = false; expire(); });
     notice.addEventListener("focusout", expire);
-    uploadToast = ids ? { ids, link, queued: message } : null;
-    region.replaceChildren(notice);
+    uploadToast = ids ? { ids, link, queued: message, shared } : null;
+    change(region, () => region.replaceChildren(notice));
     expire();
   }
 
@@ -72,9 +115,8 @@
     let link;
     if (results && results.hasAttribute("data-upload-results")) {
       link = document.createElement("a");
-      link.className = "capture-status-copy py-3";
+      link.className = "fn-link-finn";
       link.dataset.captureId = record.id;
-      results.appendChild(link);
     }
     uploads.set(record.id, { link });
   }
@@ -82,46 +124,78 @@
   function renderUploads(records) {
     if (!uploads.size) return;
     const changes = [];
+    const results = element("results");
     for (const record of records) {
       const upload = uploads.get(record.id);
-      if (!upload || upload.saved) continue;
+      if (!upload || upload.removed) continue;
+      const unavailable = removed(record);
+      if (upload.saved && !unavailable) continue;
       // Both senders set durableAt and release the Blob together, only after
       // the matching POST acknowledgement. A message merely requests a reread.
-      const saved = Boolean(record.durableAt) && record.file === null;
-      const retry = !saved && (record.state === "failed" ||
+      const saved = acknowledged(record);
+      const retry = !!record.file && (record.state === "failed" ||
         (record.state === "retry" && record.autoRetry === false));
       let label = "Pending. Queued on this device";
-      if (saved) label = "Saved on server";
+      if (unavailable) label = "File no longer available";
+      else if (saved) label = "Saved on server";
       else if (retry) label = "On this device. Retry in Processing";
-      if (upload.label === label) continue;
+      const sending = !saved && record.state === "sending";
+      if (upload.progress && !sending && !saved) {
+        upload.progress.finish("pending");
+        upload.progress = null;
+      }
+      if (upload.label === label) {
+        if (sending && upload.link && !upload.progress) upload.progress = window.fnMotion?.begin(upload.link);
+        continue;
+      }
       upload.label = label;
       upload.saved = saved;
+      upload.removed = unavailable;
       upload.retry = retry;
-      upload.href = saved && Number.isSafeInteger(record.serverDocumentId) && record.serverDocumentId > 0
+      upload.href = saved
         ? "/processing?file_id=" + record.serverDocumentId + "&capture_id=" + encodeURIComponent(record.id) + "#returned-file"
         : "/processing";
-      const message = record.name + ": " + label;
-      if (upload.link) {
-        upload.link.href = upload.href;
-        upload.link.textContent = message + " · View processing";
-      }
-      changes.push(message);
+      changes.push({ upload, sending, message: record.name + ": " + label });
     }
-    if (changes.length) announce(changes.join(". "));
+    if (changes.length) {
+      change(results, () => {
+        for (const { upload, sending, message } of changes) {
+          if (!upload.link) continue;
+          upload.link.href = upload.href;
+          upload.link.textContent = message + " · View processing";
+          if (!upload.link.isConnected) results.appendChild(upload.link);
+          if (upload.removed) delete upload.link.dataset.fnMotion;
+          if (sending) upload.progress = window.fnMotion?.begin(upload.link);
+          if (upload.saved) {
+            if (upload.progress) upload.progress.finish("accepted");
+            else window.fnMotion?.success(upload.link);
+            upload.progress = null;
+          }
+        }
+      });
+      announce(changes.map(change => change.message).join(". "));
+    }
     if (!uploadToast || !uploadToast.link.isConnected) return;
     const { ids, link, queued } = uploadToast;
     const batch = ids.map(id => uploads.get(id));
     const saved = batch.filter(item => item.saved).length;
+    const missing = batch.filter(item => item.removed).length;
+    if (uploadToast.shared && !missing) return;
     let message = queued;
     if (batch.length === 1) {
-      if (saved || batch[0].retry) message = batch[0].label;
+      if (saved || batch[0].retry || batch[0].removed) message = batch[0].label;
       link.href = batch[0].href || "/processing";
     } else {
       if (saved) message = saved + " of " + batch.length + " saved on server";
+      if (missing) message = (saved ? message + ". " : "") + missing + " no longer available";
       if (batch.some(item => item.retry)) message += ". Retry needed";
     }
     const text = message + " · View processing";
-    if (link.textContent !== text) link.textContent = text;
+    if (link.textContent !== text) {
+      change(element("toast"), () => { link.textContent = text; });
+      if (missing) delete link.dataset.fnMotion;
+      if (!results && saved === batch.length) window.fnMotion?.success(link);
+    }
   }
 
   function displayStatus(record) {
@@ -202,10 +276,11 @@
     return button;
   }
 
-  function captureItem(record) {
+  function captureItem(record, status = displayStatus(record)) {
     const item = document.createElement("article");
     item.className = "capture-status-item state-" + record.state;
     item.setAttribute("role", "listitem");
+    item.tabIndex = -1;
     item.dataset.captureId = record.id;
     const idBase = "capture-" + record.id;
 
@@ -217,31 +292,36 @@
     title.textContent = record.name || "Capture";
     copy.appendChild(title);
 
-    const status = displayStatus(record);
     const state = document.createElement("span");
     state.id = idBase + "-state";
-    state.className = "capture-state";
+    state.className = "fn-status capture-state";
+    if (record.state === "failed") state.dataset.kind = "error";
     state.textContent = status.label;
     copy.appendChild(state);
 
     const detail = document.createElement("div");
     detail.id = idBase + "-detail";
-    detail.className = "capture-detail";
-    detail.textContent = status.detail;
+    detail.className = "form-text capture-detail";
     if (record.state === "needs_review" && !record.file &&
         Number.isSafeInteger(record.serverDocumentId) && record.serverDocumentId > 0) {
-      // This acknowledged file may be on another server-list page. Ask for its
-      // current action; local state alone cannot identify a pending editor.
-      detail.setAttribute("hx-get", "/processing/" + record.serverDocumentId +
+      // Only the server knows the current editor. A failed read leaves the
+      // placeholder listening for reconnect; a successful swap retires it.
+      const placeholder = document.createElement("span");
+      placeholder.textContent = status.detail;
+      placeholder.setAttribute("hx-get", "/processing/" + record.serverDocumentId +
         "/status?capture_id=" + encodeURIComponent(record.id));
-      detail.setAttribute("hx-trigger", "load");
+      placeholder.setAttribute("hx-trigger", "load, online from:window");
+      placeholder.setAttribute("hx-swap", "outerHTML");
+      detail.appendChild(placeholder);
+    } else {
+      detail.textContent = status.detail;
     }
     copy.appendChild(detail);
 
     if (record.lastError && record.state !== "filed") {
       const error = document.createElement("span");
       error.id = idBase + "-error";
-      error.className = "capture-error";
+      error.className = "fn-feedback capture-error";
       error.textContent = record.lastError;
       copy.appendChild(error);
       item.setAttribute(
@@ -255,7 +335,7 @@
     item.appendChild(copy);
 
     const actions = document.createElement("div");
-    actions.className = "capture-status-actions";
+    actions.className = "fn-actions capture-status-actions";
     if (
       ["pending", "retry", "failed"].indexOf(record.state) !== -1 &&
       record.file
@@ -263,22 +343,22 @@
       actions.appendChild(
         actionButton(
           "Retry " + (record.name || "capture"),
-          "ghost compact-action",
+          "btn btn-outline-secondary",
           function () {
-            manualRetry(record.id);
+            manualRetry(record.id, this);
           }
         )
       );
     }
     if (record.state === "filed") {
       const link = document.createElement("a");
-      link.className = "link compact-action";
+      link.className = "btn btn-outline-secondary";
       link.href = "/activity";
       link.textContent = "View";
       actions.appendChild(link);
     } else if (record.state === "failed" && !record.file) {
       const link = document.createElement("a");
-      link.className = "link compact-action";
+      link.className = "btn btn-outline-secondary";
       link.href = "/processing";
       link.textContent = "Refresh status";
       actions.appendChild(link);
@@ -294,9 +374,9 @@
       actions.appendChild(
         actionButton(
           record.file ? "Remove" : "Dismiss",
-          "ghost compact-action",
+          "btn btn-outline-secondary",
           function () {
-            removeCapture(record);
+            removeCapture(record, this);
           }
         )
       );
@@ -318,14 +398,17 @@
       captureError =
         "Device storage is unavailable. Keep your originals; uploads cannot start.";
       if (center && syncNote) {
-        center.hidden = false;
-        syncNote.textContent = captureError;
+        change(center.parentElement, () => {
+          center.hidden = false;
+          syncNote.textContent = captureError;
+        });
       }
       notifyUpload(captureError, true);
       announce("The capture outbox is unavailable.");
       return;
     }
     renderUploads(records);
+    records = records.filter(record => !removed(record));
     const navCount = element("processing-nav-count");
     if (navCount) {
       const unfinished = records.filter(function (record) { return record.state !== "filed"; }).length;
@@ -335,15 +418,10 @@
     if (!center || !list || !count || !syncNote) return;
     // Keep device-owned originals until acknowledgement. A visible server row
     // can represent an acknowledged file without showing it twice.
-    const serverIds = new Set(Array.from(document.querySelectorAll("[data-server-document-id]"))
-      .map(function (node) { return Number(node.dataset.serverDocumentId); }));
-    records = records.filter(function (record) { return record.file || !serverIds.has(record.serverDocumentId); });
-    center.hidden = records.length === 0 && !captureError;
-    count.textContent = String(records.length);
-    // Device-owned originals are never capped or hidden behind history paging.
-    list.replaceChildren(...records.map(captureItem));
-    if (window.htmx) window.htmx.process(list);
-
+    const serverRows = new Map(Array.from(document.querySelectorAll("[data-server-document-id]"))
+      .map(node => [Number(node.dataset.serverDocumentId), node]));
+    const accepted = records.filter(record => deviceRows.get(record.id)?.pending && acknowledged(record));
+    records = records.filter(record => record.file || !serverRows.has(record.serverDocumentId));
     const deviceOwned = records.some(function (record) {
       return (
         record.file &&
@@ -366,12 +444,61 @@
         "Background retry is unavailable here. Keep this page open or use Retry after reconnecting."
       );
     }
-    syncNote.textContent = notices.join(" ");
+    const note = notices.join(" ");
+    const hidden = records.length === 0 && !captureError;
+    const rows = records.map(record => {
+      const status = displayStatus(record);
+      const key = JSON.stringify([record.name, record.state, status.detail, record.lastError, record.serverDocumentId]);
+      const old = deviceRows.get(record.id);
+      if (old?.key === key) return old;
+      return { key, pending: Boolean(record.file), node: captureItem(record, status) };
+    });
+    if (center.hidden === hidden && syncNote.textContent === note && rows.length === list.children.length &&
+        rows.every((row, index) => row.node === list.children[index])) return;
+
+    // Keep unrelated buttons focused and hydrated details intact. Only new
+    // rows need HTMX processing; a telemetry reread isn't another load event.
+    const focused = document.activeElement?.closest("[data-capture-id]");
+    const focusId = focused?.dataset.captureId;
+    const focusIndex = focused ? Array.from(list.children).indexOf(focused) : -1;
+    const region = center.hidden !== hidden ? center.parentElement : syncNote.textContent !== note ? center : list;
+    change(region, () => {
+      center.hidden = hidden;
+      count.textContent = String(records.length);
+      syncNote.textContent = note;
+      const live = new Set(rows);
+      for (const [id, row] of deviceRows) {
+        if (live.has(row)) continue;
+        row.progress?.finish("pending");
+        row.node.remove();
+        deviceRows.delete(id);
+      }
+      rows.forEach((row, index) => {
+        if (list.children[index] === row.node) return;
+        list.insertBefore(row.node, list.children[index] || null);
+        const record = records[index];
+        deviceRows.set(record.id, row);
+        if (record.state === "sending") row.progress = window.fnMotion?.begin(row.node.querySelector(".capture-state"));
+        window.htmx?.process(row.node);
+      });
+    });
+    for (const record of accepted) {
+      if (uploads.has(record.id)) continue;
+      const destination = deviceRows.get(record.id)?.node.querySelector(".capture-state") ||
+        serverRows.get(record.serverDocumentId)?.querySelector("strong");
+      window.fnMotion?.success(destination);
+    }
+    if (focusIndex >= 0 && !focused.isConnected) {
+      const saved = accepted.find(record => record.id === focusId);
+      const next = deviceRows.get(focusId)?.node || serverRows.get(saved?.serverDocumentId) ||
+        list.children[Math.min(focusIndex, rows.length - 1)] || element("uploaded-heading");
+      next?.focus({ preventScroll: true });
+    }
   }
 
   async function mutateState(id, expected, event, patch) {
     const updated = await store.updateCapture(id, function (record) {
-      if (record.state !== expected) return record;
+      if (record.state !== expected || removed(record)) return record;
       record.state = store.nextState(record.state, event);
       return Object.assign(record, patch || {});
     });
@@ -511,7 +638,8 @@
           offlineRecoveryMs === null || offlineRecoveryMs === undefined,
       });
       if (uploads.has(record.id)) renderUploads([updated]);
-      else if (updated.durableAt && !updated.file) {
+      else if (acknowledged(updated)) {
+        if (deviceRows.has(record.id)) render();
         announce("Saved " + record.name + ". The server stored the original.");
       }
       await reportClientEvent(
@@ -531,7 +659,7 @@
         );
       }
       if (payload.server_state && payload.server_state !== "queued") {
-        await applyServerStatus(record.id, payload);
+        await applyServerStatus(updated, payload);
       }
       pollDelay = POLL_BASE_MS;
       await scheduleServerPoll(POLL_BASE_MS);
@@ -727,42 +855,38 @@
     }
   }
 
-  async function applyServerStatus(id, status) {
-    const record = await store.getCapture(id);
-    if (!record) return false;
-    const previousState = record.state;
-    const patch = {
-      serverDocumentId: status.source_document_id,
-      serverState: status.server_state,
-      lastError: status.server_state === "failed" ? "Server processing failed." : "",
-    };
-    if (status.server_state === "processing" && record.state === "saved") {
-      await mutateState(id, "saved", "PROCESS", patch);
-    } else if (
-      status.server_state === "needs_review" &&
-      (record.state === "saved" || record.state === "processing")
-    ) {
-      await mutateState(id, record.state, "NEEDS_REVIEW", patch);
-      announce(record.name + " needs review.");
-    } else if (
-      status.server_state === "logged" &&
-      ["saved", "processing", "needs_review"].indexOf(record.state) !== -1
-    ) {
-      await mutateState(id, record.state, "FILED", patch);
-      announce(record.name + " is filed.");
-    } else if (
-      status.server_state === "failed" &&
-      (record.state === "saved" || record.state === "processing")
-    ) {
-      await mutateState(id, record.state, "FAIL", patch);
-      announce(record.name + " failed during server processing.");
-    } else {
-      await store.updateCapture(id, function (current) {
-        return Object.assign(current, patch);
-      });
-    }
-    const updated = await store.getCapture(id);
-    return Boolean(updated && updated.state !== previousState);
+  async function applyServerStatus({ id, serverDocumentId }, status) {
+    if (status.client_capture_id !== id) return false;
+    // Only a matching tombstone can retire a committed document link.
+    const unavailable = status.source_document_id === null && status.server_state === "failed" &&
+      status.durable === true && status.device_state === "saved";
+    if (!unavailable && status.source_document_id !== serverDocumentId) return false;
+    const event = {
+      processing: "PROCESS", needs_review: "NEEDS_REVIEW", logged: "FILED", failed: "FAIL",
+    }[status.server_state];
+    const stale = new Error("Capture acknowledgement changed");
+    let changed = false;
+    const updated = await store.updateCapture(id, function (record) {
+      // A peer can advance processing while this request is in flight. Check
+      // custody, not the old state. Returning the row would still write updatedAt.
+      if (!acknowledged(record) || record.serverDocumentId !== serverDocumentId) throw stale;
+      if (store.TRANSITIONS[record.state]?.[event]) {
+        record.state = store.nextState(record.state, event);
+        changed = true;
+      }
+      record.serverDocumentId = status.source_document_id;
+      record.serverState = status.server_state;
+      record.lastError = status.server_state === "failed" ? "Server processing failed." : "";
+      return record;
+    }).catch(error => {
+      if (error !== stale) throw error;
+    });
+    if (!updated) return false;
+    if (unavailable) outboxChanges?.postMessage(null);
+    else if (changed && event === "NEEDS_REVIEW") announce(updated.name + " needs review.");
+    else if (changed && event === "FILED") announce(updated.name + " is filed.");
+    else if (changed && event === "FAIL") announce(updated.name + " failed during server processing.");
+    return changed || unavailable;
   }
 
   function stopServerPoll() {
@@ -786,15 +910,15 @@
     );
   }
 
-  async function pollServerStates(includeNeedsReview) {
+  async function pollServerStates(recover) {
     stopServerPoll();
     if (document.hidden || navigator.onLine === false) return;
     const records = await store.listCaptures();
     const candidates = records.filter(function (record) {
-      return (
+      return acknowledged(record) && (
         record.state === "saved" ||
         record.state === "processing" ||
-        (includeNeedsReview === true && record.state === "needs_review")
+        (recover === true && (record.state === "needs_review" || record.state === "failed"))
       );
     });
     if (!candidates.length) return;
@@ -807,9 +931,9 @@
             credentials: "same-origin",
             headers: { Accept: "application/json" },
           });
-          if (!response.ok) return;
+          if (response.status !== 200) return;
           changed =
-            (await applyServerStatus(record.id, await response.json())) || changed;
+            (await applyServerStatus(record, await response.json())) || changed;
         } catch (_error) {
           // The durable server copy already exists; polling failure is not data loss.
         }
@@ -822,25 +946,33 @@
     await scheduleServerPoll(pollDelay);
   }
 
-  async function manualRetry(id) {
-    const record = await store.getCapture(id);
-    if (!record || !record.file) return;
-    if (record.state === "retry" || record.state === "failed") {
-      await mutateState(id, record.state, "MANUAL_RETRY", {
-        autoRetry: true,
-        nextAttemptAt: 0,
-        leaseUntil: 0,
-        lastError: "",
-      });
+  async function manualRetry(id, control) {
+    const action = window.fnMotion?.begin(control);
+    try {
+      const record = await store.getCapture(id);
+      if (!record || !record.file) return;
+      if (record.state === "retry" || record.state === "failed") {
+        await mutateState(id, record.state, "MANUAL_RETRY", {
+          autoRetry: true,
+          nextAttemptAt: 0,
+          leaseUntil: 0,
+          lastError: "",
+        });
+      }
+      announce("Retrying " + record.name + ".");
+    } catch (_error) {
+      announce("Could not start the retry. Check Processing.");
+      return;
+    } finally {
+      action?.finish("pending");
     }
-    announce("Retrying " + record.name + ".");
     await render();
     await registerBackgroundSync();
     await render();
     drain();
   }
 
-  async function removeCapture(record) {
+  async function removeCapture(record, control) {
     if (
       record.file &&
       !window.confirm(
@@ -851,14 +983,23 @@
     ) {
       return;
     }
-    await store.deleteCapture(record.id);
+    const action = window.fnMotion?.begin(control);
+    try {
+      await store.deleteCapture(record.id);
+    } catch (_error) {
+      action?.finish("uncertain");
+      announce("Could not confirm removal. Check Processing.");
+      return;
+    }
+    action?.finish("ready");
     announce((record.file ? "Removed pending " : "Dismissed ") + record.name + ".");
     await render();
   }
 
-  async function enqueueFiles(files, metadata) {
+  async function enqueueFiles(files, metadata, control) {
     const selected = Array.from(files || []);
     if (!selected.length) return false;
+    const action = window.fnMotion?.begin(control);
     const added = [];
     try {
       const persistence = await refreshStoragePersistence(true);
@@ -881,12 +1022,14 @@
     } catch (error) {
       captureError =
         "The selected original could not be saved on this device. Free browser storage, then select it again.";
+      action?.finish(added.length ? "pending" : "refused");
       notifyUpload(added.length + " of " + selected.length + " files added. " + captureError, true);
       await render();
       announce(captureError);
       if (added.length) drain();
       return false;
     }
+    action?.finish("pending");
     notifyUpload(added.length + (added.length === 1 ? " file" : " files") + " queued on this device", false, added);
     await render();
     await registerBackgroundSync();
@@ -896,22 +1039,32 @@
   }
 
   function bindCaptureInputs() {
+    const pickers = new WeakMap();
     document.querySelectorAll("[data-capture-picker]").forEach(function (button) {
       const input = element(button.dataset.inputId);
       if (!input || input.disabled) return;
-      button.addEventListener("click", function () { input.click(); });
+      button.addEventListener("click", function () {
+        pickers.set(input, button);
+        input.click();
+      });
       if (button.hasAttribute("data-show-when-bound")) button.hidden = false;
     });
     document.querySelectorAll("[data-capture-input]").forEach(function (input) {
+      input.addEventListener("cancel", () => pickers.delete(input));
       input.addEventListener("change", async function () {
+        const picker = pickers.get(input);
+        pickers.delete(input);
         const accepted = await enqueueFiles(input.files, {
           source: input.dataset.source || "file",
           intent: input.dataset.intent || "receipt",
-        });
+        }, picker);
         if (accepted) {
           input.value = "";
-          const open = document.querySelector("details.fab[open]");
-          if (open) open.open = false;
+          const open = picker?.closest("details.fab[open]");
+          if (open) {
+            if (open.contains(document.activeElement)) open.querySelector("summary").focus();
+            change(open, () => { open.open = false; });
+          }
         }
       });
     });
@@ -922,39 +1075,43 @@
         const accepted = await enqueueFiles(input && input.files, {
           source: form.dataset.source || "file",
           intent: form.dataset.intent || "receipt",
-        });
+        }, event.submitter || form.querySelector('button[type="submit"]'));
         if (accepted && input) input.value = "";
       });
     });
   }
 
   async function importFallbackShareCaptures() {
+    const shared = [];
     const nodes = Array.from(document.querySelectorAll("[data-server-capture-id]"));
     for (const node of nodes) {
       const id = node.dataset.serverCaptureId;
-      if (!id) continue;
+      if (!id || uploads.has(id)) continue;
       try {
         const response = await fetch("/captures/" + encodeURIComponent(id), {
           credentials: "same-origin",
           headers: { Accept: "application/json" },
         });
-        if (!response.ok) continue;
+        if (response.status !== 200) continue;
         const status = await response.json();
         if (!store.isDurableCapture(status, id)) continue;
-        await store.importDurableCapture(status);
-        notifyUpload("Shared files saved", false);
-        announce("Saved shared capture. The server stored the original.");
+        const record = await store.importDurableCapture(status);
+        if (!acknowledged(record) || record.serverDocumentId !== status.source_document_id) continue;
+        trackUpload(record);
+        shared.push(id);
+        notifyUpload("Shared files saved", false, shared, true);
+        renderUploads([record]);
       } catch (_error) {
         announce("Could not load the shared capture status.");
       }
     }
   }
 
-  async function resumeServerTracking(includeNeedsReview) {
+  async function resumeServerTracking(recover) {
     try {
       await render();
       pollDelay = POLL_BASE_MS;
-      await pollServerStates(includeNeedsReview);
+      await pollServerStates(recover);
     } catch (_error) {
       announce("Capture status refresh needs attention.");
     }

@@ -7,6 +7,7 @@ const vm = require('node:vm');
 // Execute the actual feature renderer without a production testing API.
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {}; this.listeners = {}; }
+  insertBefore(child, next) { this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child); }
   appendChild(child) { this.children.push(child); return child; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
@@ -50,18 +51,23 @@ test('runtime rows retain Pending versus acknowledged server phases and recovery
     assert.equal(row.attrs.role, 'listitem');
     assert.equal(row.children[0].children[1].textContent, expected);
     assert.deepEqual(row.children[1].children.map(child => child.textContent), actions);
+    assert.match(row.children[1].className, /\bfn-actions\b/);
+    for (const action of row.children[1].children) assert.equal(action.className, 'btn btn-outline-secondary');
     assert.match(row.attrs['aria-labelledby'], /capture-stable-generated-id-name/);
     assert.match(row.attrs['aria-describedby'], /capture-stable-generated-id-detail/);
   }
   const saved = h.captureItem({ id: 'id & 1', state: 'needs_review', file: null, serverDocumentId: 17 });
-  const status = saved.children[0].children[2];
+  const detail = saved.children[0].children[2];
+  assert.equal(detail.id, saved.attrs['aria-describedby']);
+  const status = detail.children[0];
   assert.equal(status.attrs['hx-get'], '/processing/17/status?capture_id=id%20%26%201');
-  assert.equal(status.attrs['hx-trigger'], 'load');
+  assert.equal(status.attrs['hx-trigger'], 'load, online from:window');
+  assert.equal(status.attrs['hx-swap'], 'outerHTML');
   assert.equal(status.textContent, 'Review status unavailable.');
   assert.ok(!saved.children[1].children.some(child => child.href === '/review'));
   const retry = h.captureItem({ id: 'retry', name: 'Generated.jpg', state: 'retry', file: {}, autoRetry: false, lastError: 'Generated acknowledgement missing' });
   assert.equal(retry.children[0].children[1].textContent, 'Retry needed');
-  assert.equal(retry.children[0].children[3].className, 'capture-error');
+  assert.equal(retry.children[0].children[3].className, 'fn-feedback capture-error');
 });
 
 test('partial acknowledgement never suppresses an unacknowledged device original', async () => {
@@ -77,13 +83,16 @@ test('partial acknowledgement never suppresses an unacknowledged device original
   assert.equal(rows[0].dataset.captureId, 'device');
   assert.equal(rows[0].children[0].children[1].textContent, 'Pending');
   assert.match(h.nodes['capture-sync-note'].textContent, /Keep the original until status reaches Saved/);
+  const retry = rows[0].children[1].children[0];
+  await h.render();
+  assert.equal(h.nodes['capture-status-list'].children[0].children[1].children[0], retry);
 });
 
 test('lane CSS supports feature-generated markup without legacy app.css', () => {
   const css = fs.readFileSync(path.resolve(__dirname, '../../app/web/static/foundation/capture.css'), 'utf8');
-  for (const selector of ['.capture-status-item', '.capture-status-copy', '.capture-state', '.capture-detail', '.capture-error', '.capture-sync-note', '.capture-status-actions .compact-action', '.capture-count']) {
+  for (const selector of ['.capture-status-item', '.capture-status-copy', '.capture-sync-note', '.capture-status-actions']) {
     assert.ok(css.includes(selector), selector);
   }
-  assert.match(css, /min-height:var\(--control\)/);
+  assert.doesNotMatch(css, /compact-action|\.btn\b|\.form-label\b|\.table\b/);
   assert.doesNotMatch(css, /@import|#[0-9a-f]{3,8}\b|gradient\(|blur\(/i);
 });

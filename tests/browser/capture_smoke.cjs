@@ -577,7 +577,9 @@ async function main() {
     assert.equal(afterReload.heading, "Processing");
     // IndexedDB recovery precedes the asynchronous queue render after reload.
     await waitForValue(cdp,
-      "return Array.from(document.querySelectorAll('.capture-status-actions button')).filter(button => button.checkVisibility()).length;",
+      `if (document.getAnimations().some(a => a.id === 'fn-presence')) return 0;
+       return Array.from(document.querySelectorAll('.capture-status-actions button'))
+         .filter(button => button.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})).length;`,
       count => count === 2, 5_000);
     const pendingTargets = await captureTouchTargets(cdp, '.capture-status-actions button');
     assert.equal(pendingTargets.length, 2);

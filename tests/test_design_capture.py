@@ -49,7 +49,7 @@ def test_capture_pages_use_shared_foundation_without_legacy_css(app_env, path):
     assert sum(tag == "h1" for tag, _ in nodes) == 1
     assert 'id="workspace-content"' in response.text
     assert 'src="/static/capture-store.js"' in response.text
-    assert 'src="/static/capture-outbox.js"' in response.text
+    assert 'src="/static/capture-outbox.js?v=' in response.text
 
 
 def test_upload_preserves_picker_and_provenance_hooks(app_env):
@@ -59,7 +59,7 @@ def test_upload_preserves_picker_and_provenance_hooks(app_env):
     nodes = Elements(response.text).nodes
     form = next(attrs for tag, attrs in nodes if tag == "form" and "data-capture-form" in attrs)
     assert form == {
-        "class": "capture-page-form", "action": "/upload", "method": "post",
+        "class": "fn-stack capture-page-form", "action": "/upload", "method": "post",
         "enctype": "multipart/form-data", "data-capture-form": None,
         "data-source": "camera", "data-intent": "income",
         "data-proof-run-id": "", "data-device-cohort-id": "",

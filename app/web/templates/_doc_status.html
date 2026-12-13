@@ -1,12 +1,13 @@
+{% from "foundation_macros.html" import exact_money %}
 {% if processing_read_only is defined and not failure %}
-<div class="doc-status"{% if doc and doc.status == 'staged' %}
+<div class="fn-actions doc-status"{% if doc and doc.status == 'staged' %}
      hx-get="/processing/{{ doc.id }}/status?source={{ doc.file_key }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   {% if not doc %}File no longer available.
   {% elif doc.target %}
   {% set context = ([doc.target.merchant|truncate(80)] if doc.target.merchant else [])
       + ['Saved ' ~ doc.created_at ~ ' UTC', 'File #' ~ doc.id] %}
   {% set context = context | join(' · ') %}
-  <span class="fn-capture-meta">{{ context }}</span>
+  <span class="form-text">{{ context }}</span>
   {% if processing_read_only %}Needs review{% else %}
   <a class="btn btn-outline-secondary" href="/processing/{{ doc.id }}/review/{{ doc.target.key }}#selected-file"
      aria-label="Review {{ doc.target.kind }}: {{ doc.original_name }} · {{ context }}">Review {{ doc.target.kind }}</a>
@@ -17,7 +18,7 @@
   {% else %}{{ doc.status | capitalize }}{% endif %}
 </div>
 {% elif pending %}
-<div class="doc-status"
+<div class="fn-actions doc-status"
      hx-get="/documents/{{ doc.id }}/status"
      hx-trigger="every 2s"
      hx-swap="outerHTML">
@@ -26,20 +27,21 @@
 {% elif failure %}
 {# Terminal: the job ran out of attempts, so polling stops and the user is
    told what happened instead of watching a spinner that will never resolve. #}
-<div class="doc-status failed">
+<div class="fn-actions doc-status failed fn-feedback" hx-swap="outerHTML">
   <strong>{% if processing_read_only is defined %}Couldn't read this file.{% else %}#{{ doc.id }}: couldn't read this file.{% endif %}</strong>
   <span class="fn-muted">Tried {{ failure.attempts }} time{{ '' if failure.attempts == 1 else 's' }}.
     The original is safe.</span>
   {% if not processing_read_only and not read_only %}<button class="btn btn-outline-secondary"
-          {% if processing_read_only is defined %}hx-on::after-request="if (event.detail.successful) location.reload()"{% endif %}
           hx-post="/documents/{{ doc.id }}/retry"
           hx-target="closest .doc-status"
-          hx-swap="outerHTML">Try again</button>{% endif %}
+          {% if processing_read_only is defined %}
+          hx-swap="none" data-retry-status="/processing/{{ doc.id }}/status?source={{ doc.file_key }}"
+          {% else %}hx-swap="outerHTML"{% endif %}>Try again</button>{% endif %}
 </div>
 {% else %}
-<div class="doc-status done">
+<div class="fn-actions doc-status done">
   {% if txn %}
-    Logged: <strong>{{ txn.description }}</strong> {{ txn.amount_cents | money }}
+    Logged: <strong>{{ txn.description }}</strong> <span class="fn-money">{{ exact_money(txn.amount_cents) }}</span>
     {% if category_name %}<span class="fn-muted">[{{ category_name }}]</span>{% endif %}
   {% elif doc %}
     #{{ doc.id }}: {{ doc.status }}{% if doc.status == 'needs_review' %} — needs review{% endif %}
