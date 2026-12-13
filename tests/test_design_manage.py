@@ -357,6 +357,7 @@ def test_queue_ack_survives_older_job_refresh(app_env, tmp_path, monkeypatch):
         tab.call("Fetch.enable", patterns=[{"urlPattern": origin + "/backlog/*", "requestStage": "Response"}])
         refresh = "document.querySelector('[hx-get=\"/backlog/status\"]')"
         submit = "document.querySelector('[hx-post] button')"
+        queue_all = "document.querySelector('[hx-post] + [hx-post] button')"
         panel = "document.querySelector('#backlog-job')"
         geometry = """[...document.querySelectorAll('#suggestion-limit,[hx-post] button')].map(node => {
             const r = node.getBoundingClientRect(); return [r.left, r.top + scrollY, r.width, r.height];
@@ -378,8 +379,19 @@ def test_queue_ack_survives_older_job_refresh(app_env, tmp_path, monkeypatch):
         old = held('/backlog/status')
         initial = tab.evaluate(geometry)
         assert len(initial) == 3 and all(rect[3] >= 48 for rect in initial)
-        tab.click(submit)
+        # A second form submit must neither supersede the held write nor queue a replay.
+        tab.evaluate("""window.sentLimits = [];
+            document.addEventListener('htmx:beforeSend', ({detail}) => {
+                if (detail.elt.matches('form[hx-post]')) sentLimits.push(detail.elt.elements.limit.value);
+            })""")
+        tab.evaluate(submit + '.focus()')
+        tab.key('Enter', 'Enter', 13)
         queued = held('/backlog/suggest')
+        tab.key('Enter', 'Enter', 13)
+        tab.evaluate(queue_all + '.form.requestSubmit()')
+        assert tab.evaluate('sentLimits') == ['17']
+        assert tab.evaluate(queue_all + '.disabled')
+        assert tab.evaluate('document.activeElement === ' + submit)
         assert tab.evaluate(submit + ".dataset.fnMotion === 'pending'")
         assert tab.evaluate(geometry) == initial
         tab.sample('backlog-pending')
@@ -387,6 +399,8 @@ def test_queue_ack_survives_older_job_refresh(app_env, tmp_path, monkeypatch):
         tab.until(panel + ".innerText.includes('Queued backlog suggestions')")
         assert tab.evaluate(submit + ".dataset.fnMotion === 'accepted' && !" + submit + ".hasAttribute('aria-busy')")
         assert tab.evaluate(geometry) == initial
+        assert not tab.evaluate(queue_all + '.disabled')
+        assert tab.evaluate('sentLimits') == ['17']
         with engine.read_conn(app_env) as conn:
             job, = conn.execute("SELECT id FROM jobs WHERE type='backlog_suggest'").fetchall()
         receipt = tab.evaluate(panel + '.innerText')
@@ -405,7 +419,6 @@ def test_queue_ack_survives_older_job_refresh(app_env, tmp_path, monkeypatch):
         refreshed = tab.evaluate(panel + '.innerText')
         monkeypatch.setenv('READ_ONLY', 'true')
         get_settings.cache_clear()
-        queue_all = "document.querySelector('[hx-post] + [hx-post] button')"
         tab.click(queue_all)
         tab.until("document.getElementById('backlog-error').checkVisibility()")
         assert tab.evaluate(panel + '.innerText') == refreshed
@@ -439,10 +452,21 @@ def test_queue_ack_survives_older_job_refresh(app_env, tmp_path, monkeypatch):
 
         # Lose a committed response. The previous receipt is not proof of this job.
         previous = tab.evaluate(panel + '.innerText')
+        tab.call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-reduced-motion', 'value': 'reduce'}])
+        tab.evaluate('sentLimits.length = 0')
         tab.click(queue_all)
         lost = held('/backlog/suggest')
+        assert tab.evaluate(submit + '.disabled')
+        tab.evaluate("document.querySelector('#suggestion-limit').focus()")
+        tab.key('Enter', 'Enter', 13)
+        tab.evaluate(submit + '.form.requestSubmit()')
+        assert tab.evaluate('sentLimits') == ['all']
+        assert tab.evaluate(queue_all + ".dataset.fnMotion === 'pending'")
         tab.call('Fetch.failRequest', requestId=lost, errorReason='Failed')
-        tab.until("document.getElementById('backlog-error').innerText.includes('unconfirmed')")
+        tab.until("document.getElementById('backlog-error').checkVisibility()")
+        assert tab.evaluate("document.getElementById('backlog-error').innerText.includes('unconfirmed')")
+        assert not tab.evaluate(submit + '.disabled')
+        assert tab.evaluate('sentLimits') == ['all']
         assert tab.evaluate(panel + '.innerText') == previous
         assert not tab.evaluate("!!document.querySelector('[data-fn-motion]')")
         tab.call('Fetch.disable')
