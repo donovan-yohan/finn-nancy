@@ -91,7 +91,9 @@ def test_backlog_foundation_and_htmx_job_feedback(app_env):
     queued = web.post("/backlog/suggest", data={"limit": "25", "include_closed": "1"},
                       headers={"HX-Request": "true"})
     assert queued.status_code == 200
-    assert 'role="status"' in queued.text
+    # The persistent panel announces swaps. Do not nest a second live region.
+    assert any(node.get("id") == "backlog-job" and node.get("role") == "status" for node in page.tags("div"))
+    assert 'role="status"' not in queued.text
     assert "Queued backlog suggestions" in queued.text
     with engine.write_tx(app_env) as conn:
         job = conn.execute("SELECT * FROM jobs WHERE type='backlog_suggest'").fetchone()
@@ -102,7 +104,7 @@ def test_backlog_foundation_and_htmx_job_feedback(app_env):
     assert "error" in status.text
     assert "Generated failure &lt;unsafe&gt;" in status.text
     assert "Generated failure <unsafe>" not in status.text
-    assert 'class="manage-job-errors"' in status.text
+    assert 'class="fn-feedback" data-kind="error"' in status.text
 
 
 def enqueue(db_path):
@@ -339,3 +341,139 @@ def test_generated_route_artifacts(app_env, tmp_path):
     response = web.post("/backlog/suggest", data={"limit": "25"})
     assert response.status_code == 200
     (output / "backlog-job.html").write_text(response.text)
+
+
+def test_queue_ack_survives_older_job_refresh(app_env, tmp_path, monkeypatch):
+    from app.db import engine
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        tab.call("Network.setBypassServiceWorker", bypass=True)
+        tab.call("Page.navigate", url=origin + "/backlog")
+        tab.until("document.readyState === 'complete' && !!document.querySelector('#suggestion-limit')")
+        tab.evaluate("document.querySelector('#suggestion-limit').value = '17'")
+        tab.call("Fetch.enable", patterns=[{"urlPattern": origin + "/backlog/*", "requestStage": "Response"}])
+        refresh = "document.querySelector('[hx-get=\"/backlog/status\"]')"
+        submit = "document.querySelector('[hx-post] button')"
+        queue_all = "document.querySelector('[hx-post] + [hx-post] button')"
+        panel = "document.querySelector('#backlog-job')"
+        geometry = """[...document.querySelectorAll('#suggestion-limit,[hx-post] button')].map(node => {
+            const r = node.getBoundingClientRect(); return [r.left, r.top + scrollY, r.width, r.height];
+        })"""
+
+        def held(path):
+            tab.until("!!document.querySelector('[aria-busy=true]')")
+            for _ in range(150):
+                event = next((e for e in tab.events if e['method'] == 'Fetch.requestPaused'
+                              and e['params']['request']['url'] == origin + path), None)
+                if event:
+                    tab.events.remove(event)
+                    assert event['params']['responseStatusCode'] == 200
+                    return event['params']['requestId']
+                tab.call('Runtime.evaluate', expression='new Promise(requestAnimationFrame)', awaitPromise=True)
+            pytest.fail(f'No held response for {path}')
+
+        tab.click(refresh)
+        old = held('/backlog/status')
+        initial = tab.evaluate(geometry)
+        assert len(initial) == 3 and all(rect[3] >= 48 for rect in initial)
+        # A second form submit must neither supersede the held write nor queue a replay.
+        tab.evaluate("""window.sentLimits = [];
+            document.addEventListener('htmx:beforeSend', ({detail}) => {
+                if (detail.elt.matches('form[hx-post]')) sentLimits.push(detail.elt.elements.limit.value);
+            })""")
+        tab.evaluate(submit + '.focus()')
+        tab.key('Enter', 'Enter', 13)
+        queued = held('/backlog/suggest')
+        tab.key('Enter', 'Enter', 13)
+        tab.evaluate(queue_all + '.form.requestSubmit()')
+        assert tab.evaluate('sentLimits') == ['17']
+        assert tab.evaluate(queue_all + '.disabled')
+        assert tab.evaluate('document.activeElement === ' + submit)
+        assert tab.evaluate(submit + ".dataset.fnMotion === 'pending'")
+        assert tab.evaluate(geometry) == initial
+        tab.sample('backlog-pending')
+        tab.call('Fetch.continueRequest', requestId=queued)
+        tab.until(panel + ".innerText.includes('Queued backlog suggestions')")
+        assert tab.evaluate(submit + ".dataset.fnMotion === 'accepted' && !" + submit + ".hasAttribute('aria-busy')")
+        assert tab.evaluate(geometry) == initial
+        assert not tab.evaluate(queue_all + '.disabled')
+        assert tab.evaluate('sentLimits') == ['17']
+        with engine.read_conn(app_env) as conn:
+            job, = conn.execute("SELECT id FROM jobs WHERE type='backlog_suggest'").fetchall()
+        receipt = tab.evaluate(panel + '.innerText')
+        assert f"Job #{job['id']}" in receipt and 'limit 17' in receipt
+        tab.call('Fetch.continueRequest', requestId=old)
+        tab.until("!document.querySelector('.htmx-request,.htmx-swapping,.htmx-settling')")
+        assert tab.evaluate(panel + '.innerText') == receipt
+        tab.sample('backlog-queued')
+        tab.call('Fetch.disable')
+        tab.click(refresh)
+        tab.until(panel + ".innerText.includes('Recent backlog jobs') && !" + panel + ".innerText.includes('Queued')")
+        assert f"#{job['id']}" in tab.evaluate(panel + '.innerText')
+        assert not tab.evaluate("!!document.querySelector('[data-fn-motion=accepted]')")
+
+        # A refused enqueue must keep the last good panel and not mark a save.
+        refreshed = tab.evaluate(panel + '.innerText')
+        monkeypatch.setenv('READ_ONLY', 'true')
+        get_settings.cache_clear()
+        tab.click(queue_all)
+        tab.until("document.getElementById('backlog-error').checkVisibility()")
+        assert tab.evaluate(panel + '.innerText') == refreshed
+        assert not tab.evaluate("!!document.querySelector('[data-fn-motion]')")
+        with engine.read_conn(app_env) as conn:
+            assert conn.execute("SELECT count(*) FROM jobs WHERE type='backlog_suggest'").fetchone()[0] == 1
+        monkeypatch.setenv('READ_ONLY', 'false')
+        get_settings.cache_clear()
+        tab.click(queue_all)
+        tab.until(panel + ".innerText.includes('limit all')")
+        assert tab.evaluate(queue_all + ".dataset.fnMotion === 'accepted'")
+        assert tab.evaluate("document.getElementById('backlog-error').hidden")
+        with engine.read_conn(app_env) as conn:
+            assert conn.execute("SELECT count(*) FROM jobs WHERE type='backlog_suggest'").fetchone()[0] == 2
+
+        # A refresh sent during a write must not clear the write's pending state.
+        tab.call("Fetch.enable", patterns=[{"urlPattern": origin + "/backlog/*", "requestStage": "Response"}])
+        tab.click(submit)
+        latest = held('/backlog/suggest')
+        tab.click(refresh)
+        during = held('/backlog/status')
+        tab.call('Fetch.continueRequest', requestId=during)
+        tab.until("!" + refresh + ".classList.contains('htmx-request')")
+        assert tab.evaluate(submit + ".dataset.fnMotion === 'pending'")
+        assert tab.evaluate(panel + ".innerText.includes('limit all')")
+        tab.call('Fetch.continueRequest', requestId=latest)
+        tab.until(panel + ".innerText.includes('limit 17')")
+        assert tab.evaluate(submit + ".dataset.fnMotion === 'accepted'")
+        with engine.read_conn(app_env) as conn:
+            assert conn.execute("SELECT count(*) FROM jobs WHERE type='backlog_suggest'").fetchone()[0] == 3
+
+        # Lose a committed response. The previous receipt is not proof of this job.
+        previous = tab.evaluate(panel + '.innerText')
+        tab.call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-reduced-motion', 'value': 'reduce'}])
+        tab.evaluate('sentLimits.length = 0')
+        tab.click(queue_all)
+        lost = held('/backlog/suggest')
+        assert tab.evaluate(submit + '.disabled')
+        tab.evaluate("document.querySelector('#suggestion-limit').focus()")
+        tab.key('Enter', 'Enter', 13)
+        tab.evaluate(submit + '.form.requestSubmit()')
+        assert tab.evaluate('sentLimits') == ['all']
+        assert tab.evaluate(queue_all + ".dataset.fnMotion === 'pending'")
+        tab.call('Fetch.failRequest', requestId=lost, errorReason='Failed')
+        tab.until("document.getElementById('backlog-error').checkVisibility()")
+        assert tab.evaluate("document.getElementById('backlog-error').innerText.includes('unconfirmed')")
+        assert not tab.evaluate(submit + '.disabled')
+        assert tab.evaluate('sentLimits') == ['all']
+        assert tab.evaluate(panel + '.innerText') == previous
+        assert not tab.evaluate("!!document.querySelector('[data-fn-motion]')")
+        tab.call('Fetch.disable')
+        tab.click(refresh)
+        with engine.read_conn(app_env) as conn:
+            jobs = conn.execute("SELECT id FROM jobs WHERE type='backlog_suggest' ORDER BY id").fetchall()
+        assert len(jobs) == 4
+        tab.until(panel + f".innerText.includes('#{jobs[-1]['id']} ·')")
+        assert tab.evaluate("document.getElementById('backlog-error').hidden")
+        assert not tab.evaluate("!!document.querySelector('[data-fn-motion=accepted]')")

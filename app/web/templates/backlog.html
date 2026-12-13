@@ -1,154 +1,181 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, role_link, field, table_region, exact_money, feedback %}
 {% block title %}Uncategorized · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
-<header class="fn-page-head">
+{% set counts %}
+  <p>{{ rows | length }} expense split{{ '' if rows | length == 1 else 's' }} shown for confirmation in open months.
+    A category can be assigned but not yet confirmed.</p>
+  <p>All months, including closed months: {{ metrics.uncategorized_count }} of {{ metrics.total }}
+    expense split{{ '' if metrics.total == 1 else 's' }} in reports labeled Uncategorized.</p>
+{% endset %}
+{% call page_header('Confirm expense categories', description=counts) %}
+  {% set pending = pending_action_count() %}
+  {{ role_link('Approval queue' ~ (' · ' ~ pending if pending else ''), '/actions', 'finn') }}
+  <button class="btn btn-outline-secondary" type="button" hx-get="/backlog/status" hx-target="#backlog-job" hx-swap="innerHTML">Refresh jobs</button>
+{% endcall %}
+
+<section class="fn-section fn-stack" aria-labelledby="backlog-suggestions">
+  <h2 id="backlog-suggestions">Suggest categories</h2>
+  {% if read_only %}
+  <p class="fn-feedback" data-kind="hint">This workspace is read-only.</p>
+  {% else %}
+  <p class="fn-muted">Suggestions cover open months only. Categories change when you approve a suggestion.</p>
+  {# Share one write slot, not the refresh. Disable only the peer to retain submitter focus. #}
+  <div class="fn-actions align-items-end" hx-sync="this:drop">
+    <form class="fn-actions align-items-end" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML"
+          hx-disabled-elt="#queue-all-suggestions">
+      {% call field('suggestion-limit', 'Suggestion limit') %}
+        <input class="form-control" id="suggestion-limit" type="number" name="limit" min="1" max="100000" value="{{ default_limit }}" aria-label="suggestion limit">
+      {% endcall %}
+      <button id="queue-suggestions" class="btn btn-outline-secondary" type="submit">Queue suggestions</button>
+    </form>
+    <form hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML" hx-disabled-elt="#queue-suggestions">
+      <input type="hidden" name="limit" value="all">
+      <button id="queue-all-suggestions" class="btn btn-outline-secondary" type="submit">Queue all suggestions</button>
+    </form>
+  </div>
+  {% endif %}
+  {{ feedback('backlog-error') }}
+  <div id="backlog-job" class="fn-stack" data-fn-request-owner role="status" aria-live="polite">
+    {% include "_backlog_job.html" %}
+  </div>
+</section>
+
+<section class="fn-section fn-stack">
   <div>
-    <h1>Confirm expense categories</h1>
-    <p class="fn-muted">
-      {{ rows | length }} expense split{{ '' if rows | length == 1 else 's' }} shown for confirmation in open months.
-      A category can be assigned but not yet confirmed.
-    </p>
-    <p class="fn-muted">
-      All months, including closed months: {{ metrics.uncategorized_count }} of {{ metrics.total }}
-      expense split{{ '' if metrics.total == 1 else 's' }} in reports labeled Uncategorized.
-    </p>
+    <h2>Unresolved expense categories</h2>
+    <p class="fn-muted">Up to {{ list_limit }} splits from open months, including matched purchases and fees.</p>
   </div>
-  <div class="fn-actions">
-    <a href="/actions">Approval queue{% if pending_action_count() %} · {{ pending_action_count() }}{% endif %}</a>
-    <button class="btn btn-outline-secondary" hx-get="/backlog/status" hx-target="#backlog-job" hx-swap="innerHTML">Refresh jobs</button>
-  </div>
-</header>
-
-<div class="manage-review">
-  <section class="manage-section">
-    <div class="manage-proposal-head">
-      <div>
-        <h2>Suggest categories</h2>
-      </div>
-    </div>
-    {% if read_only %}
-    <p class="fn-muted">This workspace is read-only.</p>
-    {% else %}
-    <p class="fn-muted">Suggestions cover open months only. Categories change when you approve a suggestion.</p>
-    <div class="fn-actions">
-      <form class="fn-editor manage-editor" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML">
-        <div class="fn-field"><label class="form-label" for="suggestion-limit">Suggestion limit</label><input class="form-control" id="suggestion-limit" type="number" name="limit" min="1" max="100000" value="{{ default_limit }}" aria-label="suggestion limit"></div>
-        <button class="btn btn-outline-secondary" type="submit">Queue suggestions</button>
-      </form>
-      <form class="fn-editor manage-editor" hx-post="/backlog/suggest" hx-target="#backlog-job" hx-swap="innerHTML">
-        <input type="hidden" name="limit" value="all">
-        <button class="btn btn-outline-secondary" type="submit">Queue all suggestions</button>
-      </form>
-    </div>
-    {% endif %}
-    <div id="backlog-job" role="status" aria-live="polite">
-      {% include "_backlog_job.html" %}
-    </div>
-  </section>
-
-  <section class="manage-section">
-    <div class="manage-proposal-head">
-      <div>
-        <h2>Unresolved expense categories</h2>
-        <p class="fn-muted">
-          Up to {{ list_limit }} splits from open months, including matched purchases and fees.
-        </p>
-      </div>
-    </div>
-
-    {% if not rows %}
-    <p class="fn-muted">No purchases or fees need category confirmation in open months.</p>
-    {% else %}
-    <div class="table-responsive manage-table-wrap" role="region" tabindex="0" aria-label="Unresolved expense categories">
-      <table class="table manage-table manage-backlog-table">
-        <thead>
-          <tr>
-            <th scope="col">Transaction</th>
-            <th class="money" scope="col">Split amount</th>
-            <th scope="col">Suggested category</th>
-            <th scope="col">Neighbor evidence</th>
-            <th scope="col">Confirm</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in rows %}
-          {% set mutation_supported = row.mutation_supported == 1 %}
-          {% set proposal = (proposals.get(row.id) or proposals.get(row.id | int)) if mutation_supported else none %}
-          <tr
-            id="{{ 'txn-' ~ row.id if row.transaction_resolution_row_number == 1 else 'txn-' ~ row.id ~ '-split-' ~ row.transaction_split_id }}"
-            data-transaction-id="{{ row.id }}"
-            data-transaction-split-id="{{ row.transaction_split_id }}"
-            data-resolution-status="{{ row.resolution_status }}"
-            data-mutation-supported="{{ 'true' if mutation_supported else 'false' }}"
-          >
-            <td class="manage-transaction" data-label="Transaction">
-              <a href="/txn/{{ row.id }}/edit">#{{ row.id }}</a>
-              <span class="manage-block">{{ row.merchant }}</span>
-              <span class="fn-muted manage-block">{{ row.posted_on }} · {{ row.description }}</span>
-              <span class="fn-muted manage-block">
-                Current category: {{ row.category_name }}
-                {% if row.recon_status == 'cleared' %} · reconciled{% endif %}
+  {% if not rows %}
+  <p class="fn-state fn-muted">No purchases or fees need category confirmation in open months.</p>
+  {% else %}
+  {% call table_region('Unresolved expense categories', mode='stack') %}
+    <table class="table manage-backlog-table">
+      <thead>
+        <tr>
+          <th scope="col">Transaction</th>
+          <th class="fn-money" scope="col">Split amount</th>
+          <th scope="col">Suggested category</th>
+          <th scope="col">Neighbor evidence</th>
+          <th scope="col">Confirm</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        {% set mutation_supported = row.mutation_supported == 1 %}
+        {% set proposal = (proposals.get(row.id) or proposals.get(row.id | int)) if mutation_supported else none %}
+        <tr
+          id="{{ 'txn-' ~ row.id if row.transaction_resolution_row_number == 1 else 'txn-' ~ row.id ~ '-split-' ~ row.transaction_split_id }}"
+          data-transaction-id="{{ row.id }}"
+          data-transaction-split-id="{{ row.transaction_split_id }}"
+          data-resolution-status="{{ row.resolution_status }}"
+          data-mutation-supported="{{ 'true' if mutation_supported else 'false' }}"
+        >
+          <td class="manage-transaction" data-label="Transaction">
+            <a class="fn-link-finn" href="/txn/{{ row.id }}/edit">#{{ row.id }}</a>
+            <span class="d-block">{{ row.merchant }}</span>
+            <span class="fn-muted d-block">{{ row.posted_on }} · {{ row.description }}</span>
+            <span class="fn-muted d-block">
+              Current category: {{ row.category_name }}
+              {% if row.recon_status == 'cleared' %} · reconciled{% endif %}
+            </span>
+            {% if not mutation_supported %}
+            <span class="fn-muted d-block">
+              split #{{ row.transaction_split_id }} of {{ row.split_count }} ·
+              review the full split transaction
+            </span>
+            {% endif %}
+          </td>
+          <td class="fn-money" data-label="Split amount">{{ exact_money(row.split_amount_cents if row.split_amount_cents is defined else row.amount_cents) }}</td>
+          <td class="manage-evidence" data-label="Suggested category">
+            {% if proposal %}
+            <span class="fn-role-label" data-fn-role="nancy">Suggested: {{ proposal.to_category_name or proposal.payload.to_category_id }}</span>
+            <span class="fn-muted d-block">{{ '%.0f'|format(proposal.confidence * 100) }}% · {{ proposal.evidence.method or proposal.kind }}</span>
+            <span class="fn-muted d-block">{{ proposal.rationale }}</span>
+            {% else %}
+            <span class="fn-muted">No active backlog proposal</span>
+            {% endif %}
+          </td>
+          <td class="manage-evidence" data-label="Neighbor evidence">
+            {% if proposal and proposal.evidence.neighbors %}
+            <div class="fn-actions">
+              {% for neighbor in proposal.evidence.neighbors %}
+              <span class="manage-evidence">
+                <a class="fn-link-finn" href="/txn/{{ neighbor.transaction_id }}/edit">#{{ neighbor.transaction_id }}</a>
+                <span>{{ neighbor.merchant }}</span>
+                <span class="fn-muted">{{ neighbor.category }}</span>
               </span>
-              {% if not mutation_supported %}
-              <span class="fn-muted manage-block">
-                split #{{ row.transaction_split_id }} of {{ row.split_count }} ·
-                review the full split transaction
-              </span>
-              {% endif %}
-            </td>
-            <td class="money" data-label="Split amount">{{ (row.split_amount_cents if row.split_amount_cents is defined else row.amount_cents) | money }}</td>
-            <td class="manage-evidence" data-label="Suggested category">
-              {% if proposal %}
-              <span class="manage-suggested">Suggested: {{ proposal.to_category_name or proposal.payload.to_category_id }}</span>
-              <span class="fn-muted manage-block">{{ '%.0f'|format(proposal.confidence * 100) }}% · {{ proposal.evidence.method or proposal.kind }}</span>
-              <span class="fn-muted manage-block">{{ proposal.rationale }}</span>
-              {% else %}
-              <span class="fn-muted">No active backlog proposal</span>
-              {% endif %}
-            </td>
-            <td class="manage-evidence" data-label="Neighbor evidence">
-              {% if proposal and proposal.evidence.neighbors %}
-              <div class="fn-actions">
-                {% for neighbor in proposal.evidence.neighbors %}
-                <span class="manage-evidence">
-                  <a href="/txn/{{ neighbor.transaction_id }}/edit">#{{ neighbor.transaction_id }}</a>
-                  <span>{{ neighbor.merchant }}</span>
-                  <span class="fn-muted">{{ neighbor.category }}</span>
-                </span>
-                {% endfor %}
-              </div>
-              {% elif proposal and proposal.evidence.similar_transaction_ids %}
-              <div class="fn-actions">
-                {% for txn_id in proposal.evidence.similar_transaction_ids %}
-                <a class="manage-suggested" href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a>
-                {% endfor %}
-              </div>
-              {% else %}
-              <span class="fn-muted">No neighbor evidence yet</span>
-              {% endif %}
-            </td>
-            <td class="manage-confirm" data-label="Confirm">
-              {% if not mutation_supported %}
-              <button
-                class="btn btn-outline-secondary"
-                type="button"
-                disabled
-                aria-label="Batch approval unavailable for multi-split transaction {{ row.id }}"
-              >Batch unavailable</button>
-              <a class="manage-block" href="/txn/{{ row.id }}/edit">Review splits</a>
-              {% elif proposal and not read_only and proposal.forms.approve %}
-              <form method="post" action="{{ proposal.forms.approve }}">
-                <button class="btn btn-outline-secondary" type="submit">Approve</button>
-              </form>
-              {% endif %}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
-  </section>
-</div>
+              {% endfor %}
+            </div>
+            {% elif proposal and proposal.evidence.similar_transaction_ids %}
+            <div class="fn-actions">
+              {% for txn_id in proposal.evidence.similar_transaction_ids %}
+              <a class="fn-link-finn" href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a>
+              {% endfor %}
+            </div>
+            {% else %}
+            <span class="fn-muted">No neighbor evidence yet</span>
+            {% endif %}
+          </td>
+          <td class="manage-confirm" data-label="Confirm">
+            {% if not mutation_supported %}
+            <button
+              class="btn btn-outline-secondary"
+              type="button"
+              disabled
+              aria-label="Batch approval unavailable for multi-split transaction {{ row.id }}"
+            >Batch unavailable</button>
+            <a class="fn-link-finn" href="/txn/{{ row.id }}/edit">Review splits</a>
+            {% elif proposal and not read_only and proposal.forms.approve %}
+            <form method="post" action="{{ proposal.forms.approve }}">
+              <button class="btn btn-outline-secondary" type="submit">Approve</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endcall %}
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const panel = document.getElementById('backlog-job');
+  const error = document.getElementById('backlog-error');
+  // Both enqueue forms and the refresh share one panel. A read started before
+  // an enqueue finished cannot vouch for its result. Leave dispatch to HTMX.
+  let current;
+  document.addEventListener('htmx:beforeSend', ({detail}) => {
+    if (detail.target !== panel) return;
+    const writing = detail.elt instanceof HTMLFormElement;
+    if (!writing && current?.writing) return;
+    const control = writing ? detail.elt.querySelector('button') : detail.elt;
+    current = {xhr: detail.xhr, writing, progress: window.fnMotion.begin(control, panel)};
+  });
+  panel.addEventListener('htmx:beforeSwap', event => {
+    if (event.detail.xhr !== current?.xhr) event.preventDefault();
+  });
+  panel.addEventListener('htmx:afterSwap', ({detail}) => {
+    if (!current || detail.xhr !== current.xhr) return;
+    current.queued = current.writing && !!panel.querySelector('[data-queued-job]');
+  });
+  document.addEventListener('htmx:afterRequest', ({detail}) => {
+    if (!current || detail.xhr !== current.xhr) return;
+    const {writing, queued, progress} = current;
+    current = null;
+    const confirmed = detail.successful && (!writing || queued);
+    progress.finish(!confirmed ? 'uncertain' : writing ? 'accepted' : 'ready');
+    if (confirmed && error.hidden) return;
+    window.fnMotion.change(panel.parentElement, () => {
+      error.hidden = !!confirmed;
+      error.textContent = writing ? 'Queue request unconfirmed. Refresh jobs before trying again.' : 'Could not refresh jobs.';
+    });
+  });
+})();
+</script>
 {% endblock %}

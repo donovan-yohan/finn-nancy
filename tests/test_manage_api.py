@@ -199,6 +199,8 @@ def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, m
         tab.call('Page.navigate', url=origin + '/manage')
         tab.click("document.querySelector('#cardholders > summary')")
         tab.until("document.querySelector('#cardholders').open")
+        tab.evaluate("""new Promise(requestAnimationFrame).then(() => Promise.all(
+            document.querySelector('#cardholders').getAnimations().map(animation => animation.finished)))""")
         tab.evaluate("document.querySelector('#cardholders').scrollIntoView({behavior:'instant'})")
         tab.sample('manage-cardholders')
         row = ("[...document.querySelectorAll('#cardholders tbody tr')].find(tr => "
@@ -218,6 +220,8 @@ def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, m
         tab.click("document.querySelector('#cardholders > summary')")
         tab.until("document.querySelector('#cardholders').innerText.includes('Generated Jo')")
         assert not tab.evaluate("!!document.querySelector('.manage-settings form')")
+        tab.evaluate("""new Promise(requestAnimationFrame).then(() => Promise.all(
+            document.querySelector('#cardholders').getAnimations().map(animation => animation.finished)))""")
         tab.evaluate("document.querySelector('#cardholders').scrollIntoView({behavior:'instant'})")
         tab.sample('manage-read-only')
 

@@ -81,8 +81,8 @@ def test_manage_discloses_capture_transport_classes_and_content_free_metrics(app
     assert 'id="capture-privacy"' in response.text
     assert "Capture transports" in response.text
     assert "strict-local on" in response.text
-    assert response.text.count('class="capture-transport-class local_only"') == 4
-    assert 'class="capture-transport-class direct_network"' in response.text
+    assert response.text.count('class="fn-muted small capture-transport-class local_only"') == 4
+    assert 'class="fn-muted small capture-transport-class direct_network"' in response.text
     assert "Direct network" in response.text
     assert "Third-party" in response.text
     assert "Blocked by strict-local mode." in response.text

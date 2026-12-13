@@ -1,17 +1,17 @@
 {% if job_id %}
-<div class="manage-status" role="status">
+<div class="fn-feedback" data-kind="info" data-queued-job="{{ job_id }}">
   <strong>Queued backlog suggestions</strong>
-  <span class="fn-muted manage-block">Job #{{ job_id }} · batch backlog:{{ batch }} · limit {{ 'all' if limit >= 100000 else limit }}</span>
+  <span class="fn-muted d-block">Job #{{ job_id }} · batch backlog:{{ batch }} · limit {{ 'all' if limit >= 100000 else limit }}</span>
 </div>
 {% endif %}
 
 {% if jobs %}
-<div class="manage-status">
+<div class="fn-stack">
   <h3>Recent backlog jobs</h3>
-  <ul class="manage-jobs">
+  <ul class="fn-stack mb-0">
   {% for job in jobs %}
     <li>#{{ job.id }} · {{ job.status }} · attempts {{ job.attempts }} · {{ job.created_at }}
-      {% if job.last_error %}<span class="manage-job-errors">{{ job.last_error }}</span>{% endif %}
+      {% if job.last_error %}<span class="fn-feedback" data-kind="error">{{ job.last_error }}</span>{% endif %}
     </li>
   {% endfor %}
   </ul>

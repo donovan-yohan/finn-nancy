@@ -1,24 +1,28 @@
 {% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, role_link, field, table_region, exact_money, state_message %}
+
+{% macro payload(proposal) %}
+<dl class="fn-definition">
+  {% for key, value in proposal.payload_items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+</dl>
+{% endmacro %}
+
 {% block title %}Approvals · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
 {% block content %}
-<div class="manage-review">
 {% if mode == 'audit' %}
-<header class="fn-page-head">
-  <div><h1>Action #{{ proposal.id }}</h1><p class="fn-muted">{{ proposal.kind }} · {{ proposal.status_label }}</p></div>
-  <a href="/actions">Approval queue</a>
-</header>
-<section class="manage-section" aria-label="Proposal">
-  <p class="manage-context">{{ proposal.rationale }}</p>
-  <dl class="manage-payload">
-    {% for key, value in proposal.payload_items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}
-  </dl>
+{% call page_header('Action #' ~ proposal.id, description=proposal.kind ~ ' · ' ~ proposal.status_label) %}
+  {{ role_link('Approval queue', '/actions', 'finn') }}
+{% endcall %}
+<section class="fn-section fn-stack" aria-label="Proposal">
+  <p class="fn-prose">{{ proposal.rationale }}</p>
+  {{ payload(proposal) }}
   {% if not read_only and proposal.status in ['approved', 'edited_approved'] and proposal.revert %}
   {% if proposal.locked_month and not proposal.can_override %}
-  <p class="manage-warning">{{ proposal.locked_month }} is closed. Reopen the month before reverting.</p>
+  <p class="fn-feedback" data-kind="warning">{{ proposal.locked_month }} is closed. Reopen the month before reverting.</p>
   {% else %}
-  {% if proposal.locked_month %}<p class="manage-warning" role="alert">{{ proposal.locked_month }} is closed. Reverting reopens the month and records the override.</p>{% endif %}
-  <form class="fn-editor manage-editor" method="post" action="/actions/{{ proposal.id }}/revert"
+  {% if proposal.locked_month %}<p class="fn-feedback" data-kind="warning" role="alert">{{ proposal.locked_month }} is closed. Reverting reopens the month and records the override.</p>{% endif %}
+  <form class="fn-editor" method="post" action="/actions/{{ proposal.id }}/revert"
         onsubmit='return confirm({{ ("Revert action #" ~ proposal.id ~ " (" ~ proposal.kind ~ ")?") | tojson }})'>
     {% if proposal.locked_month %}<label class="fn-check" for="revert-override-{{ proposal.id }}"><input class="form-check-input" id="revert-override-{{ proposal.id }}" type="checkbox" name="override" value="1"> Override the lock (audited)</label>{% endif %}
     <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Revert action</button></div>
@@ -26,115 +30,128 @@
   {% endif %}
   {% endif %}
 </section>
-<section class="manage-section" aria-labelledby="audit-title">
+<section class="fn-section fn-stack" aria-labelledby="audit-title">
   <h2 id="audit-title">Audit trail</h2>
-  <div class="table-responsive manage-table-wrap" role="region" tabindex="0" aria-label="Approval audit trail">
-    <table class="table manage-table">
+  {% call table_region('Approval audit trail', mode='stack') %}
+    <table class="table">
       <thead><tr><th scope="col">Time</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Actor</th><th scope="col">Feedback</th><th scope="col">Payload</th><th scope="col">Detail</th></tr></thead>
       <tbody>{% for row in audit_rows %}<tr>
-        <td>{{ row.created_at }}</td><td>{{ row.from_status_label or 'Enqueue' }}</td><td>{{ row.to_status_label }}</td><td>{{ row.actor or 'System' }}</td><td>{{ row.feedback }}</td>
-        <td>{% for key, value in row.payload_snapshot.items() %}<span class="fn-muted manage-block">{{ key }}: {{ value }}</span>{% endfor %}</td>
-        <td>{% for key, value in row.detail.items() %}<span class="fn-muted manage-block">{{ key }}: {{ value }}</span>{% endfor %}</td>
+        <td data-label="Time">{{ row.created_at }}</td><td data-label="From">{{ row.from_status_label or 'Enqueue' }}</td><td data-label="To">{{ row.to_status_label }}</td><td data-label="Actor">{{ row.actor or 'System' }}</td><td data-label="Feedback">{{ row.feedback }}</td>
+        <td data-label="Payload">{% for key, value in row.payload_snapshot.items() %}<span class="fn-muted d-block">{{ key }}: {{ value }}</span>{% endfor %}</td>
+        <td data-label="Detail">{% for key, value in row.detail.items() %}<span class="fn-muted d-block">{{ key }}: {{ value }}</span>{% endfor %}</td>
       </tr>{% endfor %}</tbody>
     </table>
-  </div>
+  {% endcall %}
 </section>
 {% else %}
-<header class="fn-page-head">
-  <div><h1>Approval queue</h1><p class="fn-muted">{{ proposals | length }} proposal{{ 's' if proposals | length != 1 else '' }} awaiting review.</p></div>
-  <nav class="fn-actions" aria-label="Related work"><a href="/backlog">Uncategorized</a><a href="/recon">Reconciliation</a></nav>
-</header>
-{% if not proposals %}<p class="fn-muted">No proposals awaiting review.</p>{% endif %}
+{% set count = proposals | length %}
+{% set description = (count ~ ' proposal' ~ ('s' if count != 1 else '') ~ ' awaiting review.') if count else '' %}
+{% call page_header('Approval queue', description=description) %}
+  <nav class="fn-actions" aria-label="Related work">
+    {{ role_link('Uncategorized', '/backlog', 'nancy') }}
+    {{ role_link('Reconciliation', '/recon', 'finn') }}
+  </nav>
+{% endcall %}
+{% if not proposals %}{{ state_message('No proposals awaiting review.') }}{% endif %}
 {% for proposal in proposals %}
-<article class="manage-proposal" id="proposal-{{ proposal.id }}">
-  <header class="manage-proposal-head">
+<article class="fn-section fn-stack" id="proposal-{{ proposal.id }}">
+  <header class="fn-section-head">
     <div><h2>{{ proposal.rationale or 'Agent proposed action' }}</h2><p class="fn-muted">{{ proposal.kind }} · {{ '%.0f'|format(proposal.confidence * 100) }}% confidence · {{ proposal.status_label }}</p></div>
-    <a href="/actions/{{ proposal.id }}/audit">Audit history</a>
+    {{ role_link('Audit history', '/actions/' ~ proposal.id ~ '/audit', 'finn') }}
   </header>
   {% if proposal.kind == 'recategorization' %}
   {% set change = proposal.consequence %}
   <section class="manage-consequence" aria-label="Category change">
     {% if change.transaction %}
     <p><strong>{{ change.transaction.description or 'Transaction description unavailable' }}</strong><br>
-      <time datetime="{{ change.transaction.posted_on }}">{{ change.transaction.posted_on }}</time> · Transaction total {{ change.transaction.amount_cents | money }} {{ change.transaction.currency or 'Currency unavailable' }}</p>
+      <time datetime="{{ change.transaction.posted_on }}">{{ change.transaction.posted_on }}</time> · Transaction total <span class="fn-money">{{ exact_money(change.transaction.amount_cents, change.transaction.currency or 'Currency unavailable') }}</span></p>
     {% endif %}
     {% if change.split %}
-    <p>{% if change.split_count > 1 %}Selected split{% else %}Category{% endif %}: <strong>{{ change.split.category_name or 'Current category unavailable' }} → {{ change.target.name if change.target else 'Proposed category unavailable' }}</strong>{% if change.split_count > 1 %}<br>Selected split amount {{ change.split.amount_cents | money }} {{ change.transaction.currency or 'Currency unavailable' }} · Other splits stay unchanged.{% endif %}</p>
+    <p>{% if change.split_count > 1 %}Selected split{% else %}Category{% endif %}: <strong>{{ change.split.category_name or 'Current category unavailable' }} → {{ change.target.name if change.target else 'Proposed category unavailable' }}</strong>{% if change.split_count > 1 %}<br>Selected split amount <span class="fn-money">{{ exact_money(change.split.amount_cents, change.transaction.currency or 'Currency unavailable') }}</span> · Other splits stay unchanged.{% endif %}</p>
     {% endif %}
-    {% for message in change.unavailable %}<p class="manage-warning">{{ message }}</p>{% endfor %}
+    {% for message in change.unavailable %}<p class="fn-feedback" data-kind="warning">{{ message }}</p>{% endfor %}
   </section>
-  <details class="fn-disclosure manage-record">
+  <details class="fn-disclosure">
     <summary>Technical proposal details</summary>
-    <dl class="manage-payload">
-      {% for key, value in proposal.payload_items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}
-    </dl>
+    {{ payload(proposal) }}
   </details>
   {% else %}
-  <dl class="manage-payload">
-    {% for key, value in proposal.payload_items %}<div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>{% endfor %}
-  </dl>
+  {{ payload(proposal) }}
   {% endif %}
   {% set evidence = proposal.evidence %}
-  <div class="manage-evidence-links">
-    {% if evidence.transaction_ids %}<span>Transactions {% for txn_id in evidence.transaction_ids %}<a href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a> {% endfor %}</span>{% endif %}
-    {% if evidence.statement_line_ids %}<span>Statement lines {% for line_id in evidence.statement_line_ids %}<a href="/recon?month={{ line_months.get(line_id) or line_months.get(line_id | int) or '' }}#line-{{ line_id }}">#{{ line_id }}</a> {% endfor %}</span>{% endif %}
-    {% if evidence.category_ids %}<span>Categories {% for cat_id in evidence.category_ids %}<a href="/categories#category-{{ cat_id }}">#{{ cat_id }}</a> {% endfor %}</span>{% endif %}
+  {% if evidence.transaction_ids or evidence.statement_line_ids or evidence.category_ids %}
+  <div class="fn-actions">
+    {% if evidence.transaction_ids %}<span>Transactions {% for txn_id in evidence.transaction_ids %}<a class="fn-link-finn" href="/txn/{{ txn_id }}/edit">#{{ txn_id }}</a> {% endfor %}</span>{% endif %}
+    {% if evidence.statement_line_ids %}<span>Statement lines {% for line_id in evidence.statement_line_ids %}<a class="fn-link-finn" href="/recon?month={{ line_months.get(line_id) or line_months.get(line_id | int) or '' }}#line-{{ line_id }}">#{{ line_id }}</a> {% endfor %}</span>{% endif %}
+    {% if evidence.category_ids %}<span>Categories {% for cat_id in evidence.category_ids %}<a class="fn-link-nancy" href="/categories#category-{{ cat_id }}">#{{ cat_id }}</a> {% endfor %}</span>{% endif %}
   </div>
+  {% endif %}
   <p class="fn-muted">Run {{ proposal.agent_run_id or 'unknown' }} · created {{ proposal.created_at }}</p>
   {% if not read_only %}
   {% set edit_only = 'edit-approve' in proposal.forms and 'approve' not in proposal.forms %}
   {% if proposal.locked_month %}
-  <p class="manage-warning" role="alert">{{ proposal.locked_month }} is closed. {% if 'approve' in proposal.forms %}Approving as-is reopens the month and records the override.{% else %}Reopen the month before changing this proposal.{% endif %}</p>
+  <p class="fn-feedback" data-kind="warning" role="alert">{{ proposal.locked_month }} is closed. {% if 'approve' in proposal.forms %}Approving as-is reopens the month and records the override.{% else %}Reopen the month before changing this proposal.{% endif %}</p>
   {% endif %}
   {% if 'approve' in proposal.forms %}
-  <form method="post" action="{{ proposal.forms.approve }}" class="fn-editor manage-editor">
+  <form method="post" action="{{ proposal.forms.approve }}" class="fn-editor">
     {% if proposal.locked_month %}<label class="fn-check" for="approve-override-{{ proposal.id }}"><input class="form-check-input" id="approve-override-{{ proposal.id }}" type="checkbox" name="override" value="1"> Override the lock (audited)</label>{% endif %}
-    <div class="fn-actions"><button class="btn btn-primary" type="submit">Approve as-is</button></div>
+    <div class="fn-actions"><button class="btn {{ 'btn-nancy' if proposal.kind in ('recategorization', 'subscription_label') else 'btn-finn' }}" type="submit">Approve as-is</button></div>
   </form>
   {% elif proposal.consequence and proposal.consequence.unavailable %}
-  <form method="post" action="/actions/{{ proposal.id }}/approve" class="fn-editor manage-editor">
+  <form method="post" action="/actions/{{ proposal.id }}/approve" class="fn-editor">
     <div class="fn-actions"><button class="btn btn-outline-secondary pe-auto" type="button" disabled title="{{ proposal.consequence.unavailable | join(' ') }}">Approval unavailable</button></div>
   </form>
   {% endif %}
   {% if not proposal.locked_month %}
-  <details class="fn-disclosure manage-record">
+  <details class="fn-disclosure">
     <summary>{{ 'Edit then approve or review' if edit_only else 'Other review options' }}</summary>
-    {% if 'edit-approve' in proposal.forms and proposal.kind == 'recategorization' %}
-    <form method="post" action="{{ proposal.forms['edit-approve'] }}" class="fn-editor manage-editor">
-      <div class="fn-field"><label class="form-label" for="target-category-{{ proposal.id }}">Target category</label>
-        <select class="form-select" id="target-category-{{ proposal.id }}" name="to_category_id" aria-label="target category" required>
-          {% if edit_only %}<option value="" selected disabled>Choose a category</option>{% endif %}
-          {% for category in categories if not edit_only or category.id != proposal.consequence.target.id %}
-          <option value="{{ category.id }}" {% if category.id == proposal.consequence.target.id %}selected{% endif %}>{{ category.kind }} · {{ category.name }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Edit then approve</button></div>
-    </form>
-    {% elif 'edit-approve' in proposal.forms and proposal.kind == 'subscription_label' %}
-    <form method="post" action="{{ proposal.forms['edit-approve'] }}" class="fn-editor manage-editor">
-      <div class="fn-field"><label class="form-label" for="subscription-decision-{{ proposal.id }}">Subscription decision</label><select class="form-select" id="subscription-decision-{{ proposal.id }}" name="decision" aria-label="subscription decision">{% for value, label in subscription_decisions.items() %}<option value="{{ value }}" {% if value == proposal.payload.decision %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Edit then approve</button></div>
-    </form>
-    {% endif %}
-    <form method="post" action="/actions/{{ proposal.id }}/snooze" class="fn-editor manage-editor">
-      <div class="fn-field"><label class="form-label" for="snooze-date-{{ proposal.id }}">Snooze until</label><input class="form-control" id="snooze-date-{{ proposal.id }}" type="date" name="snoozed_until" value="{{ next_snooze_date }}"></div>
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Snooze</button></div>
-    </form>
-    <form method="post" action="/actions/{{ proposal.id }}/request-evidence" class="fn-editor manage-editor">
-      <div class="fn-field"><label class="form-label" for="evidence-feedback-{{ proposal.id }}">Needed evidence</label><textarea class="form-control" id="evidence-feedback-{{ proposal.id }}" name="feedback" required></textarea></div>
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Ask for more evidence</button></div>
-    </form>
-    <form method="post" action="/actions/{{ proposal.id }}/reject" class="fn-editor manage-editor"
-          onsubmit='return confirm({{ ("Reject action #" ~ proposal.id ~ " (" ~ proposal.kind ~ ")?") | tojson }})'>
-      <div class="fn-field"><label class="form-label" for="reject-feedback-{{ proposal.id }}">Rejection feedback</label><textarea class="form-control" id="reject-feedback-{{ proposal.id }}" name="feedback" required></textarea></div>
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Reject action</button></div>
-    </form>
+    <div class="fn-stack">
+      {% if 'edit-approve' in proposal.forms and proposal.kind == 'recategorization' %}
+      <form method="post" action="{{ proposal.forms['edit-approve'] }}" class="fn-editor">
+        {% call field('target-category-' ~ proposal.id, 'Target category') %}
+          <select class="form-select" id="target-category-{{ proposal.id }}" name="to_category_id" aria-label="target category" required>
+            {% if edit_only %}<option value="" selected disabled>Choose a category</option>{% endif %}
+            {% for category in categories if not edit_only or category.id != proposal.consequence.target.id %}
+            <option value="{{ category.id }}" {% if category.id == proposal.consequence.target.id %}selected{% endif %}>{{ category.kind }} · {{ category.name }}</option>
+            {% endfor %}
+          </select>
+        {% endcall %}
+        <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Edit then approve</button></div>
+      </form>
+      {% elif 'edit-approve' in proposal.forms and proposal.kind == 'subscription_label' %}
+      <form method="post" action="{{ proposal.forms['edit-approve'] }}" class="fn-editor">
+        {% call field('subscription-decision-' ~ proposal.id, 'Subscription decision') %}
+          <select class="form-select" id="subscription-decision-{{ proposal.id }}" name="decision" aria-label="subscription decision">
+            {% for value, label in subscription_decisions.items() %}<option value="{{ value }}" {% if value == proposal.payload.decision %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        {% endcall %}
+        <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Edit then approve</button></div>
+      </form>
+      {% endif %}
+      <form method="post" action="/actions/{{ proposal.id }}/snooze" class="fn-editor">
+        {% call field('snooze-date-' ~ proposal.id, 'Snooze until') %}
+          <input class="form-control" id="snooze-date-{{ proposal.id }}" type="date" name="snoozed_until" value="{{ next_snooze_date }}">
+        {% endcall %}
+        <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Snooze</button></div>
+      </form>
+      <form method="post" action="/actions/{{ proposal.id }}/request-evidence" class="fn-editor">
+        {% call field('evidence-feedback-' ~ proposal.id, 'Needed evidence') %}
+          <textarea class="form-control" id="evidence-feedback-{{ proposal.id }}" name="feedback" required></textarea>
+        {% endcall %}
+        <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit">Ask for more evidence</button></div>
+      </form>
+      <form method="post" action="/actions/{{ proposal.id }}/reject" class="fn-editor"
+            onsubmit='return confirm({{ ("Reject action #" ~ proposal.id ~ " (" ~ proposal.kind ~ ")?") | tojson }})'>
+        {% call field('reject-feedback-' ~ proposal.id, 'Rejection feedback') %}
+          <textarea class="form-control" id="reject-feedback-{{ proposal.id }}" name="feedback" required></textarea>
+        {% endcall %}
+        <div class="fn-actions"><button class="btn btn-outline-danger" type="submit">Reject action</button></div>
+      </form>
+    </div>
   </details>
   {% endif %}
   {% endif %}
 </article>
 {% endfor %}
 {% endif %}
-</div>
 {% endblock %}
