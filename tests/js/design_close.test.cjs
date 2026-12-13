@@ -248,9 +248,27 @@ test('foundation close/report rendered geometry, guards, disclosure and anchors'
           assert.equal(await cdp.eval('document.activeElement.id'), evidenceHref.slice(1));
           anchors.push({file, width, stage:'evidence', ...evidence});
           await cdp.eval("document.querySelector('.period-source-details').open=false; document.querySelector('.period-source-details summary').focus()");
+          // Follow a row link while the preceding disclosure is still expanding.
+          // Native fragment navigation must use the final layout, even at 200%.
+          const interrupt = width === 320 && file === 'statement-household.html';
+          if (interrupt) await cdp.eval(`document.addEventListener('click', event => {
+            const details = event.target.closest('details');
+            requestAnimationFrame(() => {
+              const fold = details.getAnimations().find(a => a.id === 'fn-presence');
+              if (!fold) return;
+              fold.pause();
+              fold.currentTime = 0;
+              window.addEventListener('hashchange', () => {
+                if (fold.playState === 'paused') fold.play();
+              }, {once:true});
+            });
+          }, {once:true})`);
           await cdp.call('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 49, text: ' ', unmodifiedText: ' ' });
           await cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 49 });
           assert.equal(await cdp.eval("document.querySelector('.period-source-details').open"), true);
+          if (interrupt) assert.equal(await cdp.eval(`new Promise(resolve => requestAnimationFrame(() =>
+            resolve(document.querySelector('.period-source-details').getAnimations().some(a =>
+              a.id === 'fn-presence' && a.playState === 'paused'))))`), true);
           const expectedRow = await cdp.eval(`(() => {
             const evidence=document.getElementById(${JSON.stringify(evidenceHref.slice(1))});
             const link=evidence.querySelector('.period-reference-links a[href^="#report-row-"]');

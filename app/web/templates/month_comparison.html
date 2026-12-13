@@ -5,16 +5,13 @@
 {%- endmacro %}
 {% block content %}
 {% set reports = views | map(attribute="statement") | list %}
-<header class="fn-page-head">
-  <div>
-    <h1>Household month comparison</h1>
-    {% if reports %}<p class="fn-muted">{{ reports[1].month }} compared with {{ reports[0].month }} · frozen statements</p>{% endif %}
-  </div>
-  <a class="close-report-link" href="/statements?month={{ selected_month }}">Current {{ selected_month }} statement</a>
-</header>
+{% set summary = reports[1].month ~ ' compared with ' ~ reports[0].month ~ ' · frozen statements' if reports else '' %}
+{% call page_header('Household month comparison', description=summary) %}
+  <a class="fn-link-finn" href="/statements?month={{ selected_month }}">Current {{ selected_month }} statement</a>
+{% endcall %}
 <div class="period-statement-workspace">
   {% if error %}
-  <section class="close-report-section" role="alert">
+  <section class="fn-state" data-kind="error" role="alert">
     <h2>Comparison unavailable</h2>
     <p>{{ error }}</p>
   </section>
@@ -23,22 +20,22 @@
   {% for field, label in [('income', 'Income'), ('net_money_out', 'Net money out')] %}
   {% set key = field | replace('_', '-') %}
   {% set delta = reports[1].household[field].cents - reports[0].household[field].cents %}
-  <section class="close-report-section" id="compare-{{ key }}" aria-labelledby="compare-{{ key }}-title">
+  <section class="fn-section fn-stack close-report-section" id="compare-{{ key }}" aria-labelledby="compare-{{ key }}-title">
     <div>
       <h2 id="compare-{{ key }}-title">{{ label }}</h2>
-      <strong>{{ '+' if delta > 0 }}{{ exact_money(delta) }} {{ reports[1].home_currency }} · {{ ('more ' if delta > 0 else 'less ') ~ label | lower if delta else 'no change' }}</strong>
+      <strong><span class="fn-money">{{ '+' if delta > 0 }}{{ exact_money(delta, reports[1].home_currency) }}</span> · {{ ('more ' if delta > 0 else 'less ') ~ label | lower if delta else 'no change' }}</strong>
     </div>
     <div class="period-resolution-grid">
       {% for report in reports %}
       <a class="period-total-link" href="{{ frozen_url(report) }}#evidence-{{ key }}" aria-label="{{ report.month }} {{ label }} evidence: {{ report.household[field].cents | money }} {{ report.home_currency }}">
-        <span>{{ report.month }}</span> <strong class="text-decoration-underline">{{ exact_money(report.household[field].cents) }} {{ report.home_currency }}</strong>
+        <span>{{ report.month }}</span> <strong class="fn-money text-decoration-underline">{{ exact_money(report.household[field].cents, report.home_currency) }}</strong>
       </a>
       {% endfor %}
     </div>
   </section>
   {% endfor %}
   </div>
-  <section class="close-report-section" aria-label="Close status by month">
+  <section class="fn-section fn-stack close-report-section" aria-label="Close status by month">
     <h2>Close status</h2>
     {% for view in views %}
     <section aria-labelledby="close-{{ view.statement.month }}">

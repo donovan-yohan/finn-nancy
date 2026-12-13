@@ -1,50 +1,38 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import close_reason %}
+{% from "foundation_macros.html" import close_reason, exact_money, page_header, table_region %}
 {% block title %}Monthly close · Finn Nancy{% endblock %}
 {% block styles %}
 {{ super() }}
 <link rel="stylesheet" href="/static/foundation/close-report.css">
 {% endblock %}
-{% macro exact_money(cents) -%}
-  {%- set formatted = cents | money -%}
-  {%- if formatted | length > 18 -%}
-    {{- formatted | replace(",", ",<wbr>") | safe -}}
-  {%- else -%}
-    {{- formatted -}}
-  {%- endif -%}
-{%- endmacro %}
 {% macro policy_link(account_id, href) -%}
-  <a class="close-report-link" href="{{ href }}" aria-describedby="policy-account-{{ account_id }}">View account policy</a>
+  <a class="fn-link-finn" href="{{ href }}" aria-describedby="policy-account-{{ account_id }}">View account policy</a>
 {%- endmacro %}
 {% block content %}
-<header class="fn-page-head close-hero">
-  <div>
-    <h1>
-      {% if close_state == 'clean_closed' %}{{ selected_month }} closed cleanly
-      {% elif locked %}{{ selected_month }} closed with exceptions
-      {% elif close_state == 'reopened' %}Reopened {{ selected_month }}
-      {% else %}Close {{ selected_month }}{% endif %}
-    </h1>
-    <p><a class="close-report-link" href="/statements?month={{ selected_month }}">View period statement</a></p>
-  </div>
-  <div class="close-hero-tools">
-    {% if close_state == 'open' %}<span class="close-state-pill is-open">Open</span>{% endif %}
-    <form class="close-report-filter" method="get" action="/close">
-      <label for="close-month" class="form-label">Closing month</label>
-      <select class="form-select" id="close-month" name="month" onchange="this.form.submit()">
-        {% for m in months %}
-        <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
-        {% endfor %}
-      </select>
-    </form>
-  </div>
-</header>
-<nav class="close-report-jump" aria-label="Close sections">
-  <a href="#close-action">{{ 'Reopen month' if locked and not read_only else 'Close decision' }}</a>
-  <a href="#close-exceptions">Exceptions</a>
-  <a href="#close-checklist">Checklist</a>
-  <a href="#statement-matrix">Statements by account</a>
-  <a href="#snapshot-history">Close history</a>
+{% set title -%}
+  {% if close_state == 'clean_closed' %}{{ selected_month }} closed cleanly
+  {% elif locked %}{{ selected_month }} closed with exceptions
+  {% elif close_state == 'reopened' %}Reopened {{ selected_month }}
+  {% else %}Close {{ selected_month }}{% endif %}
+{%- endset %}
+{% set report_link %}<a class="fn-link-finn" href="/statements?month={{ selected_month }}">View period statement</a>{% endset %}
+{% call page_header(title | trim, classes='close-hero', description=report_link) %}
+  {% if close_state == 'open' %}<span class="fn-status">Open</span>{% endif %}
+  <form class="fn-field close-report-filter" method="get" action="/close">
+    <label for="close-month" class="form-label">Closing month</label>
+    <select class="form-select" id="close-month" name="month" onchange="this.form.submit()">
+      {% for m in months %}
+      <option value="{{ m }}" {% if m == selected_month %}selected{% endif %}>{{ m }}</option>
+      {% endfor %}
+    </select>
+  </form>
+{% endcall %}
+<nav class="fn-actions close-report-jump" aria-label="Close sections">
+  <a class="fn-link-finn" href="#close-action">{{ 'Reopen month' if locked and not read_only else 'Close decision' }}</a>
+  <a class="fn-link-finn" href="#close-exceptions">Exceptions</a>
+  <a class="fn-link-finn" href="#close-checklist">Checklist</a>
+  <a class="fn-link-finn" href="#statement-matrix">Statements by account</a>
+  <a class="fn-link-finn" href="#snapshot-history">Close history</a>
 </nav>
 
 <div
@@ -53,7 +41,7 @@
   data-snapshot-id="{{ snapshot_reference_id or '' }}"
   data-snapshot-current="{{ 'true' if snapshot_current else 'false' }}"
 >
-  <section class="close-report-section close-truth-card">
+  <section class="fn-section fn-stack close-report-section close-truth-card">
     <div class="close-truth-layout">
       <div>
         {% if locked and current_snapshot %}
@@ -66,7 +54,7 @@
         <h2>Check statement requirements before closing</h2>
         <p class="fn-muted">
           {% if policy_blockers %}
-          Some accounts have no statement policy. Check <a class="close-report-link" href="#statement-matrix">Statements by account</a> before preparing this month.
+          Some accounts have no statement policy. Check <a class="fn-link-finn" href="#statement-matrix">Statements by account</a> before preparing this month.
           {% else %}
           Save this month’s list before you can acknowledge exceptions or close the month.
           {% endif %}
@@ -83,7 +71,7 @@
         <p class="fn-muted">The previous report stays saved. Closing again makes a new report.</p>
         {% endif %}
       </div>
-      <div class="close-truth-metrics" aria-label="Close status summary">
+      <div class="fn-stack close-truth-metrics" aria-label="Close status summary">
         <div>
           <span class="fn-muted">Checklist complete</span>
           <strong>{{ checklist.percent_complete }}%</strong>
@@ -99,31 +87,31 @@
       </div>
     </div>
     {% if close_state == 'closed_with_exceptions' %}
-    <p class="close-report-notice close-truth-warning" role="status">
+    <p class="fn-feedback" data-kind="warning" role="status">
       Acknowledging an item doesn’t resolve it or change the saved report.
     </p>
     {% endif %}
   </section>
 
   {% if notice %}
-  <p class="close-report-notice" role="status">{{ notice }}</p>
+  <p class="fn-feedback" data-kind="notice" role="status">{{ notice }}</p>
   {% endif %}
 
   {% if allowed_actions.prepare %}
-  <section id="close-preparation" tabindex="-1" class="close-report-section close-setup-gate" aria-labelledby="close-preparation-title">
+  <section id="close-preparation" tabindex="-1" class="fn-section fn-stack close-report-section close-setup-gate" aria-labelledby="close-preparation-title">
     <h2 id="close-preparation-title">Statement requirements for {{ selected_month }}</h2>
       <form
         method="post"
         action="{{ allowed_actions.prepare }}"
-        class="close-decision-form"
+        class="fn-editor close-decision-form"
         data-required-submit
       >
         <input type="hidden" name="month" value="{{ selected_month }}">
-        <label>
+        <label class="fn-field">
           <span class="form-label">Your name</span>
           <input class="form-control" type="text" name="actor" autocomplete="name" required>
         </label>
-        <label class="close-form-wide">
+        <label class="fn-field">
           <span class="form-label">Why are you preparing this month?</span>
           <input
             class="form-control"
@@ -133,12 +121,12 @@
             required
           >
         </label>
-        <label class="fn-check close-form-wide">
+        <label class="fn-check">
           <input class="form-check-input" type="checkbox" name="confirm_prepare" value="1" required>
           I understand this saves the statement requirements for {{ selected_month }}.
           Later policy changes won’t update this list.
         </label>
-        <p class="close-submit-requirements close-form-wide" data-form-requirements role="status" aria-live="polite">
+        <p class="fn-feedback" data-kind="hint" data-form-requirements role="status" aria-live="polite">
           Enter your name, a reason, and confirm the statement requirements to continue.
         </p>
         <button class="btn btn-outline-secondary" type="submit" data-submit-control disabled aria-disabled="true">
@@ -148,8 +136,8 @@
   </section>
   {% endif %}
 
-  <section class="close-report-section" id="close-exceptions" aria-labelledby="close-exceptions-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" id="close-exceptions" aria-labelledby="close-exceptions-title">
+    <div class="fn-section-head">
       <div>
         <h2 id="close-exceptions-title">
           {{ exception_count }} unresolved item{{ '' if exception_count == 1 else 's' }}
@@ -171,11 +159,11 @@
       {% set policy_account = policy_blockers.get(item.subject_id) if item.exception_type == 'missing_statement' else none %}
       <article
         id="close-exception-{{ exception_id or loop.index }}"
-        class="close-exception exception-{{ item.exception_type | replace('_', '-') }}"
+        class="fn-section fn-stack close-exception exception-{{ item.exception_type | replace('_', '-') }}"
         data-exception-class="{{ item.exception_type }}"
         data-exception-id="{{ exception_id or 'pending' }}"
       >
-        <div class="close-exception-head">
+        <div class="fn-section-head">
           <div>
             <p class="close-report-label">{{ item.exception_type | replace('_', ' ') }}</p>
             <h3{% if policy_account %} id="policy-account-{{ policy_account }}" tabindex="-1"{% endif %}>{{ close_reason(item) }}</h3>
@@ -184,18 +172,18 @@
             {% endif %}
           </div>
           {% if item.get('is_acknowledged') %}
-          <span class="close-exception-status is-acknowledged">acknowledged · unresolved</span>
+          <span class="fn-status">acknowledged · unresolved</span>
           {% else %}
-          <span class="close-exception-status">unresolved</span>
+          <span class="fn-status">unresolved</span>
           {% endif %}
         </div>
-        <dl class="close-exception-meta">
+        <dl class="fn-definition">
           <div>
             <dt>Subject</dt>
             <dd>{{ item.subject_kind | replace('_', ' ') }}{% if item.subject_id %} · {{ item.subject_id }}{% endif %}</dd>
           </div>
           {% if item.amount_cents %}
-          <div>
+          <div class="fn-money">
             <dt>Amount</dt>
             <dd>{{ exact_money(item.amount_cents) }}</dd>
           </div>
@@ -219,7 +207,7 @@
             <span>Statement closing period missing</span>
             {% endif %}
             {% if item.evidence_href %}
-            <a class="close-report-link" href="{{ item.evidence_href }}">{{ item.evidence_label or ('View details' if locked else 'Resolve before close') }}</a>
+            <a class="fn-link-finn" href="{{ item.evidence_href }}">{{ item.evidence_label or ('View details' if locked else 'Resolve before close') }}</a>
             {% endif %}
           {% endif %}
           {% if locked %}
@@ -229,7 +217,7 @@
 
         {% if item.allowed_actions.acknowledge %}
         <form
-          class="close-ack-form"
+          class="fn-editor close-ack-form"
           method="post"
           action="{{ item.allowed_actions.acknowledge }}"
           data-required-submit
@@ -240,26 +228,26 @@
             name="operation_key"
             value="{% if locked %}close:web:ack:{{ exception_id }}{% else %}close:web:preclose-ack:{{ item.get('exception_token') }}{% endif %}:{{ selected_month }}:{{ operation_nonce }}"
           >
-          <p class="close-ack-warning">
+          <p class="fn-feedback" data-kind="warning">
             {% if locked %}
             Acknowledgement records review only. This item will still be unresolved.
             {% else %}
               Acknowledge this item before closing if you can’t resolve it. It will stay on the report.
             {% endif %}
           </p>
-          <label>
+          <label class="fn-field">
             <span class="form-label">Your name</span>
             <input class="form-control" type="text" name="actor" autocomplete="name" required>
           </label>
-          <label>
+          <label class="fn-field">
             <span class="form-label">Why can this remain open?</span>
             <input class="form-control" type="text" name="reason" required>
           </label>
-          <label>
+          <label class="fn-field">
             <span class="form-label">What evidence did you review?</span>
             <input class="form-control" type="text" name="evidence_note" required>
           </label>
-          <label class="fn-check close-form-wide">
+          <label class="fn-check">
             <input class="form-check-input"
               type="checkbox"
               name="confirm_acknowledgement"
@@ -268,7 +256,7 @@
             >
             I understand this records acknowledgement without resolving the exception.
           </label>
-          <p class="close-submit-requirements close-form-wide" data-form-requirements role="status" aria-live="polite">
+          <p class="fn-feedback" data-kind="hint" data-form-requirements role="status" aria-live="polite">
             Enter your name, a reason and the evidence you reviewed, then confirm.
           </p>
           <button class="btn btn-outline-secondary" type="submit" data-submit-control disabled aria-disabled="true">
@@ -278,7 +266,7 @@
         {% elif item.get('is_acknowledged') %}
         <div
           id="close-acknowledgement-{{ item.get('acknowledgement_id') }}"
-          class="close-ack-receipt"
+          class="fn-feedback close-ack-receipt" data-kind="notice"
           role="status"
         >
           <strong>Acknowledged by {{ item.get('acknowledgement_actor') }}</strong>
@@ -292,7 +280,7 @@
         <details class="fn-disclosure close-withdrawal-panel">
           <summary>Withdraw this acknowledgement</summary>
           <form
-            class="close-ack-form"
+            class="fn-editor close-ack-form"
             method="post"
             action="{{ item.allowed_actions.withdraw }}"
             data-required-submit
@@ -303,22 +291,22 @@
               name="operation_key"
               value="{% if locked %}close:web:ack-withdrawal{% else %}close:web:preclose-ack-withdrawal{% endif %}:{{ item.get('acknowledgement_id') }}:{{ selected_month }}:{{ operation_nonce }}"
             >
-            <p class="close-ack-warning">
+            <p class="fn-feedback" data-kind="warning">
               Withdrawal is logged. It removes the acknowledgement but leaves the item unresolved.
             </p>
-            <label>
+            <label class="fn-field">
               <span class="form-label">Your name</span>
               <input class="form-control" type="text" name="actor" autocomplete="name" required>
             </label>
-            <label>
+            <label class="fn-field">
               <span class="form-label">Why are you withdrawing it?</span>
               <input class="form-control" type="text" name="reason" required>
             </label>
-            <label>
+            <label class="fn-field">
               <span class="form-label">What evidence changed?</span>
               <input class="form-control" type="text" name="evidence_note" required>
             </label>
-            <label class="fn-check close-form-wide">
+            <label class="fn-check">
               <input class="form-check-input"
                 type="checkbox"
                 name="confirm_withdrawal"
@@ -327,7 +315,7 @@
               >
               I understand this appends a withdrawal and the exception remains unresolved.
             </label>
-            <p class="close-submit-requirements close-form-wide" data-form-requirements role="status" aria-live="polite">
+            <p class="fn-feedback" data-kind="hint" data-form-requirements role="status" aria-live="polite">
               Enter your name, a reason and what changed, then confirm.
             </p>
             <button class="btn btn-outline-secondary" type="submit" data-submit-control disabled aria-disabled="true">
@@ -344,8 +332,8 @@
   </section>
 
   {% if locked_assertions %}
-  <section class="close-report-section" aria-labelledby="locked-assertions-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" aria-labelledby="locked-assertions-title">
+    <div class="fn-section-head">
       <div>
         <p class="close-report-label">Live locked-period findings</p>
         <h2 id="locked-assertions-title">
@@ -364,43 +352,43 @@
       {% set gap = review.check.status == 'tie' %}
       {% set finding = 'evidence_gap' if gap else 'unexplained_balance_delta' %}
       <article
-        class="close-exception exception-{{ finding | replace('_', '-') }}"
+        class="fn-section fn-stack close-exception exception-{{ finding | replace('_', '-') }}"
         data-exception-class="{{ finding }}"
         data-assertion-account-id="{{ item.account_id }}"
         data-assertion-asof-date="{{ item.posted_on }}"
       >
-        <div class="close-exception-head">
+        <div class="fn-section-head">
           <div>
             <p class="close-report-label">{{ item.source_label }}</p>
             <h3>{{ item.title }}</h3>
             <p class="fn-muted close-exception-descriptor">{{ item.detail }}</p>
           </div>
-          <span class="close-exception-status">{{ 'evidence gap' if gap else 'live difference' }}</span>
+          <span class="fn-status">{{ 'evidence gap' if gap else 'live difference' }}</span>
         </div>
-        <dl class="close-exception-meta">
+        <dl class="fn-definition">
           <div>
             <dt>Assertion date</dt>
             <dd>{{ item.posted_on }}</dd>
           </div>
-          <div>
+          <div class="fn-money">
             <dt>Ledger delta</dt>
             <dd>{{ exact_money(item.amount_cents) }}</dd>
           </div>
           {% if not review.blocked_by %}
-          <div>
+          <div class="fn-money">
             <dt>Adjustment to book</dt>
             <dd>{{ exact_money(review.projected_amount_cents) }}</dd>
           </div>
           {% endif %}
         </dl>
-        <a class="close-report-link" href="{{ '/review/statement/' ~ review.check.source_document_id if review.statement_evidence else item.href }}">Review balance evidence</a>
+        <a class="fn-link-finn" href="{{ '/review/statement/' ~ review.check.source_document_id if review.statement_evidence else item.href }}">Review balance evidence</a>
         {% if not gap and review.blocked_by == 'statement_evidence_changed' %}
         <p>The current statement no longer supports this balance.</p>
         {% elif not gap and review.blocked_by == 'unproven_credit_sign' %}
         <p>Check whether this card balance is an amount owed or a credit.</p>
         {% elif not read_only and not review.blocked_by %}
         <form
-          class="close-ack-form close-adjust-form"
+          class="fn-editor close-ack-form close-adjust-form"
           method="post"
           action="/close/assertion/adjust"
           data-required-submit
@@ -415,20 +403,20 @@
             name="operation_key"
             value="close:web:assertion-adjust:{{ item.account_id }}:{{ item.posted_on }}:{{ operation_nonce }}"
           >
-          <p class="close-ack-warning">
+          <p class="fn-feedback" data-kind="warning">
             This audited override reopens the month before booking the
             reconciliation adjustment. Snapshot #{{ current_snapshot_id }}
             remains immutable and becomes historical.
           </p>
-          <label>
+          <label class="fn-field">
             <span class="form-label">Your name</span>
             <input class="form-control" type="text" name="actor" autocomplete="name" required>
           </label>
-          <label class="close-form-wide">
+          <label class="fn-field">
             <span class="form-label">Why is this override necessary?</span>
             <input class="form-control" type="text" name="reason" required>
           </label>
-          <label class="fn-check close-form-wide">
+          <label class="fn-check">
             <input class="form-check-input"
               type="checkbox"
               name="confirm_adjustment"
@@ -443,7 +431,7 @@
             {% endif %}
             against the asserted balance.
           </label>
-          <p class="close-submit-requirements close-form-wide" data-form-requirements role="status" aria-live="polite">
+          <p class="fn-feedback" data-kind="hint" data-form-requirements role="status" aria-live="polite">
             Enter your name, an override reason, and confirm the adjustment.
           </p>
           <button class="btn btn-outline-secondary" type="submit" data-submit-control disabled aria-disabled="true">
@@ -457,8 +445,8 @@
   </section>
   {% endif %}
 
-  <section class="close-report-section" id="close-checklist" aria-labelledby="close-checklist-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" id="close-checklist" aria-labelledby="close-checklist-title">
+    <div class="fn-section-head">
       <div>
         <p class="close-report-label">{{ checklist.complete_count }} of {{ checklist.total }} complete</p>
         <h2 id="close-checklist-title">Checklist · {{ checklist.percent_complete }}% complete</h2>
@@ -485,25 +473,28 @@
     </div>
   </section>
 
-  <section class="close-report-section" id="statement-matrix" tabindex="-1" aria-labelledby="statement-matrix-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" id="statement-matrix" tabindex="-1" aria-labelledby="statement-matrix-title">
+    <div class="fn-section-head">
       <h2 id="statement-matrix-title">Statements by account</h2>
+      {% if statement_setup_required %}
+      <span class="close-report-meta">Requirements not yet saved</span>
+      {% endif %}
       {% if statement_blocker_count %}
       <span class="close-report-meta">{{ statement_blocker_count }} unresolved</span>
-      {% else %}
+      {% elif not statement_setup_required %}
       <span class="close-report-meta">complete</span>
       {% endif %}
     </div>
     {% if statement_setup_required and not read_only %}
-    <div class="close-prepare-form">
-      <a class="close-report-link" href="{{ '#close-action' if locked else '#close-preparation' }}">{{ 'Reopen to set requirements' if locked else 'Set statement requirements' }}</a>
+    <div class="fn-actions">
+      <a class="fn-link-finn" href="{{ '#close-action' if locked else '#close-preparation' }}">{{ 'Reopen to set requirements' if locked else 'Set statement requirements' }}</a>
       {% if locked %}
       <span class="fn-muted">Reopen before changing statement expectations.</span>
       {% endif %}
     </div>
     {% endif %}
-    <div class="table-wrap close-statement-wrap">
-      <table class="table close-statement-table">
+    {% call table_region('Statements by account for ' ~ selected_month, mode='stack') %}
+      <table class="table">
         <caption class="visually-hidden">Account statement requirements, status and evidence for {{ selected_month }}</caption>
         <thead>
           <tr>
@@ -536,11 +527,11 @@
               {% elif row.allowed_actions.waive %}
               <details class="fn-disclosure close-waiver-editor">
                 <summary>Waive statement requirement</summary>
-              <form method="post" action="{{ row.allowed_actions.waive }}" class="close-row-form">
+              <form method="post" action="{{ row.allowed_actions.waive }}" class="fn-editor close-row-form">
                 <input type="hidden" name="month" value="{{ selected_month }}">
-                <label><span class="form-label">Your name</span><input class="form-control" name="actor" placeholder="your name" required
+                <label class="fn-field"><span class="form-label">Your name</span><input class="form-control" name="actor" placeholder="your name" required
                        aria-label="Waiver actor for {{ row.account_name }}"></label>
-                <label><span class="form-label">Why no statement will be issued</span><input class="form-control" name="reason" placeholder="why no statement will be issued" required
+                <label class="fn-field"><span class="form-label">Why no statement will be issued</span><input class="form-control" name="reason" placeholder="why no statement will be issued" required
                        aria-label="Waiver reason for {{ row.account_name }}"></label>
                 <button class="btn btn-outline-secondary" type="submit">Waive</button>
               </form>
@@ -548,17 +539,19 @@
               {% elif row.allowed_actions.restore %}
               <details class="fn-disclosure close-waiver-editor">
                 <summary>Restore statement requirement</summary>
-              <form method="post" action="{{ row.allowed_actions.restore }}" class="close-row-form">
+              <form method="post" action="{{ row.allowed_actions.restore }}" class="fn-editor close-row-form">
                 <input type="hidden" name="month" value="{{ selected_month }}">
-                <label><span class="form-label">Your name</span><input class="form-control" name="actor" placeholder="your name" required
+                <label class="fn-field"><span class="form-label">Your name</span><input class="form-control" name="actor" placeholder="your name" required
                        aria-label="Waiver restore actor for {{ row.account_name }}"></label>
-                <label><span class="form-label">Why the statement is required again</span><input class="form-control" name="reason" placeholder="why the statement is required again" required
+                <label class="fn-field"><span class="form-label">Why the statement is required again</span><input class="form-control" name="reason" placeholder="why the statement is required again" required
                        aria-label="Waiver restore reason for {{ row.account_name }}"></label>
                 <button class="btn btn-outline-secondary" type="submit">Restore</button>
               </form>
               </details>
               {% elif row.requirement_state == 'required' and row.lifecycle_state != 'reconciled' %}
-              <a class="close-report-link" href="/recon?month={{ selected_month }}">Reconcile</a>
+              <a class="fn-link-finn" href="/recon?month={{ selected_month }}">Reconcile</a>
+              {% elif not row.materialized %}
+              <span class="fn-muted">{{ 'No statement required' if row.requirement_state == 'exempt' else 'Requirement not saved' }}</span>
               {% else %}
               <span class="fn-muted">No action needed</span>
               {% endif %}
@@ -567,14 +560,14 @@
           {% endfor %}
         </tbody>
       </table>
-    </div>
+    {% endcall %}
   </section>
 
-  <section id="close-action" class="close-report-section close-action-card" aria-labelledby="close-action-title">
+  <section id="close-action" class="fn-section fn-stack close-report-section close-action-card" aria-labelledby="close-action-title">
     {% if read_only %}
     <h2 id="close-action-title">Close is read-only</h2>
     {% elif locked %}
-    <div class="close-report-section-head">
+    <div class="fn-section-head">
       <div>
         <p class="close-report-label">Locked period</p>
         <h2 id="close-action-title">
@@ -584,7 +577,7 @@
     </div>
     <p class="fn-muted">Reopening lets you edit the month.{% if current_snapshot %} Report #{{ current_snapshot.snapshot_id }} stays saved.{% endif %} Closing again makes a new report.</p>
     <form
-      class="close-decision-form"
+      class="fn-editor close-decision-form"
       method="post"
       action="{{ allowed_actions.reopen }}"
       data-required-submit
@@ -595,37 +588,37 @@
         name="operation_key"
         value="close:web:reopen:{{ selected_month }}:{{ operation_nonce }}"
       >
-      <label>
+      <label class="fn-field">
         <span class="form-label">Your name</span>
         <input class="form-control" type="text" name="actor" autocomplete="name" required>
       </label>
-      <label class="close-form-wide">
+      <label class="fn-field">
         <span class="form-label">Why are you reopening this month?</span>
         <input class="form-control" type="text" name="reason" required>
       </label>
-      <label class="close-form-wide">
+      <label class="fn-field">
         <span class="form-label">Evidence note <em class="fn-muted">(optional)</em></span>
         <input class="form-control" type="text" name="evidence_note">
       </label>
-      <label class="fn-check close-form-wide">
+      <label class="fn-check">
         <input class="form-check-input" type="checkbox" name="confirm_reopen" value="1" required>
         I understand this unlocks the month for edits{% if current_snapshot %} and makes the current report historical{% endif %}.
       </label>
-      <p class="close-submit-requirements close-form-wide" data-form-requirements role="status" aria-live="polite">
+      <p class="fn-feedback" data-kind="hint" data-form-requirements role="status" aria-live="polite">
         Enter your name, a reason, and confirm the reopen to continue.
       </p>
-      <button class="btn btn-primary" type="submit" data-submit-control disabled aria-disabled="true">
+      <button class="btn btn-finn" type="submit" data-submit-control disabled aria-disabled="true">
         {{ 'Reopen to resolve' if exception_count else 'Reopen month' }}
       </button>
     </form>
     {% else %}
-    <div class="close-report-section-head">
+    <div class="fn-section-head">
       <h2 id="close-action-title">Close {{ selected_month }}</h2>
     </div>
     {% if statement_setup_required %}
-    <a class="close-report-link" href="#close-preparation">Set statement requirements for {{ selected_month }}</a>
+    <a class="fn-link-finn" href="#close-preparation">Set statement requirements for {{ selected_month }}</a>
     {% elif exception_count and not unacknowledged_exception_count %}
-    <p class="close-report-notice" role="status">
+    <p class="fn-feedback" data-kind="warning" role="status">
       {{ exception_count }} unresolved item{{ '' if exception_count == 1 else 's' }} will remain on the saved report.
     </p>
     {% endif %}
@@ -639,7 +632,7 @@
       {%- endif -%}
     {%- endset %}
     <form
-      class="close-decision-form"
+      class="fn-editor close-decision-form"
       method="post"
       action="/close/signoff"
       data-required-submit
@@ -652,11 +645,11 @@
         name="operation_key"
         value="close:web:signoff:{{ selected_month }}:{{ operation_nonce }}"
       >
-      <label>
+      <label class="fn-field">
         <span class="form-label">Your name</span>
         <input class="form-control" type="text" name="actor" autocomplete="name" required>
       </label>
-      <label class="close-form-wide">
+      <label class="fn-field">
         <span class="form-label">Close reason</span>
         <input
           class="form-control"
@@ -666,38 +659,38 @@
           required
         >
       </label>
-      <label class="fn-check close-form-wide">
+      <label class="fn-check">
         <input class="form-check-input" type="checkbox" name="confirm_close" value="1" required>
         I reviewed the evidence. Closing locks the month and saves a report that can’t be changed.
       </label>
-      <p class="close-submit-requirements close-form-wide" data-form-requirements role="status" aria-live="polite">
+      <p class="fn-feedback" data-kind="hint" data-form-requirements role="status" aria-live="polite">
         {{ blocked_reason or 'Enter your name, a close reason and confirm to continue.' }}
       </p>
-      <button class="btn btn-primary" type="submit" data-submit-control disabled aria-disabled="true">
+      <button class="btn btn-finn" type="submit" data-submit-control disabled aria-disabled="true">
         {{ 'Close cleanly' if exception_count == 0 else 'Close with exceptions' }}
       </button>
     </form>
     {% endif %}
     <noscript>
-      <p class="close-report-notice">JavaScript is required to verify the close confirmation fields.</p>
+      <p class="fn-feedback" data-kind="notice">JavaScript is required to verify the close confirmation fields.</p>
     </noscript>
   </section>
 
   {% if locked and current_snapshot %}
   {% set report = summary.get('summary', summary) %}
   <section
-    class="close-report-section"
+    class="fn-section fn-stack close-report-section"
     aria-labelledby="close-report-title"
     data-snapshot-id="{{ current_snapshot.snapshot_id }}"
     data-snapshot-current="true"
     id="close-current-report-{{ current_snapshot.snapshot_id }}"
   >
-    <div class="close-report-section-head">
+    <div class="fn-section-head">
       <div>
         <p class="close-report-label">Current saved report</p>
         <h2 id="close-report-title">Snapshot #{{ current_snapshot.snapshot_id }}</h2>
       </div>
-      <span class="close-state-pill is-{{ current_snapshot.close_state | replace('_', '-') }}">
+      <span class="fn-status is-{{ current_snapshot.close_state | replace('_', '-') }}">
         {{ current_snapshot.close_state | replace('_', ' ') }}
       </span>
     </div>
@@ -708,50 +701,50 @@
     <div class="close-report-summary close-report-stats">
       <article class="close-report-stat">
         <p class="close-report-label">Coverage</p>
-        <p class="close-report-number">{{ report.get('coverage_pct', checklist.coverage_pct) }}%</p>
+        <p class="fn-money close-report-number">{{ report.get('coverage_pct', checklist.coverage_pct) }}%</p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Money out</p>
-        <p class="close-report-number">
+        <p class="fn-money close-report-number">
           {% if report.get('money_out_cents') is not none %}{{ exact_money(report.get('money_out_cents')) }}{% else %}—{% endif %}
         </p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Confirmed category total</p>
-        <p class="close-report-number">
+        <p class="fn-money close-report-number">
           {% if report.get('resolved_expense_cents') is not none %}{{ exact_money(report.get('resolved_expense_cents')) }}{% else %}—{% endif %}
         </p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Not yet confirmed</p>
-        <p class="close-report-number">
+        <p class="fn-money close-report-number">
           {% if report.get('excluded_expense_cents') is not none %}{{ exact_money(report.get('excluded_expense_cents')) }}{% else %}—{% endif %}
         </p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Net delta</p>
-        <p class="close-report-number">
+        <p class="fn-money close-report-number">
           {{ exact_money(report.get('net_delta_cents', 0)) }}
         </p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Unresolved items</p>
-        <p class="close-report-number">{{ current_snapshot.exception_count }}</p>
+        <p class="fn-money close-report-number">{{ current_snapshot.exception_count }}</p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Transactions reviewed</p>
-        <p class="close-report-number">{{ report.get('transactions_reviewed', 0) }}</p>
+        <p class="fn-money close-report-number">{{ report.get('transactions_reviewed', 0) }}</p>
       </article>
       <article class="close-report-stat">
         <p class="close-report-label">Goals funded</p>
-        <p class="close-report-number">{{ report.get('goals_funded_count', 0) }}</p>
+        <p class="fn-money close-report-number">{{ report.get('goals_funded_count', 0) }}</p>
       </article>
     </div>
   </section>
   {% endif %}
 
-  <section class="close-report-section" id="snapshot-history" aria-labelledby="snapshot-history-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" id="snapshot-history" aria-labelledby="snapshot-history-title">
+    <div class="fn-section-head">
       <div>
         <h2 id="snapshot-history-title">Close history</h2>
       </div>
@@ -762,7 +755,7 @@
       {% for row in snapshot_history %}
       <article
         id="close-snapshot-{{ row.snapshot_id }}"
-        class="close-history-item {{ 'is-current' if row.is_current else 'is-historical' }}"
+        class="fn-section close-history-item {{ 'is-current' if row.is_current else 'is-historical' }}"
         data-snapshot-id="{{ row.snapshot_id }}"
         data-snapshot-current="{{ 'true' if row.is_current else 'false' }}"
       >
@@ -774,7 +767,7 @@
           <p class="fn-muted">{{ row.created_at }} · {{ row.created_by }}</p>
         </div>
         <div>
-          <span class="close-state-pill is-{{ row.close_state | replace('_', '-') }}">
+          <span class="fn-status is-{{ row.close_state | replace('_', '-') }}">
             {{ row.close_state | replace('_', ' ') }}
           </span>
           <p class="fn-muted">{{ row.exception_count }} exception{{ '' if row.exception_count == 1 else 's' }}</p>
@@ -791,7 +784,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="fn-muted">
+    <p class="fn-state fn-muted">
       No saved reports for this month.
     </p>
     {% endif %}
@@ -801,7 +794,7 @@
       <summary>Legacy compatibility audit</summary>
       <div class="close-history-list">
         {% for row in audit %}
-        <article class="close-history-item is-historical">
+        <article class="fn-section close-history-item is-historical">
           <div>
             <p class="close-report-label">Legacy event</p>
             <h3>{{ row.entity }}{% if row.entity_id is not none %} #{{ row.entity_id }}{% endif %}</h3>

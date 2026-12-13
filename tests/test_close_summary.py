@@ -312,7 +312,7 @@ def test_closed_month_renders_receipt(app_env):
                          ("Not yet confirmed", "$0.00"), ("Transactions reviewed", "1")):
         assert re.search(
             rf'<p class="close-report-label">{re.escape(label)}</p>\s*'
-            rf'<p class="close-report-number">\s*{re.escape(value)}\s*</p>', report,
+            rf'<p class="fn-money close-report-number">\s*{re.escape(value)}\s*</p>', report,
         ), label
     assert 'data-snapshot-current="true"' in report
     # Reopen control still present; sign-off form gone.

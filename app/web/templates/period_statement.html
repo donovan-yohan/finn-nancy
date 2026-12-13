@@ -1,44 +1,36 @@
 {% extends "foundation_base.html" %}
-{% from "foundation_macros.html" import close_reason %}
+{% from "foundation_macros.html" import close_reason, exact_money, page_header %}
 {% block title %}Period statement · Finn Nancy{% endblock %}
 {% block styles %}
 {{ super() }}
 <link rel="stylesheet" href="/static/foundation/close-report.css">
 {% endblock %}
-{% macro exact_money(cents) -%}
-  {%- set formatted = cents | money -%}
-  {%- if formatted | length > 18 -%}
-    {{- formatted | replace(",", ",<wbr>") | safe -}}
-  {%- else -%}
-    {{- formatted -}}
-  {%- endif -%}
-{%- endmacro %}
 {% macro metric_value(metric, with_currency=false) -%}
   {%- if metric.key in ('opening-liquid-position', 'closing-liquid-position')
          and not statement.accounts | selectattr('liquid_position_included') | list -%}
     No verified cash total
   {%- else -%}
-    {{ exact_money(metric.amount.cents) }}{% if with_currency %} {{ metric.amount.currency }}{% endif %}
+    {{ exact_money(metric.amount.cents, metric.amount.currency if with_currency else '') }}
   {%- endif -%}
 {%- endmacro %}
 {% macro liquid_warning() -%}
-<p class="close-report-notice period-scope-warning">
+<p class="fn-feedback" data-kind="warning">
   {{ statement.liquid_position_exclusions | length }} account{{ '' if statement.liquid_position_exclusions | length == 1 else 's' }} excluded from the cash total.
   {% if statement.liquid_position_exclusions | selectattr('reason', 'equalto', 'missing_stated_as_of_balance') | list %}
   Missing balances aren’t counted as zero.
   {% endif %}
-  <a class="close-report-link" href="#liquid-policy">See excluded accounts</a>
+  <a class="fn-link-finn" href="#liquid-policy">See excluded accounts</a>
 </p>
 {%- endmacro %}
 {% macro close_items(items) -%}
   {% for item in items %}
-  <article class="close-exception" id="close-exception-{{ item.id }}" tabindex="-1">
+  <article class="fn-section fn-stack close-exception" id="close-exception-{{ item.id }}" tabindex="-1">
     <p class="close-report-label">{{ item.exception_type | replace('_', ' ') }} · exception #{{ item.id }}</p>
     <h3>{{ close_reason(item) }}</h3>
     <p>{{ item.subject_kind | replace('_', ' ') }}{% if item.subject_id %} · {{ item.subject_id }}{% endif %}{% if item.amount_cents %} · {{ exact_money(item.amount_cents) }}{% endif %}
       · {{ 'Evidence attached' if item.has_evidence else 'No evidence attached' }}</p>
     {% if item.acknowledgement_id %}
-    <p class="close-ack-receipt" id="close-acknowledgement-{{ item.acknowledgement_id }}" tabindex="-1">
+    <p class="fn-feedback close-ack-receipt" data-kind="notice" id="close-acknowledgement-{{ item.acknowledgement_id }}" tabindex="-1">
       <strong>Acknowledged at close by {{ item.acknowledgement_actor }}</strong>
       <span>{{ item.acknowledgement_reason }}</span>
       <small>Still unresolved at close · acknowledgement #{{ item.acknowledgement_id }}</small>
@@ -48,67 +40,65 @@
   {% endfor %}
 {%- endmacro %}
 {% block content %}
-<header class="fn-page-head period-statement-hero">
-  <div>
-    <h1>Period statement <span class="fn-muted">· {{ selected_month }}</span></h1>
-    {% if statement %}
-    <p class="fn-muted">
-      {% if report_origin == "frozen_snapshot" %}
-      {{ 'Closed report' if statement.close.snapshot_is_current else 'Previous close report' }}
-      {% if statement.close.state == 'closed_with_exceptions' %}with exceptions{% elif statement.close.state == 'clean_closed' %} · no exceptions{% endif %}
-      {% else %}
-      {{ 'Reopened' if statement.close.state == 'reopened' else 'Open report' }} · totals may change
-      {% endif %}
-      {% if not pinned_evidence %}· <a class="close-report-link" href="/close?month={{ selected_month }}">Review close</a>{% endif %}
-    </p>
-    {% if selected_account %}
-    <p class="fn-muted">{{ selected_account.name }} · {{ {
-        'missing_assertion': 'Balance not verified',
-        'assertion_exception': 'Balances don’t match',
-        'semantic_review': 'Transactions need review',
-        'unreconciled': 'Not reconciled',
-        'reconciled': 'Reconciled'
-      }.get(selected_account.reconciliation_state, selected_account.reconciliation_state | replace('_', ' ')) }}.
-      {% if selected_account.asserted_statement_closing_balance is none %}No stated closing balance.{% endif %}
-    </p>
-    {% endif %}
-    {% endif %}
-  </div>
-  <div class="period-statement-controls">
-    {% if pinned_evidence or error_kind == 'pinned_snapshot_unavailable' %}
-    <a class="close-report-link" href="/statements?month={{ selected_month }}">View the current statement</a>
+{% set title %}Period statement <span class="fn-muted">· {{ selected_month }}</span>{% endset %}
+{% set summary %}
+  {% if statement %}
+  <p>
+    {% if report_origin == "frozen_snapshot" %}
+    {{ 'Closed report' if statement.close.snapshot_is_current else 'Previous close report' }}
+    {% if statement.close.state == 'closed_with_exceptions' %}with exceptions{% elif statement.close.state == 'clean_closed' %} · no exceptions{% endif %}
     {% else %}
-    <form class="close-report-filter" method="get" action="/statements">
-      <label for="statement-month" class="form-label">Reporting month</label>
-      <select class="form-select" id="statement-month" name="month" onchange="this.form.submit()">
-        {% for month in months %}
-        <option value="{{ month }}" {% if month == selected_month %}selected{% endif %}>{{ month }}</option>
-        {% endfor %}
-      </select>
-    </form>
+    {{ 'Reopened' if statement.close.state == 'reopened' else 'Open report' }} · totals may change
     {% endif %}
-    {% if statement %}
-    <form class="close-report-filter" method="get" action="{{ request.url.path if pinned_evidence else '/statements' }}">
-      {% if not pinned_evidence %}
-      <input type="hidden" name="month" value="{{ selected_month }}">
-      {% endif %}
-      <label for="statement-account" class="form-label">Statement scope</label>
-      <select class="form-select" id="statement-account" name="account_id" onchange="this.form.submit()">
-        <option value="">Household</option>
-        {% for account in statement.accounts %}
-        <option
-          value="{{ account.account_id }}"
-          {% if selected_account_id == account.account_id %}selected{% endif %}
-        >{{ account.name }}</option>
-        {% endfor %}
-      </select>
-    </form>
+    {% if not pinned_evidence %}· <a class="fn-link-finn" href="/close?month={{ selected_month }}">Review close</a>{% endif %}
+  </p>
+  {% if selected_account %}
+  <p>{{ selected_account.name }} · {{ {
+      'missing_assertion': 'Balance not verified',
+      'assertion_exception': 'Balances don’t match',
+      'semantic_review': 'Transactions need review',
+      'unreconciled': 'Not reconciled',
+      'reconciled': 'Reconciled'
+    }.get(selected_account.reconciliation_state, selected_account.reconciliation_state | replace('_', ' ')) }}.
+    {% if selected_account.asserted_statement_closing_balance is none %}No stated closing balance.{% endif %}
+  </p>
+  {% endif %}
+  {% endif %}
+{% endset %}
+{% call page_header(title, classes='period-statement-hero', description=summary | trim) %}
+  {% if pinned_evidence or error_kind == 'pinned_snapshot_unavailable' %}
+  <a class="fn-link-finn" href="/statements?month={{ selected_month }}">View the current statement</a>
+  {% else %}
+  <form class="fn-field close-report-filter" method="get" action="/statements">
+    <label for="statement-month" class="form-label">Reporting month</label>
+    <select class="form-select" id="statement-month" name="month" onchange="this.form.submit()">
+      {% for month in months %}
+      <option value="{{ month }}" {% if month == selected_month %}selected{% endif %}>{{ month }}</option>
+      {% endfor %}
+    </select>
+  </form>
+  {% endif %}
+  {% if statement %}
+  <form class="fn-field close-report-filter" method="get" action="{{ request.url.path if pinned_evidence else '/statements' }}">
+    {% if not pinned_evidence %}
+    <input type="hidden" name="month" value="{{ selected_month }}">
     {% endif %}
-    {% if not pinned_evidence and error_kind != 'pinned_snapshot_unavailable' %}
-    <a class="close-report-link" href="/statements/account-groups">Account groups</a>
-    {% endif %}
-  </div>
-</header>
+    <label for="statement-account" class="form-label">Statement scope</label>
+    <select class="form-select" id="statement-account" name="account_id" onchange="this.form.submit()">
+      <option value="">Household</option>
+      {% for account in statement.accounts %}
+      <option
+        value="{{ account.account_id }}"
+        {% if selected_account_id == account.account_id %}selected{% endif %}
+      >{{ account.name }}</option>
+      {% endfor %}
+    </select>
+  </form>
+  {% endif %}
+  {% if not pinned_evidence and error_kind != 'pinned_snapshot_unavailable' %}
+  <a class="fn-link-finn" href="/statements/account-groups">Account groups</a>
+  {% endif %}
+{% endcall %}
 
 <div
   class="period-statement-workspace"
@@ -123,7 +113,7 @@
   {% endif %}
 >
   {% if not statement %}
-  <section class="close-report-section period-report-blocked" role="alert">
+  <section class="fn-state close-report-section" data-kind="error" role="alert">
     {% if error_kind == "unsupported_currency" %}
     <h2>Can’t total these currencies</h2>
     <p class="fn-muted">Some records have a missing or invalid currency, or use a currency other than {{ home_currency }}.</p>
@@ -141,23 +131,23 @@
     {% if error_kind in ('snapshot_integrity_error', 'legacy_snapshot_unavailable') %}
     <details class="fn-disclosure"><summary>Report details</summary><p>{{ report_error }}</p></details>
     {% else %}
-    <p class="close-report-notice period-error-detail">{{ report_error }}</p>
+    <p class="fn-feedback" data-kind="error">{{ report_error }}</p>
     {% endif %}
     {% if error_kind != "pinned_snapshot_unavailable" %}
     <div class="fn-actions">
-      <a class="close-report-link" href="/review/import">Import final statement</a>
-      <a class="close-report-link" href="/review?month={{ selected_month }}">Review source evidence</a>
-      <a class="close-report-link" href="/recon?month={{ selected_month }}">Review reconciliation</a>
-      <a class="close-report-link" href="/close?month={{ selected_month }}">Review close</a>
+      <a class="fn-link-finn" href="/review/import">Import final statement</a>
+      <a class="fn-link-finn" href="/review?month={{ selected_month }}">Review source evidence</a>
+      <a class="fn-link-finn" href="/recon?month={{ selected_month }}">Review reconciliation</a>
+      <a class="fn-link-finn" href="/close?month={{ selected_month }}">Review close</a>
     </div>
     {% endif %}
   </section>
   {% else %}
   {% if statement.close.exception_ids or statement.close.acknowledgement_ids %}
-  <p class="close-report-notice period-close-warning" role="status">
+  <p class="fn-feedback" data-kind="warning" role="status">
     {{ statement.close.exception_ids | length }} unresolved close exception{{ '' if statement.close.exception_ids | length == 1 else 's' }}
     · {{ statement.close.acknowledgement_ids | length }} acknowledgement{{ '' if statement.close.acknowledgement_ids | length == 1 else 's' }}.
-    <a class="close-report-link" href="#close-evidence">Review close evidence</a>.
+    <a class="fn-link-finn" href="#close-evidence">Review close evidence</a>.
     Acknowledging an item records the review but leaves it unresolved.
   </p>
   {% endif %}
@@ -174,31 +164,31 @@
       data-line-key="{{ metric.line_key }}"
     >
       <span class="close-report-label">{{ metric.label }}</span>
-      <strong class="close-report-number">{{ metric_value(metric) }}</strong>
+      <strong class="fn-money close-report-number">{{ metric_value(metric) }}</strong>
       <span class="fn-muted">{{ metric.amount.currency }} · view exact evidence</span>
     </a>
     {% endfor %}
   </section>
 
-  <nav class="close-report-jump" aria-label="Statement sections">
-    <a href="#period-totals">Totals</a>
-    <a href="#liquid-policy">Cash total</a>
-    <a href="#exact-evidence">Exact evidence</a>
-    <a href="#report-rows">Contribution rows</a>
+  <nav class="fn-actions close-report-jump" aria-label="Statement sections">
+    <a class="fn-link-finn" href="#period-totals">Totals</a>
+    <a class="fn-link-finn" href="#liquid-policy">Cash total</a>
+    <a class="fn-link-finn" href="#exact-evidence">Exact evidence</a>
+    <a class="fn-link-finn" href="#report-rows">Contribution rows</a>
     {% if not selected_account and not pinned_evidence and statement.close.snapshot_is_current %}
-    <a href="/statements/compare?month={{ selected_month }}">Compare with previous month</a>
+    <a class="fn-link-finn" href="/statements/compare?month={{ selected_month }}">Compare with previous month</a>
     {% endif %}
   </nav>
 
-  <section class="close-report-section period-scope-card" aria-labelledby="period-scope-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section period-scope-card" aria-labelledby="period-scope-title">
+    <div class="fn-section-head">
       <div>
         <h2 id="period-scope-title">{{ selected_account.name if selected_account else 'Household' }} totals</h2>
       </div>
       {% if not selected_account and not pinned_evidence %}
       <div class="fn-actions period-export-actions">
-        <a class="close-report-link" href="/statements/export?month={{ selected_month }}&amp;format=csv">Export CSV</a>
-        <a class="close-report-link" href="/statements/export?month={{ selected_month }}&amp;format=pdf">Export PDF</a>
+        <a class="fn-link-finn" href="/statements/export?month={{ selected_month }}&amp;format=csv">Export CSV</a>
+        <a class="fn-link-finn" href="/statements/export?month={{ selected_month }}&amp;format=pdf">Export PDF</a>
       </div>
       {% endif %}
     </div>
@@ -207,21 +197,21 @@
       {{ selected_account.institution }} · {{ selected_account.account_kind | replace("_", " ") }}
       · {{ selected_account.currency }}.
       For transfers between accounts and confirmed expenses, see the
-      <a class="close-report-link" href="{{ request.url.path if pinned_evidence else '/statements?month=' ~ selected_month }}">household statement</a>.
+      <a class="fn-link-finn" href="{{ request.url.path if pinned_evidence else '/statements?month=' ~ selected_month }}">household statement</a>.
     </p>
     {% endif %}
     {% if statement.close.exception_ids or statement.close.acknowledgement_ids %}
-    <div id="close-evidence"{% if not pinned_evidence %} class="period-reference-links"{% endif %} role="group" tabindex="-1" aria-label="Close evidence">
+    <div id="close-evidence"{% if not pinned_evidence %} class="fn-actions period-reference-links"{% endif %} role="group" tabindex="-1" aria-label="Close evidence">
       {% if pinned_evidence %}
       {{ close_items(pinned_evidence.exceptions) }}
       {% else %}
       {% for exception_id in statement.close.exception_ids %}
-      <a class="close-report-link" href="/close?month={{ selected_month }}#close-exception-{{ exception_id }}">
+      <a class="fn-link-finn" href="/close?month={{ selected_month }}#close-exception-{{ exception_id }}">
         exception #{{ exception_id }}
       </a>
       {% endfor %}
       {% for acknowledgement_id in statement.close.acknowledgement_ids %}
-      <a class="close-report-link" href="/close?month={{ selected_month }}#close-acknowledgement-{{ acknowledgement_id }}">
+      <a class="fn-link-finn" href="/close?month={{ selected_month }}#close-acknowledgement-{{ acknowledgement_id }}">
         acknowledgement #{{ acknowledgement_id }}
       </a>
       {% endfor %}
@@ -244,8 +234,8 @@
   </section>
 
   {% if expense_metrics %}
-  <section class="close-report-section" aria-labelledby="expense-resolution-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" aria-labelledby="expense-resolution-title">
+    <div class="fn-section-head">
       <div>
         <p class="close-report-label">Merchant and category confidence</p>
         <h2 id="expense-resolution-title">Expense resolution</h2>
@@ -265,7 +255,7 @@
         data-line-key="{{ metric.line_key }}"
       >
         <span>{{ metric.label }}</span>
-        <strong>{{ exact_money(metric.amount.cents) }}</strong>
+        <strong class="fn-money">{{ exact_money(metric.amount.cents) }}</strong>
         <span class="fn-muted">{{ metric.amount.currency }} · inspect</span>
       </a>
       {% endfor %}
@@ -280,18 +270,18 @@
         data-line-key="{{ metric.line_key }}"
       >
         <span>{{ metric.label }}</span>
-        <strong>{{ exact_money(metric.amount.cents) }} {{ metric.amount.currency }}</strong>
+        <strong class="fn-money">{{ exact_money(metric.amount.cents, metric.amount.currency) }}</strong>
       </a>
       {% endfor %}
     </div>
     {% else %}
-    <p class="fn-muted period-empty-state">No expense breakdown buckets for this period.</p>
+    <p class="fn-state fn-muted">No expense breakdown buckets for this period.</p>
     {% endif %}
   </section>
   {% endif %}
 
-  <section id="liquid-policy" tabindex="-1" class="close-report-section" aria-labelledby="liquid-policy-title">
-    <div class="close-report-section-head">
+  <section id="liquid-policy" tabindex="-1" class="fn-section fn-stack close-report-section" aria-labelledby="liquid-policy-title">
+    <div class="fn-section-head">
       <h2 id="liquid-policy-title">What’s in the cash total</h2>
       <span class="close-report-meta">{{ statement.accounts | length }} account{{ '' if statement.accounts | length == 1 else 's' }}</span>
     </div>
@@ -328,8 +318,8 @@
     </div>
   </section>
 
-  <section class="close-report-section" id="exact-evidence" aria-labelledby="exact-evidence-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" id="exact-evidence" aria-labelledby="exact-evidence-title">
+    <div class="fn-section-head">
       <div>
         <h2 id="exact-evidence-title">Exact evidence behind every line</h2>
       </div>
@@ -340,32 +330,32 @@
       {% set evidence = metric.amount.evidence %}
       <article
         id="evidence-{{ metric.key }}" tabindex="-1" aria-label="{{ metric.label }} evidence"
-        class="period-evidence-panel"
+        class="fn-section fn-stack period-evidence-panel"
         data-line-key="{{ metric.line_key }}"
       >
-        <div class="period-evidence-head">
+        <div class="fn-section-head period-evidence-head">
           <div>
             <h2>{{ metric.label }}</h2>
           </div>
-          <strong>{{ metric_value(metric, with_currency=true) }}</strong>
+          <strong class="fn-money">{{ metric_value(metric, with_currency=true) }}</strong>
         </div>
         {% if metric.key in ('opening-liquid-position', 'closing-liquid-position') and statement.liquid_position_exclusions %}
         {{ liquid_warning() }}
         {% endif %}
         {% if metric.rows %}
-        <p class="period-reference-links">
+        <p class="fn-actions period-reference-links">
           {% for row in metric.rows %}
-          <a class="close-report-link" href="#report-row-{{ row.row_id }}">{{ row.posted_on }} · {{ row.description }}</a>
+          <a class="fn-link-finn" href="#report-row-{{ row.row_id }}">{{ row.posted_on }} · {{ row.description }}</a>
           {% endfor %}
         </p>
         {% endif %}
         <details class="fn-disclosure period-source-details">
           <summary>Evidence IDs</summary>
-        <dl class="period-evidence-ids">
+        <dl class="fn-definition period-evidence-ids">
           {% if evidence.transaction_ids %}
           <div><dt>Transactions</dt><dd>
             {% for value in evidence.transaction_ids %}
-            {% if pinned_evidence %}#{{ value }}{% else %}<a href="/txn/{{ value }}/edit">#{{ value }}</a>{% endif %}
+            {% if pinned_evidence %}#{{ value }}{% else %}<a class="fn-link-finn" href="/txn/{{ value }}/edit">#{{ value }}</a>{% endif %}
             {% endfor %}
           </dd></div>
           {% endif %}
@@ -378,7 +368,7 @@
           {% if evidence.source_document_ids %}
           <div><dt>Source documents</dt><dd>
             {% for value in evidence.source_document_ids %}
-            <a href="/review/doc/{{ value }}/file" target="_blank" rel="noopener">#{{ value }}</a>
+            <a class="fn-link-finn" href="/review/doc/{{ value }}/file" target="_blank" rel="noopener">#{{ value }}</a>
             {% endfor %}
           </dd></div>
           {% endif %}
@@ -403,7 +393,7 @@
           {% if evidence.category_ids %}
           <div><dt>Categories</dt><dd>
             {% for value in evidence.category_ids %}
-            {% if pinned_evidence %}#{{ value }}{% else %}<a href="/categories#category-{{ value }}">#{{ value }}</a>{% endif %}
+            {% if pinned_evidence %}#{{ value }}{% else %}<a class="fn-link-finn" href="/categories#category-{{ value }}">#{{ value }}</a>{% endif %}
             {% endfor %}
           </dd></div>
           {% endif %}
@@ -416,21 +406,21 @@
           {% if evidence.exception_ids %}
           <div><dt>Close exceptions</dt><dd>
             {% for value in evidence.exception_ids %}
-            <a href="{% if not pinned_evidence %}/close?month={{ selected_month }}{% endif %}#close-exception-{{ value }}">#{{ value }}</a>
+            <a class="fn-link-finn" href="{% if not pinned_evidence %}/close?month={{ selected_month }}{% endif %}#close-exception-{{ value }}">#{{ value }}</a>
             {% endfor %}
           </dd></div>
           {% endif %}
           {% if evidence.acknowledgement_ids %}
           <div><dt>Acknowledgements</dt><dd>
             {% for value in evidence.acknowledgement_ids %}
-            <a href="{% if not pinned_evidence %}/close?month={{ selected_month }}{% endif %}#close-acknowledgement-{{ value }}">#{{ value }}</a>
+            <a class="fn-link-finn" href="{% if not pinned_evidence %}/close?month={{ selected_month }}{% endif %}#close-acknowledgement-{{ value }}">#{{ value }}</a>
             {% endfor %}
           </dd></div>
           {% endif %}
           {% if evidence.close_snapshot_ids %}
           <div><dt>Close snapshots</dt><dd>
             {% for value in evidence.close_snapshot_ids %}
-            <a href="{% if not pinned_evidence %}/close?month={{ selected_month }}{% endif %}#close-snapshot-{{ value }}">#{{ value }}</a>
+            <a class="fn-link-finn" href="{% if not pinned_evidence %}/close?month={{ selected_month }}{% endif %}#close-snapshot-{{ value }}">#{{ value }}</a>
             {% endfor %}
           </dd></div>
           {% endif %}
@@ -453,16 +443,16 @@
               and not evidence.exception_ids
               and not evidence.acknowledgement_ids
               and not evidence.close_snapshot_ids %}
-        <p class="fn-muted">No records contribute to this total.</p>
+        <p class="fn-state fn-muted">No records contribute to this total.</p>
         {% endif %}
-        <a class="close-report-link" href="#total-{{ metric.key }}">Back to {{ metric.label }}</a>
+        <a class="fn-link-finn" href="#total-{{ metric.key }}">Back to {{ metric.label }}</a>
       </article>
       {% endfor %}
     </div>
   </section>
 
-  <section class="close-report-section" id="report-rows" aria-labelledby="report-rows-title">
-    <div class="close-report-section-head">
+  <section class="fn-section fn-stack close-report-section" id="report-rows" aria-labelledby="report-rows-title">
+    <div class="fn-section-head">
       <div>
         <h2 id="report-rows-title">{{ scope_rows | length }} evidence row{{ '' if scope_rows | length == 1 else 's' }}</h2>
       </div>
@@ -473,7 +463,7 @@
       {% for row in scope_rows %}
       <article
         id="report-row-{{ row.row_id }}" tabindex="-1" aria-label="{{ row.description }}"
-        class="period-report-row is-{{ row.resolution_disposition | replace('_', '-') }}"
+        class="fn-section fn-stack period-report-row is-{{ row.resolution_disposition | replace('_', '-') }}"
       >
         <div class="period-report-row-main">
           <div>
@@ -486,26 +476,26 @@
               {{ row.resolution_disposition | replace("_", " ") }}
             </p>
           </div>
-          <strong>
-            {{ exact_money(row.amount_cents) }} {{ statement.home_currency }}
+          <strong class="fn-money">
+            {{ exact_money(row.amount_cents, statement.home_currency) }}
           </strong>
         </div>
-        <div class="period-report-row-links">
+        <div class="fn-actions period-report-row-links">
           {% if pinned_evidence %}
           <span class="close-report-meta">transaction #{{ row.transaction_id }} · category #{{ row.category_id }}</span>
           {% else %}
-          <a class="close-report-link" href="/txn/{{ row.transaction_id }}/edit">transaction #{{ row.transaction_id }}</a>
-          <a class="close-report-link" href="/categories#category-{{ row.category_id }}">category #{{ row.category_id }}</a>
+          <a class="fn-link-finn" href="/txn/{{ row.transaction_id }}/edit">transaction #{{ row.transaction_id }}</a>
+          <a class="fn-link-finn" href="/categories#category-{{ row.category_id }}">category #{{ row.category_id }}</a>
           {% endif %}
           {% for document_id in row.source_document_ids %}
-          <a class="close-report-link" href="/review/doc/{{ document_id }}/file" target="_blank" rel="noopener">
+          <a class="fn-link-finn" href="/review/doc/{{ document_id }}/file" target="_blank" rel="noopener">
             source #{{ document_id }}
           </a>
           {% endfor %}
           {% if row.statement_line_ids %}
           <span class="close-report-meta">statement line{{ 's' if row.statement_line_ids | length != 1 else '' }} {{ row.statement_line_ids | join(", ") }}</span>
           {% endif %}
-          <a class="close-report-link" href="#period-totals">Back to statement totals</a>
+          <a class="fn-link-finn" href="#period-totals">Back to statement totals</a>
           <span class="close-report-meta">split #{{ row.transaction_split_id }}</span>
           <span class="close-report-meta">{{ row.reconciliation_state | replace("_", " ") }}</span>
         </div>
@@ -513,19 +503,19 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="fn-muted period-empty-state">No contributing rows for this selection.</p>
+    <p class="fn-state fn-muted">No contributing rows for this selection.</p>
     {% endif %}
   </section>
 
   {% if not pinned_evidence %}
-  <section class="close-report-section period-next-actions" aria-labelledby="period-next-actions-title">
+  <section class="fn-section fn-stack close-report-section period-next-actions" aria-labelledby="period-next-actions-title">
     <div>
       <h2 id="period-next-actions-title">Continue month-end</h2>
     </div>
     <div class="fn-actions">
-      <a class="close-report-link" href="/review/import">Import statement</a>
-      <a class="close-report-link" href="/recon?month={{ selected_month }}">Continue reconciliation</a>
-      <a class="btn btn-primary" href="/close?month={{ selected_month }}">Review close</a>
+      <a class="fn-link-finn" href="/review/import">Import statement</a>
+      <a class="fn-link-finn" href="/recon?month={{ selected_month }}">Continue reconciliation</a>
+      <a class="btn btn-finn" href="/close?month={{ selected_month }}">Review close</a>
     </div>
   </section>
   {% endif %}

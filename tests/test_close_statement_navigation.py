@@ -17,6 +17,8 @@ from tests.test_budget_phone_browser import _browser
 from tests.test_close_page import _acknowledge_all_preclose, _signoff_data, _waive_required_matrix
 from tests.test_close_policy_handoff import snapshot
 from tests.test_design_close import _client, document, one
+from tests.test_goal_preview_browser import _server
+from tests.test_month_comparison import MONTH, PRIOR, seed_pair
 
 
 @pytest.fixture
@@ -249,7 +251,7 @@ def test_statement_header_and_close_month_in_chromium(statement_site, tmp_path, 
         tab.sample(f'statement-header-{width}')
         assert tab.evaluate('''(() => {
             const title = document.querySelector('#period-scope-title');
-            const header = title.closest('.close-report-section-head');
+            const header = title.closest('.fn-section-head');
             const actions = header.querySelector(':scope > .period-export-actions');
             if (!actions || title.parentElement.nextElementSibling !== actions || getComputedStyle(header).display !== 'flex') return false;
             const a = title.getBoundingClientRect(), b = actions.getBoundingClientRect();
@@ -278,6 +280,24 @@ def test_statement_header_and_close_month_in_chromium(statement_site, tmp_path, 
             return !row.querySelector('a') && row.innerText.includes('Statement closing period missing');
         }})()''')
         tab.sample(f'close-missing-period-{width}')
+        _click(tab, '#statement-matrix .fn-disclosure summary')
+        _visible(tab, '#statement-matrix details[open] input[name=actor]')
+        assert tab.evaluate('''(() => {
+            const table = document.querySelector('#statement-matrix .fn-table-stack > table');
+            const editor = table.querySelector('details[open] form');
+            const headers = [...table.tHead.rows[0].cells].map(cell => cell.textContent);
+            const cells = [...editor.closest('tr').cells];
+            const stacked = innerWidth < 768;
+            return document.documentElement.scrollWidth <= innerWidth && cells.length === 5
+                && cells.every((cell, i) => cell.dataset.label === headers[i]
+                    && getComputedStyle(cell).display === (stacked ? 'block' : 'table-cell')
+                    && (!stacked || getComputedStyle(cell, '::before').content === JSON.stringify(headers[i])))
+                && [...editor.querySelectorAll('input[required],button')].every(control => {
+                    const rect = control.getBoundingClientRect();
+                    return rect.height >= 48 && rect.left >= 0 && rect.right <= innerWidth;
+                });
+        })()''')
+        tab.sample(f'close-matrix-{width}')
         doc, _ = lines['editable']
         _click(tab, f'.close-exception a[href="/review/statement/{doc}#statement-metadata-title"]')
         tab.until(f'''document.querySelector(':target')?.id === 'statement-metadata-title' &&
@@ -313,3 +333,34 @@ def test_statement_header_and_close_month_in_chromium(statement_site, tmp_path, 
         assert not tab.evaluate(f"!!document.querySelector('#line-{lines['legacy'][1]}')")
         _visible(tab, ':target h2')
         tab.sample(f'close-june-line-{width}')
+
+
+@pytest.mark.parametrize('width,theme', [(390, 'dark'), (1440, 'light')])
+def test_comparison_links_to_the_selected_frozen_month_in_chromium(empty_db, monkeypatch, tmp_path, width, theme):
+    from app.config import Settings, get_settings
+
+    monkeypatch.setitem(Settings.model_config, 'env_file', None)
+    monkeypatch.setenv('DB_PATH', empty_db)
+    monkeypatch.setenv('DATA_DIR', str(tmp_path / 'data'))
+    monkeypatch.setenv('STRICT_LOCAL_MODE', 'true')
+    get_settings.cache_clear()
+    pins = seed_pair(empty_db)
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
+        tab.call('Emulation.setEmulatedMedia', features=[{'name': 'prefers-color-scheme', 'value': theme}])
+        tab.call('Page.navigate', url=f'{origin}/statements?month={MONTH}')
+        _click(tab, f'a[href="/statements/compare?month={MONTH}"]')
+        tab.until("document.readyState === 'complete' && !!document.querySelector('#compare-net-money-out')")
+        assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert tab.evaluate("document.querySelector('main h1').innerText") == 'Household month comparison'
+        assert tab.evaluate('''[...document.querySelectorAll('#compare-income a .fn-money')].map(el => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return [el.innerText, range.getClientRects().length, el.closest('a').offsetHeight >= 48];
+        })''') == [['$1.23 CAD', 1, True], ['$5,018.40 CAD', 1, True]]
+        tab.sample(f'comparison-{width}')
+        _click(tab, f'a[href="{pins[PRIOR]}#evidence-income"]')
+        _visible(tab, '#evidence-income strong')
+        assert tab.evaluate('location.pathname + location.hash') == pins[PRIOR] + '#evidence-income'
+        assert tab.evaluate("document.querySelector(':target strong').innerText") == '$1.23 CAD'
+        assert not tab.evaluate("!!document.querySelector('.period-export-actions')")
