@@ -104,7 +104,7 @@ label.fn-field>.form-label { margin-bottom:0; }
 .btn,.form-control,.form-select { min-height:var(--control); font-size:inherit; border-radius:var(--radius); }
 .btn { padding:var(--fn-pad-block) var(--fn-pad-inline); display:inline-flex; align-items:center; justify-content:center; font-weight:500; white-space:normal; min-inline-size:var(--control); max-inline-size:100%; overflow-wrap:anywhere; }
 .btn-danger { --fn-role-ink:var(--danger); --fn-on-role:var(--canvas); }
-.btn-primary,.btn-finn,.btn-nancy,.btn-danger {
+.btn-finn,.btn-nancy,.btn-danger {
   --fn-button-ink:var(--fn-role-ink,var(--finn));
   --fn-button-on:var(--fn-on-role,var(--on-finn));
   --fn-button-hover:var(--fn-button-ink);
@@ -118,13 +118,12 @@ label.fn-field>.form-label { margin-bottom:0; }
 /* Custom properties accept unknown functions. Gate the enhancement before
    Bootstrap substitutes it into background and border declarations. */
 @supports (color:color-mix(in srgb, black, white)) {
-  .btn-primary,.btn-finn,.btn-nancy,.btn-danger {
+  .btn-finn,.btn-nancy,.btn-danger {
     --fn-button-hover:color-mix(in srgb,var(--fn-button-ink) 90%,var(--ink));
     --fn-button-active:color-mix(in srgb,var(--fn-button-ink) 82%,var(--ink));
   }
 }
 .btn-outline-secondary { --bs-btn-color:var(--ink); --bs-btn-border-color:var(--control-line); --bs-btn-hover-bg:var(--hover); --bs-btn-hover-color:var(--ink); --bs-btn-hover-border-color:var(--control-line); --bs-btn-active-bg:var(--hover); --bs-btn-active-color:var(--ink); --bs-btn-active-border-color:var(--control-line); --bs-btn-disabled-color:var(--muted); --bs-btn-disabled-border-color:var(--line); }
-.btn-link { --bs-btn-color:var(--finn); --bs-btn-hover-color:var(--finn); --bs-btn-active-color:var(--finn); }
 .btn-outline-secondary[data-fn-role] { --bs-btn-color:var(--fn-role-ink); --bs-btn-bg:var(--canvas); }
 .btn-outline-danger {
   --bs-btn-color:var(--danger); --bs-btn-border-color:var(--danger);

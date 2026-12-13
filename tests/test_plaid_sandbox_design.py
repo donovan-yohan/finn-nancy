@@ -465,6 +465,12 @@ rows:[...document.querySelectorAll('.sandbox-transaction > summary')].map(row=>(
                             assert abs(cell[edge] - columns["head"][name][edge]) < 1, (width, name, edge, columns)
                 evaluate("document.querySelectorAll('.sandbox-page details').forEach(d=>d.open=true)")
                 assert evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+                if width >= 1100:
+                    assert evaluate("""[...document.querySelectorAll('.sandbox-transaction')].every(row=>{
+                        const left=sel=>row.querySelector(sel).getBoundingClientRect().left;
+                        return Math.abs(left(':scope > dl dt')-left('.sandbox-merchant'))<1 &&
+                            Math.abs(left(':scope > dl dd')-left('.sandbox-account-label'))<1;
+                    })"""), 'Expanded facts must follow the merchant and account columns'
                 assert evaluate("[...document.querySelectorAll('.sandbox-filter-grid input,.sandbox-filter-grid select')].every(n=>n.getBoundingClientRect().height>=44)"), width
                 for theme in ("light", "dark"):
                     evaluate(f"document.documentElement.dataset.theme='{theme}';document.documentElement.dataset.bsTheme='{theme}'")

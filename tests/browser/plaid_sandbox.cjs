@@ -117,7 +117,8 @@ async function designChecks(cdp, base, artifacts) {
       function rgb(value){const n=document.createElement('span');n.style.color=value;document.body.append(n);const c=getComputedStyle(n).color.match(/[\\d.]+/g).slice(0,3).map(Number);n.remove();return c;}
       function luminance(c){return c.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);}
       function ratio(a,b){const x=[luminance(rgb(a)),luminance(rgb(b))].sort((a,b)=>a-b);return (x[1]+.05)/(x[0]+.05);}
-      const canvas=style.getPropertyValue('--bg').trim(),panel=style.getPropertyValue('--panel-2').trim();
+      const canvas=style.getPropertyValue('--canvas').trim(),panel=style.getPropertyValue('--surface').trim();
+      if (!canvas || !panel) throw Error('Missing foundation contrast surface');
       return Object.fromEntries(['--finn','--nancy','--muted'].map(key=>[key,Math.min(ratio(style.getPropertyValue(key).trim(),canvas),ratio(style.getPropertyValue(key).trim(),panel))]));
     })()`);
     for (const [name,value] of Object.entries(contrast)) assert.ok(value>=4.5,`${theme} ${name} contrast ${value}`);
@@ -130,15 +131,17 @@ async function designChecks(cdp, base, artifacts) {
         visible:rows.filter(n=>{const r=n.getBoundingClientRect();return r.top>=0&&r.bottom<760}).length,
         slots:rows.every(n=>['.sandbox-merchant','.sandbox-account-label','.sandbox-date','.sandbox-state','.sandbox-money'].every(s=>n.querySelector(s))),
         repeated:['Imported activity','Bank imports · not booked'].filter(t=>document.body.innerText.includes(t)),
-        targets:[...document.querySelectorAll('button,a,summary,input:not([type=checkbox]),select')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden').filter(n=>{const r=n.getBoundingClientRect();return r.width<43.9||r.height<43.9}).map(n=>[n.tagName,n.textContent.slice(0,40)])
+        targets:[...document.querySelectorAll('.sandbox-page :is(button,a,summary,input:not([type=checkbox]),select,.fn-check),.fn-nav a,[data-theme-select]')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden').filter(n=>{const r=n.getBoundingClientRect();return r.width<47.9||r.height<47.9}).map(n=>[n.tagName,n.textContent.slice(0,40)])
       };})()`);
       assert.equal(geometry.overflow,false,`${theme}/${width} page overflow`);
       assert.equal(geometry.slots,true,'named transaction slots carry factual fields');
       assert.deepEqual(geometry.repeated,[],'remove redundant page narration');
       assert.deepEqual(geometry.targets,[],`${theme}/${width} touch targets`);
-      assert.ok(geometry.heights.every(h=>h>=44&&h<=(width<851?100:64)),`${theme}/${width} row heights ${geometry.heights}`);
-      if(width===390){assert.ok(geometry.first<300,`first mobile row ${geometry.first}`);assert.ok(geometry.visible>=5,`mobile visible rows ${geometry.visible}`);}
-      if(width===1440)assert.ok(geometry.visible>=8,`desktop visible rows ${geometry.visible}`);
+      // The shared shell and 88px minimum in test_plaid_sandbox_design supersede
+      // the old 64px desktop maximum. Narrow phones stack the exact amount.
+      assert.ok(geometry.heights.length===5 && geometry.heights.every(h=>h>=88&&h<=(width<360?144:100)),`${theme}/${width} row heights ${geometry.heights}`);
+      assert.ok(geometry.first < (width===320 ? 540 : 422),`first row at ${width}: ${geometry.first}`);
+      assert.ok(geometry.visible >= (width===320 ? 1 : 4),`visible rows at ${width}: ${geometry.visible}`);
       measures.push({theme,width,contrast,...geometry});
       await cdp.call('Page.bringToFront');
       await cdp.eval("document.querySelector('#sandbox-staged > .sandbox-transaction > summary').focus()");
@@ -168,19 +171,19 @@ async function productPages(cdp, base, artifacts) {
     assert.equal(await cdp.eval('location.pathname'),route,'destination must not redirect');
     assert.equal(await cdp.eval("document.querySelector('h1').textContent"),title);
     await cdp.until("document.querySelector('.sandbox-page').dataset.loaded==='true'");
-    assert.equal(await cdp.eval("document.querySelector('.tabbar [aria-current=page]').textContent.trim()"),title);
+    assert.deepEqual(await cdp.eval("[...document.querySelectorAll('[aria-current=page]')].map(a=>a.textContent.trim())"),[title]);
     assert.equal(await cdp.eval("getComputedStyle(document.querySelector('#sandbox-retry')).display"),'none','hidden retry must not render');
     assert.equal(await cdp.eval("document.querySelectorAll('.sandbox-badge').length"),1);
     assert.equal(await cdp.eval("Boolean(document.querySelector('script[src^=\"https://cdn.plaid.com\"]'))"),false);
-    assert.equal(await cdp.eval("[...document.querySelectorAll('button')].every(b=>b.classList.contains('primary')||b.classList.contains('ghost'))"),true,'use product button primitives');
+    assert.equal(await cdp.eval("[...document.querySelectorAll('.sandbox-page button')].every(b=>b.matches('.btn.btn-finn,.btn.btn-outline-secondary'))"),true,'use shared button primitives');
     for (const width of [390,1440]) {
       await cdp.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<500});
       assert.equal(await cdp.eval('document.documentElement.scrollWidth<=innerWidth'),true,route+' overflow');
-      if(width===390) assert.equal(await cdp.eval("document.querySelector('.sandbox-page .card').getBoundingClientRect().top<200"),true,'mobile chrome must not consume the first screen');
-      assert.equal(await cdp.eval("getComputedStyle(document.querySelector('.tabbar')).gridTemplateColumns.split(' ').length"),4,'four equally sized navigation destinations');
+      if(width===390) assert.equal(await cdp.eval("document.querySelector('.sandbox-page .sandbox-section').getBoundingClientRect().top < innerHeight / 2"),true,'mobile chrome must not consume the first screen');
+      assert.equal(await cdp.eval("document.querySelectorAll('.fn-nav > a').length"),4,'four shared navigation destinations');
       if(route==='/activity' && process.argv.includes('--generated')) assert.equal(await cdp.eval("document.querySelector('[data-staged-row]').getBoundingClientRect().top < innerHeight-100"),true,'mobile activity should show data before a full screen of filters');
       if(width===390 && process.argv.includes('--generated') && (route==='/'||route==='/activity')) assert.equal(await cdp.eval("document.querySelector('.sandbox-wide-amount > .sandbox-money').getBoundingClientRect().width>200"),true,'give extreme cents a full readable line');
-      const undersized = await cdp.eval("[...document.querySelectorAll('button,a,summary,input:not([type=checkbox]),select,.sandbox-check')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden').filter(n=>{const r=n.getBoundingClientRect();return r.height<43.9||r.width<43.9}).map(n=>[n.tagName,n.textContent.slice(0,50),n.getBoundingClientRect().width,n.getBoundingClientRect().height])");
+      const undersized = await cdp.eval("[...document.querySelectorAll('.sandbox-page :is(button,a,summary,input:not([type=checkbox]),select,.fn-check),.fn-nav a')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden').filter(n=>{const r=n.getBoundingClientRect();return r.height<47.9||r.width<47.9}).map(n=>[n.tagName,n.textContent.slice(0,50),n.getBoundingClientRect().width,n.getBoundingClientRect().height])");
       assert.deepEqual(undersized,[],route+' touch targets');
       const shot=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});
       fs.writeFileSync(path.join(artifacts,`product-${title.toLowerCase()}-${width}.png`),Buffer.from(shot.data,'base64'));
@@ -200,7 +203,7 @@ async function generatedProductChecks(cdp, base, artifacts) {
     await cdp.call('Page.navigate',{url:base+route});
     await cdp.until(`location.pathname===${JSON.stringify(route.split('?')[0])} && document.querySelector('.sandbox-page')?.dataset.loaded==='true'`);
   }
-  async function count(expected) {await cdp.until(`document.querySelectorAll('#sandbox-staged [data-staged-row]').length===${expected}`);}
+  async function count(expected) {await cdp.until(`!document.querySelector('#sandbox-staged').hasAttribute('aria-busy') && document.querySelectorAll('#sandbox-staged [data-staged-row]').length===${expected}`);}
   await visit('/connections');
   assert.equal(await cdp.eval("document.querySelector('#setup-details').open"),false);
   assert.ok((await cdp.eval("document.querySelector('#sandbox-attempts').parentElement.querySelector('summary').textContent")).includes('1 uncertain'),'uncertain exchange must remain visible after reload');
@@ -279,8 +282,24 @@ async function generatedProductChecks(cdp, base, artifacts) {
   assert.deepEqual(await cdp.eval(`fetch('/api/sandbox/overview').then(r=>r.json()).then(s=>{const a=s.accounts.find(a=>a.connection_id===${JSON.stringify(mappedConnection)});return [Boolean(a.selected),a.ownership]})`),[true,'shared']);
   // Fast new search must not be overwritten by a slow, older response, even without abort support.
   await visit('/activity'); await count(50);
-  await cdp.eval(`window.originalFetch=window.fetch; window.fetch=async function(input,options){const url=String(input); if(url.includes('/activity?')&&url.includes('q=slow')){await new Promise(r=>setTimeout(r,350));return window.originalFetch(input,{...options,signal:undefined});} return window.originalFetch(input,options);}; const f=document.querySelector('#sandbox-filters');f.elements.q.value='slow';f.requestSubmit();f.elements.q.value='excluded';f.requestSubmit();`);
-  await count(1); await pause(500);
+  await cdp.eval(`window.originalFetch=window.fetch; window.fetch=async function(input,options){
+    if(String(input).includes('q=slow')){
+      await new Promise(resolve=>window.releaseSearch=resolve);
+      const response=await window.originalFetch(input,{...options,signal:undefined});
+      return {ok:response.ok,json:async()=>{const result=await response.json();window.oldRead=true;return result;}};
+    }
+    return window.originalFetch(input,options);
+  };
+  const f=document.querySelector('#sandbox-filters');
+  window.firstResult=document.querySelector('[data-staged-row]');
+  f.elements.q.value='slow';f.requestSubmit();`);
+  assert.ok(await cdp.eval(`!!window.releaseSearch && firstResult.isConnected && firstResult.closest('[inert][aria-busy=true]')!==null &&
+    f.querySelector('[type=submit]').dataset.fnMotion==='pending' && document.querySelectorAll('[data-fn-motion]').length===1`));
+  await cdp.eval("f.elements.q.value='excluded';f.requestSubmit()");
+  await count(1);
+  await cdp.eval('window.releaseSearch()');
+  await cdp.until('window.oldRead===true');
+  assert.equal(await cdp.eval("document.querySelectorAll('[data-fn-motion]').length"),0,'a read never celebrates');
   assert.equal(await cdp.eval("document.querySelectorAll('[data-staged-row]').length"),1);
   assert.equal(await cdp.eval("document.querySelector('[data-staged-row]').textContent.includes('Generated excluded merchant')"),true);
   assert.equal(await cdp.eval("new URL(location.href).searchParams.get('q')"),'excluded');
@@ -320,8 +339,8 @@ async function main() {
     cdp.listeners.push(m=>{if(m.method==='Network.requestWillBeSent' && /^https?:/.test(m.params.request.url) && !m.params.request.url.startsWith(base)) external.push(m.params.request.url); if(m.method==='Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.text);});
     await cdp.call('Page.navigate',{url:base+'/connections'});
     await cdp.until("document.readyState==='complete'");
-    assert.deepEqual(await cdp.eval("[...document.querySelectorAll('.tabbar a')].map(a=>[a.textContent.trim(),new URL(a.href).pathname])"), [['Home','/'],['Activity','/activity'],['Accounts','/accounts'],['Connections','/connections']]);
-    assert.equal(await cdp.eval("document.querySelector('.tabbar [aria-current=page]').textContent.trim()"),'Connections');
+    assert.deepEqual(await cdp.eval("[...document.querySelectorAll('.fn-nav > a')].map(a=>[a.textContent.trim(),new URL(a.href).pathname])"), [['Home','/'],['Activity','/activity'],['Accounts','/accounts'],['Connections','/connections']]);
+    assert.equal(await cdp.eval("document.querySelector('.fn-nav [aria-current=page]').textContent.trim()"),'Connections');
     if(process.argv.includes('--merchant')) await merchantChecks(cdp,base,artifacts);
     if(process.argv.includes('--design')) await designChecks(cdp,base,artifacts);
     if(process.argv.includes('--product')) {await productPages(cdp,base,artifacts); if(generated) await generatedProductChecks(cdp,base,artifacts); assert.deepEqual(errors,[]); assert.deepEqual(external,[]); console.log(JSON.stringify({kind:'rendered product QA; generated isolated server',artifacts,errors,external})); return;}

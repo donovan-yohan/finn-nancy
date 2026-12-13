@@ -275,7 +275,7 @@ def test_redirects_are_not_followed_and_only_local_targets_are_forwarded(tmp_pat
         assert response.headers["cache-control"] == "no-store"
 
 
-@pytest.mark.parametrize("method,path", [("GET", "/connections"), ("HEAD", "/static/plaid-sandbox.css")])
+@pytest.mark.parametrize("method,path", [("GET", "/connections"), ("HEAD", "/static/foundation/banking.css")])
 @pytest.mark.parametrize("supplied_origin", [None, ORIGIN])
 def test_cross_site_top_level_navigation_reaches_unchanged_app(tmp_path, method, path, supplied_origin):
     app, upstream = gateway(tmp_path)
