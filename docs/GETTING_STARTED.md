@@ -62,10 +62,32 @@ curl --fail http://127.0.0.1:8080/version
 
 Stop the foreground server with Ctrl-C. It starts its ingestion worker in-process; do not add a second worker or server against the same ledger. `--read-only` makes database access query-only, but still starts the ordinary server lifespan; it is not a consumer-free restore-inspection command.
 
-## First useful session
+## Open the app on a phone
 
-1. Open Connections and add yourself and any other household members. This stays local; adding a person does not connect a bank.
-2. In Manage, add the accounts you intend to track and configure their statement expectations and opening balances where applicable.
+Skip this section if you use only the computer running Finn Nancy. The web UI has no sign-in screen. Anyone who can reach it can access household records.
+
+1. Keep Finn Nancy on `127.0.0.1:8080`. Put an authenticated HTTPS proxy on the same machine. Restrict access to approved household users and devices on your private network. Do not expose the proxy to the public internet.
+2. Forward the whole site, including WebSocket connections, to `http://127.0.0.1:8080`. Serve it at the root of a dedicated hostname. Preserve the browser's `Origin` header.
+3. Stop the app. Set `PLAID_ORIGIN` in the server environment to the exact HTTPS origin you open on the phone, for example `https://finance.example.invalid`. Replace the example with your private hostname. Include a nonstandard port, but no path or trailing slash.
+4. Restart the same server. Keep `STRICT_LOCAL_MODE=true` and `PLAID_ENABLED=false`. **Even without Plaid**, Activity review and local changes in Connections check the browser origin. Use the configured address for those actions, not the loopback URL.
+5. Before adding records, check that an unauthorized device cannot open the site. On the authorized phone, open **Home** and **More → Setup**. If a save fails, reload and check the current record before retrying. Check the configured origin and proxy settings rather than disabling access controls.
+
+## Choose how to set up your household
+
+On **Home**, choose **Use my agent** or **Set up manually**. **Not now** takes you to spending without changing any records. You can capture a receipt before setup. Return through **More → Setup** and select the period you want to review.
+
+### With your agent
+
+1. Choose an agent you trust with read and write access to the household ledger. Check where its models, tools, memory, and delegated tasks send data.
+2. Have the operator [provision a separate private client](API_CLIENT_ACCESS.md#credential-lifecycle) for each agent. Keep keys out of chat. The agent needs the `fn` CLI or authenticated HTTP access to this installation.
+3. Choose **Copy instructions** and give the text to your agent. Have the agent run `fn api GET /api/help` from its own client. Check for `status_code` 200 and `caller` `api`. Copying the instructions does not connect the agent.
+4. Agree on a month and a goal before allowing the agent to [inspect setup](REMOTE_API.md#guide-or-resume-setup). Ask what’s missing and approve each change separately. If a reply is lost, verify the exact record before doing anything else. Keep device choices and bank authorization with the person involved.
+5. Choose **Check progress** to see the current records. You can switch to manual setup at any time, then ask the agent to check the same month again.
+
+### Manually
+
+1. In **Manage**, add an active account for local transactions. If you want to identify account holders, add yourself and other household members in **Connections**. This does not connect a bank.
+2. Set statement expectations for each account. Add an opening balance only if you know it. Check **Monthly close** for the selected period before preparing its requirements.
 3. Add a manual transaction, or use structured statement import for supported CSV/OFX input. Check the preview and account before confirming.
 4. For receipts and PDF extraction, configure a working model first. Upload originals, check Processing, then review and reconcile staged statement rows.
 5. Review a period statement before attempting a close. Missing statements, ambiguous flow, or unresolved evidence need a decision, not a guessed balance.
