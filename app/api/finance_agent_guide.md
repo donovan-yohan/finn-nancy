@@ -314,6 +314,21 @@ Only the account holder can sign in to the bank and grant access. Keep the
 Link session ID private. If a reply is lost, check the Connections overview.
 It cannot recover a private Link URL. Do not start another session on timeout.
 
+For [automatic staging](../../docs/PLAID_SETUP.md#optional-automatic-staging),
+use the member’s own browser or dedicated client. A verified new bank starts
+on manual sync and binds schedule edits to the client that started Link. Do
+not start Link on the member’s behalf without agreement to that control.
+Read `GET /connections/data/overview` and match the connection and member.
+Check `auto_sync.can_edit` and, to enable, `can_enable`. Submit the member’s
+choice to `POST /connections/data/auto-sync` as JSON: `connection_id`,
+`member_id`, `enabled`, `interval_seconds` from `intervals[].seconds`,
+`expected_revision`, `expected_consent_id` and `expected_access_revision`
+from that schedule’s `revision`, `consent_id` and `access_revision`.
+After any result, even a lost reply, read the same card. Check revision and
+preference separately from `state`, `blocker`, `next_attempt_at` and `outcome`.
+On conflict, review the new state. On 403, return to the initiating client or
+ask the operator about pairing. Never relink or change consent to fix access.
+
 Withdrawing consent stops new requests but does not revoke provider access.
 If the member authorizes both actions, disconnect first while consent is current.
 Send `POST /connections/data/disconnect` for each authorized connection.

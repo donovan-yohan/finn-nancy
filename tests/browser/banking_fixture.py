@@ -35,9 +35,14 @@ def generated_banking(root: Path, origin: str):
     app=create_app()
     service=app.state.banking_service
     mode = {'value': 'ready'}
-    failures = {'read': 0, 'bind': 0, 'sync_not_ready': 0, 'hold_read': False, 'read_waiting': False}
+    failures = {'read': 0, 'bind': 0, 'sync_not_ready': 0, 'sync_failed': 0, 'sync_repair': 0,
+                'hold_read': False, 'read_waiting': False}
+    schedule_posts = 0
     @app.middleware('http')
     async def controlled_response(request, call_next):
+        nonlocal schedule_posts
+        if request.method == 'POST' and request.url.path == '/connections/data/auto-sync':
+            schedule_posts += 1
         if request.method == 'GET' and request.url.path == '/connections':
             if failures['hold_read']:
                 failures['read_waiting'] = True
@@ -54,6 +59,8 @@ def generated_banking(root: Path, origin: str):
     service.enabled = lambda: mode['value'] not in {'disabled', 'local_only'}
     service.strict_local = lambda: mode['value'] in {'strict_local', 'local_only'}
     service.read_only = lambda: mode['value'] == 'read_only'
+    service.auto_sync_enabled = lambda: mode['value'] != 'server_off'
+    service.sync_interval_seconds = 3600
     links={}
     dispatched=[]
     def provider(request):
@@ -79,10 +86,17 @@ def generated_banking(root: Path, origin: str):
             return httpx.Response(200,json={'access_token':f"generated-access-{link['index']}", 'item_id':f"generated-item-{link['index']}"})
         index=int(body['access_token'].rsplit('-',1)[1])
         if request.url.path=='/accounts/get':
-            return httpx.Response(200,json={'accounts':[{'account_id':f'generated-account-{index}',
-                'name':'Generated joint chequing','type':'depository','subtype':'checking','balances':{'iso_currency_code':'CAD'}}]})
+            accounts = [{'account_id':f'generated-account-{index}', 'name':'Generated joint chequing',
+                         'type':'depository','subtype':'checking','balances':{'iso_currency_code':'CAD'}}]
+            if index == 2:
+                accounts.append({**accounts[0], 'account_id':'generated-other', 'name':'Generated savings', 'subtype':'savings'})
+            return httpx.Response(200, json={'accounts':accounts})
         if request.url.path=='/transactions/sync':
             assert body.get('options') == {'include_original_description': True}
+            for phase, code in [('sync_failed', 'RATE_LIMIT_EXCEEDED'), ('sync_repair', 'ITEM_LOGIN_REQUIRED')]:
+                if failures[phase]:
+                    failures[phase] -= 1
+                    return httpx.Response(400, json={'error_code':code, 'error_message':'BrowserPrivateFailureCanary'})
             if failures['sync_not_ready']:
                 failures['sync_not_ready'] -= 1
                 assert 'cursor' not in body
@@ -111,12 +125,16 @@ def generated_banking(root: Path, origin: str):
             return {'members':conn.execute('SELECT COUNT(*) FROM household_members WHERE is_active=1').fetchone()[0],
                 'people': [dict(row) for row in conn.execute('SELECT id,name FROM household_members WHERE is_active=1 ORDER BY id')],
                 'bindings': [dict(row) for row in conn.execute('SELECT account_id,included,ownership,owner_member_id,role,revision FROM v_bank_bindings ORDER BY bank_account_id')],
+                'consents':conn.execute('SELECT COUNT(*) FROM bank_consents').fetchone()[0],
+                'windows':conn.execute('SELECT COUNT(*) FROM bank_windows').fetchone()[0],
+                'schedule_posts':schedule_posts,
+                'schedules':[dict(row) for row in conn.execute('SELECT connection_id,enabled,interval_seconds,revision FROM bank_sync_schedules ORDER BY connection_id')],
                 'transactions':conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0],
                 'associations':conn.execute('SELECT COUNT(*) FROM bank_associations').fetchone()[0],
                 'dispatched':dispatched,'failures':dict(failures),'fixture_only':True}
     @app.post('/__banking_fixture/failure/{phase}')
     def failure(phase: str):
-        if phase in {'read', 'bind', 'sync_not_ready'}:
+        if phase in {'read', 'bind', 'sync_not_ready', 'sync_failed', 'sync_repair'}:
             failures[phase] += 1
         elif phase == 'hold_read':
             failures['hold_read'] = True
@@ -127,7 +145,7 @@ def generated_banking(root: Path, origin: str):
         return {'phase': phase, 'fixture_only': True}
     @app.post('/__banking_fixture/setup/{state}')
     def setup(state: str):
-        if state not in {'ready', 'disabled', 'strict_local', 'read_only', 'unconfigured', 'local_only'}:
+        if state not in {'ready', 'disabled', 'strict_local', 'read_only', 'unconfigured', 'local_only', 'server_off'}:
             raise HTTPException(400, 'Unknown generated setup state')
         mode['value'] = state
         service.credentials_file = None if state in {'unconfigured', 'local_only'} else credential

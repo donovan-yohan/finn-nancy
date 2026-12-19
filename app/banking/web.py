@@ -1,6 +1,7 @@
 """Trusted household browser UI; no access/public token is accepted from a browser."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 import secrets
@@ -10,7 +11,7 @@ import time
 from typing import Literal
 
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -58,6 +59,15 @@ class Binding(StrictBody):
 class Connection(StrictBody):
     connection_id: int
 
+class AutoSyncPreference(StrictBody):
+    connection_id: PositiveId
+    member_id: PositiveId
+    enabled: bool
+    interval_seconds: int = Field(ge=900, le=86400)
+    expected_revision: int = Field(ge=0, lt=2**63)
+    expected_access_revision: int = Field(ge=0, lt=2**63)
+    expected_consent_id: PositiveId | None
+
 class Decision(StrictBody):
     fingerprint: str = Field(min_length=64,max_length=64)
     operation_key: str = Field(min_length=1,max_length=180)
@@ -89,6 +99,23 @@ def build_router(service, mailbox=None):
     sessions={}
     lock=threading.Lock()
     cookie='fn_banking_session'
+
+    def schedule_client(request: Request, response: Response | None = None):
+        """The CSRF session can expire independently of the client's editing grant."""
+        if is_api_request(request):
+            binding = api_session_binding(request)
+        else:
+            secure = service.origin.startswith('https://')
+            name = '__Host-fn-bank-client' if secure else 'fn-bank-client'
+            value = request.cookies.get(name, '')
+            if not re.fullmatch('[a-f0-9]{64}', value):
+                if response is None:
+                    raise HTTPException(403, 'schedule_access_required')
+                value = secrets.token_hex(32)
+                response.set_cookie(name, value, httponly=True, secure=secure, samesite='lax',
+                                    max_age=365 * 24 * 60 * 60, path='/')
+            binding = 'browser:' + value
+        return hashlib.sha256(('schedule-client:' + binding).encode()).hexdigest()
 
     def ensure_session(request, response):
         if is_api_request(request):
@@ -153,6 +180,8 @@ def build_router(service, mailbox=None):
             return call()
         except (BankingError,repo_period_policy.PeriodPolicyError) as exc:
             # BankingError holds only internal codes; policy errors contain only local dates.
+            if str(exc) == 'schedule_access_required':
+                raise HTTPException(403, str(exc)) from None
             raise HTTPException(409,str(exc)) from None
         except sqlite3.IntegrityError:
             raise HTTPException(409,'account_or_evidence_conflict') from None
@@ -170,7 +199,7 @@ def build_router(service, mailbox=None):
     def connections(request: Request):
         response=JSONResponse({})
         browser,_=ensure_session(request,response)
-        snapshot = service.overview(browser=browser)
+        snapshot = service.overview(browser=browser, schedule_client=schedule_client(request, response))
         rendered=page(request,'banking_connections.html',{'overview':snapshot,
             'pending_links':snapshot['pending_links']},session=browser)
         for header,value in response.raw_headers:
@@ -200,7 +229,8 @@ def build_router(service, mailbox=None):
     def overview(request: Request):
         response=JSONResponse({})
         sid,csrf=ensure_session(request,response)
-        response.body=JSONResponse({**service.overview(browser=sid),'csrf':csrf}).body
+        snapshot = service.overview(browser=sid, schedule_client=schedule_client(request, response))
+        response.body=JSONResponse({**snapshot,'csrf':csrf}).body
         response.headers['content-length']=str(len(response.body))
         response.headers['Cache-Control']='no-store'
         return response
@@ -226,8 +256,9 @@ def build_router(service, mailbox=None):
         return safe(lambda:service.consent(**body.model_dump()))
 
     @router.post('/connections/data/link/start')
-    def start(body:LinkStart,browser=Depends(browser_write)):
-        return safe(lambda:service.start_link(**body.model_dump(),browser=browser))
+    def start(body: LinkStart, request: Request, response: Response, browser=Depends(browser_write)):
+        client = schedule_client(request, response)
+        return safe(lambda: service.start_link(**body.model_dump(), browser=browser, schedule_client=client))
 
     @router.post('/connections/data/link/finish')
     def finish(body:LinkFinish,browser=Depends(browser_write)):
@@ -244,6 +275,11 @@ def build_router(service, mailbox=None):
     @router.post('/connections/data/sync')
     def sync(body:Connection,_=Depends(browser_write)):
         return safe(lambda:service.sync(body.connection_id))
+
+    @router.post('/connections/data/auto-sync')
+    def set_auto_sync(body: AutoSyncPreference, request: Request, _=Depends(local_write)):
+        client = schedule_client(request)
+        return safe(lambda: service.set_auto_sync(schedule_client=client, **body.model_dump()))
 
     @router.post('/connections/data/disconnect')
     def disconnect(body:Connection,_=Depends(browser_write)):

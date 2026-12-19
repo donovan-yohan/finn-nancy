@@ -72,10 +72,8 @@ async def lifespan(app: FastAPI):
     banking = getattr(app.state, 'banking_service', None)
     link_task = asyncio.create_task(run_link_completion(stop, banking)) if banking is not None else None
     sync_stopping = threading.Event()
-    sync_task = (asyncio.create_task(run_auto_sync(stop, sync_stopping, banking,
-                     enabled=lambda: get_settings().plaid_auto_sync_enabled,
-                     interval_seconds=settings.plaid_sync_interval_seconds))
-                 if banking is not None and settings.plaid_auto_sync_enabled else None)
+    sync_task = (asyncio.create_task(run_auto_sync(stop, sync_stopping, banking))
+                 if banking is not None and banking.auto_sync_enabled() else None)
     mailbox = app.state.rogers_mailbox
     mail_task = (asyncio.create_task(run_mailbox(stop, mailbox))
                  if settings.email_alerts_enabled else None)
@@ -156,6 +154,8 @@ def create_app() -> FastAPI:
         enabled=lambda: get_settings().plaid_enabled,
         strict_local=lambda: get_settings().strict_local_mode,
         read_only=lambda: get_settings().read_only,
+        auto_sync_enabled=lambda: get_settings().plaid_auto_sync_enabled,
+        sync_interval_seconds=settings.plaid_sync_interval_seconds,
         home_currency=settings.home_currency,
     )
     # A server restart invalidates pending confirmations, not saved views.

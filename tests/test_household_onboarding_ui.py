@@ -12,6 +12,18 @@ from starlette.requests import Request
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def schedule(**changes):
+    return {
+        'enabled': False, 'inherited': False, 'revision': 1, 'interval_seconds': 3600,
+        'state': 'blocked', 'blocker': 'mapping', 'next_attempt_at': None,
+        'outcome': None, 'attempted_at': None, 'retry_at': None,
+        'authorized': True, 'can_edit': True, 'can_enable': True, 'consent_id': 11,
+        'access_revision': 3, 'pairing_id': None,
+        'intervals': [{'seconds': 3600, 'label': '1 hour'}, {'seconds': 3673, 'label': '3673 seconds'}],
+        **changes,
+    }
+
+
 def render(**updates):
     overview = {
         'members': [], 'connections': [], 'accounts': [],
@@ -23,6 +35,7 @@ def render(**updates):
                   'message': 'Bank connections are disabled. Ask the operator to enable access.'},
     }
     overview.update(updates.pop('overview', {}))
+    overview['connections'] = [{'auto_sync': schedule(), **c} for c in overview['connections']]
     env = Environment(loader=FileSystemLoader(ROOT / 'app/web/templates'),
                       autoescape=select_autoescape(['html']))
     env.globals['pending_action_count'] = lambda: 0
@@ -34,6 +47,48 @@ def render(**updates):
 
 
 class HouseholdTemplateTests(unittest.TestCase):
+    def test_schedule_belongs_to_the_connection_even_before_account_discovery(self):
+        member = {'id': 1, 'name': 'Synthetic Avery', 'needs_name': False, 'consented': True}
+        account = {'name': 'Generated account', 'currency': 'CAD', 'included': None, 'revision': 0}
+        html = render(overview={'members': [member], 'network_allowed': True, 'connections': [
+            {'id': 14, 'member_id': 1, 'state': 'active', 'accounts': []},
+            {'id': 27, 'member_id': 1, 'state': 'active', 'accounts': [
+                dict(account, id=i, provider_account_id=f'generated-{i}') for i in (6, 8)],
+             'auto_sync': schedule(inherited=True, revision=0, interval_seconds=3673,
+                                   enabled=True, state='scheduled', blocker=None)},
+        ]})
+        self.assertEqual(html.count('data-form="auto-sync"'), 2)
+        first, second = html.split('data-connection="14"')[1].split('data-connection="27"')
+        for card in first, second:
+            self.assertEqual(card.count('role="switch"'), 1)
+            self.assertEqual(card.count('name="interval_seconds"'), 1)
+            self.assertIn('Automatic sync', card)
+            self.assertIn('Save schedule', card)
+        self.assertIn('No accounts loaded', first)
+        self.assertIn('value="3600" selected>1 hour', first)
+        self.assertIn('value="3673" selected>3673 seconds', second)
+        self.assertIn('server default', second)
+        self.assertIn('Next attempt', second)
+        self.assertNotIn('Next attempt', first)
+
+    def test_schedule_blockers_are_explained_without_raw_provider_details(self):
+        for blocker, reason in [('server_off', 'server'), ('network', 'network'),
+                                ('configuration', 'configured'), ('read_only', 'read-only'),
+                                ('mapping', 'include'), ('consent', 'consent'), ('repair', 'repair'),
+                                ('member', 'member'), ('disconnected', 'inactive')]:
+            with self.subTest(blocker=blocker):
+                html = render(overview={'members': [{'id': 1, 'name': 'Avery', 'consented': True}],
+                    'connections': [{'id': 7, 'member_id': 1, 'state': 'active', 'accounts': [],
+                        'auto_sync': schedule(blocker=blocker, enabled=True, outcome='failed',
+                                              provider_error='PrivateCanary', retry_at='2026-06-01T15:00:00Z')}]})
+                card = html.split('data-connection="7"')[1].split('data-action="accounts"')[0]
+                self.assertIn('Blocked', card)
+                self.assertIn(reason, card.lower())
+                self.assertIn('Sync failed', card)
+                self.assertNotIn('PrivateCanary', card)
+                self.assertNotIn('Next attempt', card)
+                self.assertNotIn('2026-06-01T15:00:00Z', card)
+
     def test_empty_household_starts_with_local_name_not_banks(self):
         html = render()
         self.assertIn('Add yourself', html)

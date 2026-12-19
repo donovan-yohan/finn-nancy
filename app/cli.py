@@ -148,6 +148,31 @@ def migrate_db(db: str = typer.Option(None, "--db", help="SQLite path")):
     typer.echo(f"migrate {path} — applied: {', '.join(applied) or 'none (up to date)'}")
 
 
+@app.command("pair-sync-client")
+def pair_sync_client(
+    connection_id: int = typer.Option(..., min=1, max=2**63 - 1),
+    member_id: int = typer.Option(..., min=1, max=2**63 - 1),
+    pairing_id: str = typer.Option(..., help="Client fingerprint from this connection's schedule."),
+    expected_access_revision: int = typer.Option(..., min=0, max=2**63 - 2),
+    confirm_replacement: bool = typer.Option(False, "--confirm-replacement"),
+    db: str | None = typer.Option(None, help="Existing SQLite path (default from config)."),
+):
+    """Replace the schedule editor for one bank after verifying the member in person."""
+    from .banking.schedule_access import pair
+    from .banking.client import BankingError
+
+    path = Path(_resolve_db(db))
+    if not confirm_replacement or not path.is_file():
+        raise typer.BadParameter("Verify the database, member and client, then pass --confirm-replacement.")
+    try:
+        pair(path, member_id=member_id, connection_id=connection_id, pairing_id=pairing_id,
+             expected_access_revision=expected_access_revision, read_only=get_settings().read_only)
+    except BankingError:
+        typer.echo("Pairing refused. Check write access and the current connection details.", err=True)
+        raise typer.Exit(1) from None
+    typer.echo("Schedule editor replaced. Reopen Connections on the verified client to check access.")
+
+
 @app.command("seed-sample")
 def seed_sample(db: str = typer.Option("data/sample.sqlite", help="SQLite path to (re)create")):
     """Rebuild a fake sample database (schema + fixtures)."""

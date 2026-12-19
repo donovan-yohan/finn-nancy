@@ -79,6 +79,18 @@ test('mounted Connections controller is exported for the actual page entrypoint'
   assert.equal(typeof require(source).mount, 'function');
 });
 
+test('schedule submission captures the original connection, consent and access, not just the member', () => {
+  const {schedulePayload} = require(source);
+  const data = {connectionId:'7', memberId:'9', revision:'0', consentId:'11', accessRevision:'3'};
+  const values = {enabled:true, interval_seconds:'3673'};
+  const submitted = schedulePayload(data, values);
+  values.enabled = false;
+  data.consentId = '';
+  assert.deepEqual(submitted, {connection_id:7, member_id:9, enabled:true, interval_seconds:3673,
+    expected_revision:0, expected_consent_id:11, expected_access_revision:3});
+  assert.equal(schedulePayload(data, values).expected_consent_id, null);
+});
+
 test('operation ownership holds real controls until authoritative read completes and refuses duplicate dispatch', async () => {
   const {createOperationOwner} = require(source);
   assert.equal(typeof createOperationOwner, 'function');

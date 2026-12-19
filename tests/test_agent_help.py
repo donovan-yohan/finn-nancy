@@ -86,6 +86,7 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
     assert 'period_locked' in review['GET /api/review/documents/{doc_id}']
     for task, readback, field in (
         ('connections', 'GET /connections/data/overview', 'connections[].id'),
+        ('connections', 'POST /connections/data/auto-sync', 'expected_access_revision'),
         ('capture', 'POST /api/import-runs', 'status_href'),
         ('capture', 'GET /api/import-runs/{run_id}', 'detail_href'),
         ('import_statement', 'POST /api/structured-imports/recover', 'sha256'),
