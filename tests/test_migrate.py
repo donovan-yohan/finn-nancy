@@ -345,6 +345,7 @@ def test_flow_backfill_migrates_legacy_rows_without_guessing_and_is_repeatable(t
         "049_bank_observation_private_evidence.sql",
         "050_activity_review.sql",
         "051_goal_revisions.sql",
+        "052_card_roles.sql",
     ]
     with engine.read_conn(path) as conn:
         observed = {
@@ -410,7 +411,7 @@ def test_goal_revision_upgrade_preserves_existing_plans_and_funding(tmp_path, mo
         conn.backup(copy)
         expected = [conn.execute(f'SELECT * FROM {table} ORDER BY id').fetchall()
                     for table in ('goals', 'goal_ledger')]
-    assert migrate.init_db(proof) == ['051_goal_revisions.sql']
+    assert migrate.init_db(proof) == ['051_goal_revisions.sql', '052_card_roles.sql']
 
     def revisions(conn):
         return dict(conn.execute('SELECT goal_id, revision FROM goal_revisions'))
@@ -434,6 +435,38 @@ def test_goal_revision_upgrade_preserves_existing_plans_and_funding(tmp_path, mo
         conn.execute("""INSERT INTO goals(id, name, kind, target_cents, start_month)
                         VALUES (1, 'Trip', 'savings_target', 20000, '2024-06')""")
         assert revisions(conn)[1] != removed[1]
+        assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+        assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+
+
+def test_card_role_upgrade_keeps_unclassified_cards_and_accounts_intact(tmp_path, monkeypatch):
+    source, proof = tmp_path / 'before.sqlite', tmp_path / 'copy.sqlite'
+    old = tmp_path / 'migrations'
+    old.mkdir()
+    for migration in migrate.MIGRATIONS_DIR.glob('*.sql'):
+        if migration.name < '052_':
+            shutil.copy2(migration, old / migration.name)
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, 'MIGRATIONS_DIR', old)
+        assert migrate.init_db(source)[-1] == '051_goal_revisions.sql'
+    with engine.write_tx(source) as conn:
+        conn.execute("INSERT INTO accounts(id, name, kind) VALUES (1, 'Shared', 'credit')")
+        conn.execute("""INSERT INTO card_holders(account_id, card_last4, display_name)
+                        VALUES (NULL, '0012', 'Default'), (1, '0012', 'Scoped'), (1, '0099', '')""")
+
+    def originals(conn):
+        return [conn.execute(f'SELECT * FROM {table} ORDER BY id').fetchall()
+                for table in ('accounts', 'card_holders')]
+
+    with engine.read_conn(source) as conn, sqlite3.connect(proof) as copy:
+        conn.backup(copy)
+        expected = originals(conn)
+    assert migrate.init_db(proof) == ['052_card_roles.sql']
+    assert migrate.init_db(proof) == []
+    assert _database_identity(proof) == _database_identity(source)
+    with engine.read_conn(proof) as conn:
+        assert originals(conn) == expected
+        assert not conn.execute('SELECT * FROM card_roles').fetchall()
         assert not conn.execute('PRAGMA foreign_key_check').fetchall()
         assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 

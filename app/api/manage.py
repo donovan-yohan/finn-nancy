@@ -86,14 +86,18 @@ def manage(request: Request, month: str | None = None):
                 "requirement": requirement, "prepared": prepared,
             })
     choices = ("account_kinds", "category_kinds", "brand_owners", "statement_configurations",
-               "statement_requirement_modes", "statement_cadences")
+               "statement_requirement_modes", "statement_cadences", "card_roles")
     return {
         "month": month, "read_only": settings.read_only,
-        "choices": {field: ctx[field] for field in choices},
+        "choices": {
+            **{field: ctx[field] for field in choices},
+            "card_accounts": [{"account_id": row["account_id"], "account_key": row["account_key"]}
+                              for row in ctx["card_accounts"]],
+        },
         "accounts": accounts,
         "categories": [{field: row[field] for field in ("id", "name", "kind", "brand_owner", "color")}
                        for row in ctx["categories"]],
         "cardholders": [{field: row[field] for field in ("id", "card_last4", "account_id", "display_name",
-                                                        "first_seen_at", "is_named")}
+                                                        "first_seen_at", "is_named", "role")}
                         for row in ctx["card_holders"]],
     }

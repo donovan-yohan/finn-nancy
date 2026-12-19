@@ -18,7 +18,7 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 
 Run `fn api GET /api/help` or the same keyed HTTP request **from the chosen
 client**, with redirects off. Expect 200, `caller=api` (HTTP `X-FN-Caller: api`),
-guide version 11 and `workflows.setup`. This tests access without reading the
+guide version 12 and `workflows.setup`. This tests access without reading the
 ledger. It does not verify another client, identify a person, grant consent,
 or prove setup is complete. If disabled (503), ask the operator to provision
 access. On 401, have the operator check that client's private configuration.
@@ -173,6 +173,22 @@ New Plaid connections request up to 730 days of transaction history. Do not infe
 | `GET /api/reports/{report}` | Read `monthly_spend_by_category` or `budget_vs_actual` with `month=YYYY-MM`, or `goals_progress` for current goal progress. Plans and targets are not ledger activity. |
 | `GET /api/finance/schema` | Discover the allowed financial SQL views and fields. |
 | `POST /api/finance/query` | Run a bounded, read-only financial query; see [Financial SQL](../../docs/FINANCIAL_SQL.md). |
+
+### Register cards on one credit account
+
+Read `GET /api/manage`. Confirm the existing credit account in `choices.card_accounts`
+and the role in `choices.card_roles`. If two cards on this account share the
+last four digits, stop. The digits cannot distinguish them. Submit `account_key`,
+`card_last4` (four digits as text) and `role` as a form to `POST /manage/cardholders`.
+Use the same account for its supplementary cards, not a new ledger.
+
+Read Manage again, even after a lost response. Confirm the same account key
+and exactly one row matching the account ID and last four digits. Check its
+role before naming it. Send `cardholder_id`, `account_id`, the current
+`display_name` as `expected_name` (even if blank) and the new `display_name`
+to `POST /manage/cardholders/{card_last4}`. Verify that exact row again.
+On a conflict, reread and confirm the change before retrying. Registration and
+naming neither route alerts nor identify a spender on CSV rows without card evidence.
 
 ### Save a receipt and retrieve an original
 

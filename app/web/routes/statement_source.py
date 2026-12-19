@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from ...config import get_settings
-from ...db import engine, repo_card_holders
+from ...db import engine, repo_card_holders, repo_statement_reviews
 from ...ingest.storage import blob_abspath
 from ...ingest.structured.pdf_adapter import parse_pdf_statement
 from ...ingest.structured.types import StructuredImportError
@@ -98,17 +98,19 @@ def statement_source(request: Request, document_id: int):
         if not sections or sections[-1]["card_last4"] != row["card_last4"]:
             sections.append({"card_last4": row["card_last4"], "rows": []})
         sections[-1]["rows"].append(row)
-    # Record each card we see so it can be named in Manage. A card observed
-    # here is never blocking; until someone names it, it reports under a stable
-    # placeholder.
-    cards = [s["card_last4"] for s in sections if s["card_last4"]]
+    cards = dict.fromkeys(s["card_last4"] for s in sections if s["card_last4"])
     settings = get_settings()
-    if cards and not settings.read_only:
-        with engine.write_tx(settings.db_path) as conn:
+    writable = bool(cards) and not settings.read_only
+    with (engine.write_tx if writable else engine.read_conn)(settings.db_path) as conn:
+        # A pending account can be a suggestion based on the same last four.
+        review = repo_statement_reviews.get_for_document(conn, document_id)
+        account_id = None
+        if review and review["review_state"] in {"approved", "approved_with_override"}:
+            account_id = review["account_id"]
+        if writable:
             for card in cards:
-                repo_card_holders.observe(conn, card)
-    with engine.read_conn(settings.db_path) as conn:
-        labels = repo_card_holders.labels_for(conn, cards)
+                repo_card_holders.observe_section(conn, card, account_id=account_id)
+        labels = repo_card_holders.labels_for(conn, cards, account_id=account_id)
 
     for section in sections:
         section["total_cents"] = sum(r["amount_cents"] for r in section["rows"])

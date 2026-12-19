@@ -25,6 +25,8 @@ Migration `050_activity_review.sql` follows `049_bank_observation_private_eviden
 
 Migration `051_goal_revisions.sql` assigns a revision to each existing goal without changing the goal or its funding rows. Goal and funding writes replace that revision. Verify existing goals and funding on the backup copy, then reload any open goal forms and funding previews after upgrade.
 
+Migration `052_card_roles.sql` adds an empty role table and enforces one primary card per account. Verify on the backup copy that existing household and account-specific cardholders retain their IDs and names with no inferred roles. No statement, balance or alert mapping needs a backfill.
+
 ## Documentation review
 
 Every feature, fix, and maintenance PR gets a documentation review, including internal changes. The author checks the exact diff against the supported workflows; the reviewer independently checks the affected claims and records the disposition in the PR's **Documentation review** section before sign-off. Do not require a documentation edit just to tick a box.
