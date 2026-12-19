@@ -139,7 +139,10 @@ def test_browser_origin_confirmation_policy_and_consent_fences(household, househ
     card = _card(owner)
     original = _command(cid, card)
     headers = _headers(owner)
-    for bad in ({}, {'Origin': ORIGIN}, {**headers, 'Origin': 'https://untrusted.example.invalid'}):
+    for bad in ({}, {'Origin': ORIGIN}, {**headers, 'Origin': 'https://untrusted.example.invalid'},
+                [*headers.items(), ('Origin', 'https://untrusted.example.invalid')],
+                [*headers.items(), ('X-Banking-CSRF', 'another-value')],
+                [(b'Origin', ORIGIN.encode()), (b'X-Banking-CSRF', b'\xff')]):
         assert owner.post(SAVE, json=original, headers=bad).status_code == 403
     assert owner.post(SAVE, json=original, headers={**headers, 'Authorization': 'Bearer rejected'}).status_code == 401
     for patch in ({'interval_seconds': 899}, {'interval_seconds': 86401}, {'interval_seconds': True},

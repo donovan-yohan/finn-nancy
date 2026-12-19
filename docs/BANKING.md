@@ -75,9 +75,12 @@ staging. The lifespan poller uses per-connection local single flight with manual
 sync and the same cursor/generation commit fence. It rechecks current member
 consent, the original consent revision, opt-in and an included active account at
 admission, dispatch and activation. No provider call spans a SQLite write lock.
-Automatic retries after a failure or `not_ready` wait at least 15 minutes,
-even across restarts. The next successful window clears that attempt in the
-same transaction. Sign-in errors require repair instead of automatic retry.
+Automatic retries after a failure or `not_ready` wait at least 15 minutes.
+A saved attempt survives restarts. If SQLite cannot commit the attempt, the
+running server still delays retries for that connection, but a restart loses
+that local delay. A newer committed result supersedes it. The next successful
+window clears the saved attempt in the same transaction. A saved sign-in error
+requires repair instead of automatic retry.
 
 ## Frozen producer schema for category fingerprints
 

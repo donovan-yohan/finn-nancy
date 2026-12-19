@@ -18,7 +18,7 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 
 Run `fn api GET /api/help` or the same keyed HTTP request **from the chosen
 client**, with redirects off. Expect 200, `caller=api` (HTTP `X-FN-Caller: api`),
-guide version 12 and `workflows.setup`. This tests access without reading the
+guide version 13 and `workflows.setup`. This tests access without reading the
 ledger. It does not verify another client, identify a person, grant consent,
 or prove setup is complete. If disabled (503), ask the operator to provision
 access. On 401, have the operator check that client's private configuration.
@@ -342,8 +342,8 @@ choice to `POST /connections/data/auto-sync` as JSON: `connection_id`,
 from that schedule’s `revision`, `consent_id` and `access_revision`.
 After any result, even a lost reply, read the same card. Check revision and
 preference separately from `state`, `blocker`, `next_attempt_at` and `outcome`.
-On conflict, review the new state. On 403, return to the initiating client or
-ask the operator about pairing. Never relink or change consent to fix access.
+On conflict, review the new state. On 403, use the currently paired client
+or ask the operator about pairing. Never relink or change consent to fix access.
 
 Withdrawing consent stops new requests but does not revoke provider access.
 If the member authorizes both actions, disconnect first while consent is current.

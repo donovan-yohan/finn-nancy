@@ -27,6 +27,11 @@
     };
   }
   function schedulePayload(data, values) {
+    const pins = [data.connectionId, data.memberId, data.revision, data.accessRevision];
+    if (data.consentId !== '') pins.push(data.consentId);
+    if (pins.some(pin => !/^(0|[1-9]\d*)$/.test(pin) || !Number.isSafeInteger(Number(pin)))) {
+      throw new Error('Cannot verify this schedule. Reload Connections before editing.');
+    }
     return {
       connection_id:Number(data.connectionId), member_id:Number(data.memberId),
       enabled:values.enabled, interval_seconds:Number(values.interval_seconds),
@@ -104,7 +109,7 @@
       current_member_consent_required:'Current consent is required for this member.',
       stale_schedule:'Schedule changed elsewhere. Review the current settings.',
       stale_consent:'Consent changed. Review the current settings.',
-      schedule_access_required:'Schedule access changed. Use the browser that connected this bank.',
+      schedule_access_required:'Schedule access changed. Use the currently paired browser or client, or ask the household operator about pairing.',
       connection_not_active:'This connection is no longer active.',
       invalid_interval:'Choose an available interval.',
       member_link_unresolved_check_existing_session:'A connection for this member is unresolved. Check it in the browser that started it. Do not connect again until its outcome is resolved.',
@@ -159,6 +164,13 @@
         updateForm(form);
       }
     }
+    function showUnsaved(form, dirty) {
+      const status = form.querySelector('[data-unsaved]');
+      const message = dirty ? 'Unsaved changes. The current schedule still applies.' : '';
+      if (status.textContent === message) return;
+      status.classList.toggle('visually-hidden', !dirty);
+      status.textContent = message;
+    }
     function updateForm(form) {
       if (!['binding','auto-sync'].includes(form.dataset.form)) return;
       for (const label of all('.household-selection', form)) {
@@ -172,7 +184,7 @@
         form.elements.interval_seconds.disabled = locked || !enabled.checked || !canEnable;
         form.querySelector('[data-save]').disabled = locked || (enabled.checked && !canEnable)
           || (!dirty && form.dataset.revision !== '0');
-        form.querySelector('[data-unsaved]').hidden = !dirty;
+        showUnsaved(form, dirty);
         return;
       }
       const creating = form.elements.account_id.value === 'new';
@@ -377,7 +389,7 @@
             if (context?.schedule) {
               const form = findScope(context.scope);
               form.querySelector('[data-schedule-state]').hidden = true;
-              form.querySelector('[data-unsaved]').hidden = true;
+              showUnsaved(form, false);
               form.querySelector('[data-feedback]').hidden = true;
               form.append(panel);
               panel.querySelector('[data-refresh-message]').textContent = 'Schedule unavailable. Check current state before making changes.';
@@ -537,7 +549,9 @@
       const submitted = values(form);
       if (form.dataset.form === 'auto-sync') {
         const key = form.dataset.draftKey;
-        const payload = schedulePayload(form.dataset, submitted);
+        let payload;
+        try { payload = schedulePayload(form.dataset, submitted); }
+        catch (error) { change(root, () => feedback(key, error.message)); return; }
         begin(form, async () => {
           const result = await post('auto-sync', payload);
           if (result?.status !== 'saved' || result.revision !== payload.expected_revision + 1) throw uncertainError();

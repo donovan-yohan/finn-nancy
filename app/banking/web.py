@@ -141,13 +141,14 @@ def build_router(service, mailbox=None):
             # own server-minted session binding and provider verification.
             return api_session_binding(request)
         # Never derive trust from forwarded headers, Host or a caller's Referer.
-        if not origin or request.headers.get('origin')!=origin:
+        if not origin or request.headers.getlist('origin') != [origin]:
             raise HTTPException(403,'trusted_origin_required')
         sid=request.cookies.get(cookie,'')
+        proofs = request.headers.getlist('x-banking-csrf')
         with lock:
             session=sessions.get(sid)
-            if not session or session['expires']<time.time() or not secrets.compare_digest(
-                request.headers.get('x-banking-csrf',''),session['csrf']):
+            if (not session or session['expires'] < time.time() or len(proofs) != 1
+                    or not proofs[0].isascii() or not secrets.compare_digest(proofs[0], session['csrf'])):
                 raise HTTPException(403,'browser_session_required')
         return sid
 

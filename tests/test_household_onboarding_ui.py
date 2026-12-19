@@ -82,7 +82,7 @@ class HouseholdTemplateTests(unittest.TestCase):
                         'auto_sync': schedule(blocker=blocker, enabled=True, outcome='failed',
                                               provider_error='PrivateCanary', retry_at='2026-06-01T15:00:00Z')}]})
                 card = html.split('data-connection="7"')[1].split('data-action="accounts"')[0]
-                self.assertIn('Blocked', card)
+                self.assertIn('Waiting for account setup' if blocker == 'mapping' else 'Blocked', card)
                 self.assertIn(reason, card.lower())
                 self.assertIn('Sync failed', card)
                 self.assertNotIn('PrivateCanary', card)

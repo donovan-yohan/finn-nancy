@@ -6,7 +6,7 @@
 
 Set `FN_API_URL` to the application origin and privately provide `FN_API_KEY` with the raw token for a [named API client](API_CLIENT_ACCESS.md) or the existing server `API_TOKEN`. Do not set `FN_API_KEY` to the token's digest. Do not pass the key as a command argument, place it in a URL, or paste it into chat. Prefer HTTPS over the private tailnet. HTTP is supported for explicitly trusted local/private deployments; it is not encrypted.
 
-There are no per-key permission scopes or app logins in this household MVP. A valid key accesses the same endpoints as the trusted frontend. Responses expose server-generated request IDs and `api` caller provenance for troubleshooting, not individual identity.
+There are no per-key permission scopes or app logins in this household MVP. A valid key accesses the same endpoints as the trusted frontend. Link completion and schedule changes require the corresponding client binding. Responses expose server-generated request IDs and `api` caller provenance for troubleshooting, not individual identity.
 
 ## Queries and workflows
 
@@ -81,6 +81,20 @@ changes made manually in Manage.
   `GET /api/setup/members/{member_id}` verifies a known name even if the person
   no longer appears in Connections. For account creates compare before and after
   IDs, not names alone. Never retry blindly. Reload the same setup month to resume.
+
+### Choose automatic staging for one bank
+
+Guide version 13 adds `POST /connections/data/auto-sync`. With the member’s
+approval, read `GET /connections/data/overview` on their dedicated client.
+Match the connection and member. Check `auto_sync.can_edit` and, to turn it on,
+`can_enable`. Use the JSON fields and revisions in `workflows.connections`.
+Saving does not grant consent, map accounts, call the bank or book a transaction.
+
+After any response or timeout, read that connection again. Check the revision,
+preference and interval, then `state`, `blocker`, `next_attempt_at` and `outcome`.
+A saved preference can be blocked. Resolve stale choices with the member before
+resubmitting. For a `403`, use the currently paired client or ask the operator about
+[pairing](PLAID_SETUP.md#restore-access-to-schedule-settings). Do not relink.
 
 ### Choose an account and import a statement
 

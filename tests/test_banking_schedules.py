@@ -1,4 +1,5 @@
 """Connection-local scheduling through real sync, generated SQLite and MockTransport."""
+import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
@@ -153,6 +154,131 @@ def test_off_then_on_invalidates_automatic_page_and_publication(banking, result)
     assert not rows(service, 'bank_sync_attempts')
     connection = service.overview()['connections'][0]
     assert (connection['state'], connection['generation'], connection['auto_sync']['revision']) == ('active', 0, 3)
+    assert_staging_only(service)
+
+
+@pytest.mark.parametrize('change', ['withdraw', 'regrant', 'generation', 'inactive', 'unnamed', 'network', 'read_only'])
+def test_manual_dispatch_rechecks_final_snapshot_with_server_schedule_off(banking, monkeypatch, change):
+    from app.banking import schedules, secrets
+    from app.banking.service import CONSENT_VERSION
+
+    service, cid, _, _, calls = banking
+    assert not service.auto_sync_enabled()
+    read, current = secrets.private_read, schedules.current
+    ready = False
+
+    def prepared(path):
+        nonlocal ready
+        data = read(path)
+        ready = path == service.credentials_file
+        return data
+
+    def fresh_plan(*args):
+        nonlocal ready
+        if ready:  # After the earlier consent and connection reads, before the final plan SELECT.
+            ready = False
+            if change in {'withdraw', 'regrant'}:
+                service.consent(1, granted=False, version=CONSENT_VERSION)
+                if change == 'regrant':
+                    service.consent(1, granted=True, version=CONSENT_VERSION)
+            elif change == 'network':
+                service.strict_local = lambda: True
+            elif change == 'read_only':
+                service.read_only = lambda: True
+            else:
+                with engine.write_tx(service.db_path) as conn:
+                    conn.execute({'generation': 'UPDATE bank_connections SET generation=generation+1',
+                                  'inactive': 'UPDATE household_members SET is_active=0 WHERE id=1',
+                                  'unnamed': 'UPDATE household_members SET name_required=1 WHERE id=1'}[change])
+        return current(*args)
+
+    monkeypatch.setattr(secrets, 'private_read', prepared)
+    monkeypatch.setattr(schedules, 'current', fresh_plan)
+    with pytest.raises(BankingError):
+        service.sync(cid)
+    assert not calls and not rows(service, 'bank_windows') and not rows(service, 'bank_sync_attempts')
+
+
+@pytest.mark.parametrize('manual', [True, False])
+@pytest.mark.parametrize('result', ['failed', 'not_ready', 'repair'])
+def test_unwritable_attempt_keeps_local_cooldown_until_retry_or_success(banking, monkeypatch, manual, result):
+    service, cid, _, _, calls = banking
+    service.auto_sync_enabled = lambda: True
+    now = [datetime(2026, 6, 12, tzinfo=UTC).timestamp()]
+    service.sync_clock = lambda: now[0]
+    poller = AutoSync(service, SyncSchedule(3600, lambda: True))
+    write = engine.write_tx
+
+    @contextmanager
+    def cannot_commit(path):
+        with write(path) as conn:
+            yield conn
+            raise sqlite3.OperationalError('synthetic rollback')
+
+    def provider(request):
+        calls.append(request.url.path)
+        if len(calls) > 1:
+            return httpx.Response(200, json=page())
+        if result == 'not_ready':
+            return httpx.Response(200, json=page(cursor=''))
+        return httpx.Response(400, json={'error_code': 'ITEM_LOGIN_REQUIRED' if result == 'repair' else 'UNKNOWN'})
+
+    service.transport = httpx.MockTransport(provider)
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, 'write_tx', cannot_commit)
+        if manual:
+            with pytest.raises(sqlite3.OperationalError, match='synthetic rollback'):
+                service.sync(cid)
+        else:
+            poller.poll()
+    assert not rows(service, 'bank_sync_attempts') and not rows(service, 'bank_windows')
+    now[0] += 60
+    poller.poll()
+    assert calls == ['/transactions/sync']
+    status = service.overview()['connections'][0]['auto_sync']
+    assert status['outcome'] == 'failed'
+    assert status['next_attempt_at'] == status['retry_at'] == '2026-06-12T00:15:00Z'
+    now[0] += 839
+    assert not service.due_sync_connections()
+    if manual:
+        assert service.sync(cid)['status'] == 'synced'
+    else:
+        now[0] += 1
+        poller.poll()
+    assert calls == ['/transactions/sync'] * 2
+    status = service.overview()['connections'][0]['auto_sync']
+    assert status['outcome'] is status['retry_at'] is None
+    assert len(rows(service, 'bank_windows')) == 1
+    assert_staging_only(service)
+
+
+@pytest.mark.parametrize('new_result', ['not_ready', 'synced'])
+def test_local_cooldown_is_per_connection_and_yields_to_newer_receipt(banking, monkeypatch, new_result):
+    from app.banking import schedules
+
+    service, cid, account, _, _ = banking
+    service.auto_sync_enabled = lambda: True
+    other = second_connection(service, account)
+    service.sync_clock = lambda: datetime(2026, 6, 12, tzinfo=UTC).timestamp()
+    newer = restart(service)
+
+    def fail_write(*args):
+        raise sqlite3.OperationalError('temporary database failure')
+
+    service.transport = httpx.MockTransport(lambda req: httpx.Response(503, json={'error_code': 'UNKNOWN'}))
+    with monkeypatch.context() as patch:
+        patch.setattr(schedules, 'record', fail_write)
+        with pytest.raises(sqlite3.OperationalError):
+            service.sync(cid)
+    assert service.due_sync_connections() == [other]
+    assert service.overview()['connections'][0]['auto_sync']['outcome'] == 'failed'
+    cursor = '' if new_result == 'not_ready' else 'newer'
+    newer.transport = httpx.MockTransport(lambda req: httpx.Response(200, json=page(cursor=cursor)))
+    assert newer.sync(cid)['status'] == new_result
+    actual = service.overview()['connections'][0]
+    assert actual['auto_sync'] == newer.overview()['connections'][0]['auto_sync']
+    assert actual['auto_sync']['outcome'] == ('not_ready' if new_result == 'not_ready' else None)
+    assert service.due_sync_connections() == [other]
     assert_staging_only(service)
 
 

@@ -43,6 +43,7 @@
     <p data-schedule-state="{{ s.state }}" id="{{ key }}-state">
       {% if s.state == 'scheduled' %}<span class="fn-status">Scheduled</span> · {{ 'Next retry' if s.outcome else 'Next attempt' }}: {{ timestamp(s.next_attempt_at) if s.next_attempt_at else 'Next server check' }}
       {% elif s.state == 'off' %}<span class="fn-status">Off</span> · Manual sync only
+      {% elif s.blocker == 'mapping' and editable and s.can_enable %}<span class="fn-status" data-kind="warning">Waiting for account setup</span> · You can save a schedule now. To start automatic sync, include at least one active account.
       {% else %}<span class="fn-status" data-kind="warning">Blocked</span> · {{ blockers.get(s.blocker, 'Automatic sync is unavailable.') }}{% endif %}
     </p>
     {% if s.inherited %}<p class="fn-muted">Follows the server default until you save a schedule.</p>{% endif %}
@@ -68,7 +69,7 @@
       {% endcall %}
       <button class="btn btn-finn" type="submit" data-save disabled>Save schedule</button>
     </div>
-    <p class="fn-muted" data-unsaved hidden>Unsaved changes. The current schedule still applies.</p>
+    <p class="fn-muted visually-hidden" role="status" data-unsaved></p>
     {% if s.pairing_id %}
     {% if s.access_revision %}
     <p class="fn-muted">Use the browser or client paired with this bank, or ask the household operator to replace it.</p>

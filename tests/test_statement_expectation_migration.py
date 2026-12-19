@@ -480,6 +480,7 @@ def test_legacy_backfill_is_conservative_exact_and_audited(tmp_path):
         "050_activity_review.sql",
         "051_goal_revisions.sql",
         "052_card_roles.sql",
+        "053_bank_sync_schedules.sql",
     ]
     assert migrate.init_db(path) == []
 
@@ -624,6 +625,7 @@ def test_pre_migration_copy_upgrades_to_same_truth_and_preserves_identity(tmp_pa
         "050_activity_review.sql",
         "051_goal_revisions.sql",
         "052_card_roles.sql",
+        "053_bank_sync_schedules.sql",
     ]
     assert migrate.init_db(copied) == [
         MIGRATION,
@@ -649,6 +651,7 @@ def test_pre_migration_copy_upgrades_to_same_truth_and_preserves_identity(tmp_pa
         "050_activity_review.sql",
         "051_goal_revisions.sql",
         "052_card_roles.sql",
+        "053_bank_sync_schedules.sql",
     ]
 
     def semantic_snapshot(path: Path) -> tuple[list[tuple], list[tuple], list[tuple]]:

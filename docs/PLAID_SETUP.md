@@ -94,20 +94,21 @@ The server checks due connections once a minute, including at startup. The
 next attempt is the earliest eligible time, not a promise of bank freshness.
 The server needs write access, Plaid enabled, strict-local mode off, current
 consent from a named active member, an active connection and at least one
-included mapping to an active ledger account. A blocked preference stays saved. Plaid may return
-observations for other accounts on that connection without including or
-mapping them. Sync only stages observations. It does not book a transaction,
+included mapping to an active ledger account. A blocked preference stays saved.
+Plaid may return observations for other accounts on that connection without
+including or mapping them. Sync only stages observations. It does not book a transaction,
 change a statement, force a provider refresh or need a webhook.
 
 Last staged means the latest successful local window, even an empty one.
 Failures and an initial “not ready” response do not advance the cursor or
-success time. Automatic retries wait at least 15 minutes, including across a
-restart. Repair a connection that needs bank sign-in before retrying. Reload
-Connections to see current status. Do not repeat a sync already in progress.
+success time. Automatic retries wait at least 15 minutes. A saved delay survives
+a restart. If the server cannot save the attempt, the delay lasts only in the
+running process. Repair a connection that needs bank sign-in before retrying.
+Reload Connections to see current status. Do not repeat a sync already in progress.
 
 ### Restore access to schedule settings
 
-Only the client that started a verified new connection can edit its schedule.
+A new connection initially pairs its schedule with the client that started Link.
 A separate HttpOnly cookie keeps that browser’s access for up to a year,
 independent of the shorter Link session. A keyed start binds the exact bearer,
 not its name. A shared profile or shared key cannot distinguish people. Do not
@@ -129,11 +130,13 @@ fn pair-sync-client --connection-id "$CONNECTION_ID" --member-id "$MEMBER_ID" \
   --confirm-replacement
 ```
 
-This local command replaces access for that one connection. It does not change
-the schedule or consent. Reopen Connections on the verified client and check
-that settings are editable. On a conflict or a lost response, check the current
-editor and revision before deciding whether to replace access. Never share a
-cookie, key or Hosted Link URL as proof.
+This command replaces the previous editor for one connection. It does not change
+the schedule or consent. On the intended client, reload that connection, even
+after a conflict or a lost reply. In `GET /connections/data/overview`, check that
+`auto_sync.authorized` is `true` and `auto_sync.access_revision` advanced by one.
+If either check fails, stop and verify with the operator before replacing access
+again. Pairing does not override a sync blocker. Never share a cookie, key or
+Hosted Link URL as proof.
 
 <details>
 <summary>Hosted Link, OAuth, and webhooks: what this app actually sends</summary>

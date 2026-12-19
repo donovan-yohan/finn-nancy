@@ -23,7 +23,8 @@ module.exports = function schedules({c, base, root, cases, visit, click, set, se
     enabled:schedule.elements.enabled.checked, locked:schedule.elements.enabled.disabled,
     seconds:Number(schedule.elements.interval_seconds.value), intervalDisabled:schedule.elements.interval_seconds.disabled,
     saveDisabled:schedule.querySelector('[data-save]').disabled, revision:Number(schedule.dataset.revision),
-    dirty:!schedule.querySelector('[data-unsaved]').hidden, message:schedule.querySelector('[data-feedback]').innerText,
+    dirty:!!schedule.querySelector('[data-unsaved][role=status]').textContent,
+    message:schedule.querySelector('[data-feedback]').innerText,
     status:schedule.querySelector('[data-schedule-state]').dataset.scheduleState,
     reason:schedule.querySelector('[data-schedule-state]').innerText,
     next:schedule.querySelector('[data-schedule-state] time')?.dateTime || null,
@@ -59,7 +60,8 @@ module.exports = function schedules({c, base, root, cases, visit, click, set, se
       intervals:[900,1800,3600,7200,14400,21600,43200,86400]});
     const initialState = await state(id);
     assert.equal(initialState.status, 'blocked');
-    assert.match(initialState.reason, /include at least one active account/);
+    assert.match(initialState.reason, /save a schedule now.*include at least one active account/i);
+    assert.equal(initialState.dirty, false);
     assert.ok(!initialState.enabled && !initialState.locked && initialState.intervalDisabled && initialState.saveDisabled);
     assert.equal(initialState.last, null);
     assert.equal(initialState.next, null);

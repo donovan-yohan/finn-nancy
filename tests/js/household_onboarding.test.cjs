@@ -89,6 +89,9 @@ test('schedule submission captures the original connection, consent and access, 
   assert.deepEqual(submitted, {connection_id:7, member_id:9, enabled:true, interval_seconds:3673,
     expected_revision:0, expected_consent_id:11, expected_access_revision:3});
   assert.equal(schedulePayload(data, values).expected_consent_id, null);
+  for (const field of ['connectionId', 'memberId', 'revision', 'accessRevision', 'consentId']) {
+    assert.throws(() => schedulePayload({...data,[field]:'9007199254740993'}, values), /reload/i);
+  }
 });
 
 test('operation ownership holds real controls until authoritative read completes and refuses duplicate dispatch', async () => {

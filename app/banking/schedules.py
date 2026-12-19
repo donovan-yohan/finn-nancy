@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from math import ceil
+from typing import NamedTuple
 
 from .client import BankingError
 from .service import CONSENT_VERSION, _LATEST_WINDOW
@@ -33,6 +34,25 @@ def _utc(seconds: int | None) -> str | None:
     return datetime.fromtimestamp(seconds, UTC).isoformat().replace('+00:00', 'Z')
 
 
+class Attempt(NamedTuple):
+    outcome: str | None
+    attempted_at: int | None
+    retry_at: int | None
+
+    def next_retry(self, now: float) -> int:
+        # Keep receipts distinct even if two manual failures settle in one UTC second.
+        return max(ceil(now + RETRY_SECONDS), (self.retry_at or 0) + 1)
+
+
+class LocalBackoff(NamedTuple):
+    generation: int
+    persisted: Attempt
+    failure: Attempt
+
+    def applies(self, generation, persisted) -> bool:
+        return self.generation == generation and self.persisted == persisted
+
+
 @dataclass(frozen=True)
 class Plan:
     """A due selection also pins its consent, preference and last unsettled attempt."""
@@ -45,9 +65,8 @@ class Plan:
     revision: int
     blocker: str | None
     due_at: int
-    outcome: str | None
-    attempted_at: int | None
-    retry_at: int | None
+    persisted: Attempt
+    receipt: Attempt
 
     @property
     def state(self) -> str:
@@ -66,9 +85,16 @@ class Plan:
         if not self.due(int(service.sync_clock())):
             raise BankingError('auto_sync_not_due')
 
-    @property
-    def receipt(self):
-        return self.outcome, self.attempted_at, self.retry_at
+    def require_manual(self, expected: Plan) -> None:
+        # Operator opt-in and account inclusion govern automatic work only.
+        if self.blocker == 'read_only':
+            raise BankingError('read_only')
+        if self.blocker in ('member', 'consent'):
+            raise BankingError('current_member_consent_required')
+        if self.blocker not in (None, 'server_off', 'mapping'):
+            raise BankingError('egress_blocked')
+        if self.generation != expected.generation or self.persisted != expected.persisted:
+            raise BankingError('stale_sync_window')
 
 
 def _blocker(service, row, server_enabled):
@@ -78,8 +104,6 @@ def _blocker(service, row, server_enabled):
         return 'repair'
     if row['state'] != 'active':
         return 'disconnected'
-    if not server_enabled:
-        return 'server_off'
     if not service.enabled() or service.strict_local():
         return 'network'
     if (service.private_dir is None or service.credentials_file is None
@@ -89,6 +113,8 @@ def _blocker(service, row, server_enabled):
         return 'member'
     if not row['granted'] or row['version'] != CONSENT_VERSION:
         return 'consent'
+    if not server_enabled:
+        return 'server_off'
     if not row['mapped']:
         return 'mapping'
     return None
@@ -114,11 +140,16 @@ def plans(service, conn, connection_id=None):
         interval = row['interval_seconds'] or service.sync_interval_seconds
         enabled = server_enabled if row['revision'] is None else bool(row['enabled'])
         cadence = row['staged_at'] + interval if row['staged_at'] is not None else 0
+        persisted = Attempt('repair' if row['state'] == 'needs_repair' else row['outcome'],
+                            row['attempted_at'], row['retry_at'])
+        # A failed receipt write may delay polling, never mask a newer committed result.
+        with service._sync_lock:
+            local = service._sync_backoff.get(row['id'])
+        receipt = local.failure if local and local.applies(row['generation'], persisted) else persisted
         yield Plan(connection_id=row['id'], generation=row['generation'], consent_id=row['consent_id'],
                    enabled=enabled, interval_seconds=interval, revision=row['revision'] or 0,
-                   blocker=_blocker(service, row, server_enabled), due_at=max(cadence, row['retry_at'] or 0),
-                   outcome='repair' if row['state'] == 'needs_repair' else row['outcome'],
-                   attempted_at=row['attempted_at'], retry_at=row['retry_at'])
+                   blocker=_blocker(service, row, server_enabled), due_at=max(cadence, receipt.retry_at or 0),
+                   persisted=persisted, receipt=receipt)
 
 
 def current(service, conn, connection_id) -> Plan:
@@ -137,8 +168,7 @@ def record(conn, plan: Plan, outcome: str, now: float) -> None:
             raise BankingError('stale_sync_window')
         retry_at = None
     else:
-        # Keep receipts distinct even if two manual failures settle in the same UTC second.
-        retry_at = max(ceil(now + RETRY_SECONDS), (plan.retry_at or 0) + 1)
+        retry_at = plan.receipt.next_retry(now)
     conn.execute('''INSERT INTO bank_sync_attempts(connection_id,outcome,attempted_at,retry_at)
         VALUES (?,?,?,?) ON CONFLICT(connection_id) DO UPDATE SET outcome=excluded.outcome,
         attempted_at=excluded.attempted_at,retry_at=excluded.retry_at''',
@@ -152,5 +182,6 @@ def describe(service, conn, connection):
         'enabled': plan.enabled, 'inherited': plan.revision == 0,
         'interval_seconds': plan.interval_seconds, 'revision': plan.revision,
         'state': plan.state, 'blocker': plan.blocker, 'next_attempt_at': _utc(next_attempt),
-        'outcome': plan.outcome, 'attempted_at': _utc(plan.attempted_at), 'retry_at': _utc(plan.retry_at),
+        'outcome': plan.receipt.outcome, 'attempted_at': _utc(plan.receipt.attempted_at),
+        'retry_at': _utc(plan.receipt.retry_at),
     }

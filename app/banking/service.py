@@ -10,6 +10,7 @@ import hashlib
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
@@ -135,6 +136,7 @@ class BankingService:
         self._finish_lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._sync_inflight = set()
+        self._sync_backoff = {}
         self._last_server_check = {}
 
     @property
@@ -684,14 +686,14 @@ class BankingService:
                     admitted.require_due(self, schedule, schedule.selected)
 
             def check_dispatch(conn, current_consent):
-                if current_consent != consent_id:
-                    raise BankingError('sync_consent_changed')
+                # The final SELECT can observe a change since the earlier policy reads.
                 current = schedules.current(self, conn, connection_id)
+                if current_consent != consent_id or current.consent_id != consent_id:
+                    raise BankingError('sync_consent_changed')
                 if schedule is not None:
                     current.require_due(self, schedule, admitted)
-                elif current.receipt != admitted.receipt:
-                    # Failed attempts, unlike successful windows, do not advance generation.
-                    raise BankingError('stale_sync_window')
+                else:
+                    current.require_manual(admitted)
 
             @contextmanager
             def publication():
@@ -709,8 +711,22 @@ class BankingService:
                         admitted.require_due(self, schedule)
 
             def publish(outcome):
-                with publication() as conn:
-                    schedules.record(conn, admitted, outcome, self.sync_clock())
+                try:
+                    with publication() as conn:
+                        schedules.record(conn, admitted, outcome, self.sync_clock())
+                except (sqlite3.Error, OSError):
+                    # Even if SQLite rolls back the receipt, don't retry on every poll.
+                    now = self.sync_clock()
+                    failure = schedules.Attempt('failed', int(now), admitted.receipt.next_retry(now))
+                    with self._sync_lock:
+                        self._sync_backoff[connection_id] = schedules.LocalBackoff(
+                            admitted.generation, admitted.persisted, failure)
+                    raise
+                clear_backoff()
+
+            def clear_backoff():
+                with self._sync_lock:
+                    self._sync_backoff.pop(connection_id, None)
 
             try:
                 result = self._sync_window(c, check_dispatch, publication)
@@ -721,6 +737,8 @@ class BankingService:
                 raise
             if result['status'] == 'not_ready':
                 publish('not_ready')
+            else:
+                clear_backoff()
             return result
         finally:
             with self._sync_lock:
