@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import date
-from ipaddress import ip_address
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode
 from uuid import uuid4
@@ -14,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ...api.authority import is_api_request
 from ...config import get_settings
 from ...db import engine, repo_activity, repo_period_policy, views
+from ..forms import local_origin
 from ..templating import templates
 
 router = APIRouter()
@@ -73,37 +73,15 @@ def machine_review(request: Request, command: ReviewCommand):
     return JSONResponse(_apply(request, command), headers={"Cache-Control": "no-store"})
 
 
-def _local_origin(request):
-    # Configured origin is authoritative behind a reverse proxy. Without it,
-    # trust only the loopback listener supplied by the server, never Host.
-    origin = get_settings().plaid_origin
-    if origin:
-        return origin
-    if request.scope.get("scheme") != "http":
-        return None
-    server = request.scope.get("server")
-    if not server:
-        return None
-    host, port = server
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return None
-    if not address.is_loopback or type(port) is not int or not 0 < port < 65536:
-        return None
-    literal = f"[{address}]" if address.version == 6 else str(address)
-    return f"http://{literal}" + (f":{port}" if port != 80 else "")
-
-
 def can_browser_review(request: Request) -> bool:
-    return not get_settings().read_only and bool(_local_origin(request))
+    return not get_settings().read_only and bool(local_origin(request))
 
 
 async def _browser_fields(request: Request):
     if get_settings().read_only:
         raise HTTPException(403, "This workspace is read-only.")
     if not is_api_request(request):
-        origin = _local_origin(request)
+        origin = local_origin(request)
         if (not origin or request.headers.getlist("origin") != [origin]
                 or request.headers.get("sec-fetch-site") == "cross-site"):
             raise HTTPException(403, "Trusted origin required.")

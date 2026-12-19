@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
-from app.db import engine
+from app.db import engine, repo_card_holders
 from app.ingest import storage
 from tests.test_pdf_statement_adapter import SCOTIA_ROWS, _scotia_pdf, _synthetic_card_pdf
 from tests.test_review_api import _snapshot, keyed
@@ -128,6 +129,40 @@ def test_read_only_pdf_inspection_never_observes_new_cards(keyed, app_env, monke
     with engine.read_conn(app_env) as conn:
         assert conn.execute("SELECT count(*) FROM card_holders WHERE card_last4='9002' "
                             "AND account_id IS NULL").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("state", ["pending", "approved", "approved_with_override"])
+def test_pdf_labels_need_an_approved_account_not_just_matching_digits(keyed, app_env, monkeypatch, state):
+    raw = _synthetic_card_pdf(
+        [("0012", [("Jul 1", "Jul 2", "GENERATED SHOP", "EXAMPLE REGION", "25.00")])],
+        previous="0.00", credits="0.00", debits="25.00", closing="25.00",
+    )
+    doc = _store(app_env, raw)
+    path = f"/review/pdf/{doc}"
+    with engine.write_tx(app_env) as conn:
+        for name in ("First holder", "Second holder"):
+            account = conn.execute(
+                "INSERT INTO accounts(name, kind) VALUES (?, 'credit')", (name + ' ledger',)
+            ).lastrowid
+            repo_card_holders.set_name(conn, "0012", name, account_id=account)
+        approved = state != "pending"
+        conn.execute(
+            """INSERT INTO statement_reviews(source_document_id, account_id, review_state,
+               reviewed_at, reviewed_by, override_reason) VALUES (?, ?, ?, ?, ?, ?)""",
+            (doc, account, state, "2026-07-30" if approved else None, "test" if approved else None,
+             "Verified" if state == "approved_with_override" else None),
+        )
+    for read_only in ("false", "true"):
+        monkeypatch.setenv("READ_ONLY", read_only)
+        get_settings.cache_clear()
+        page = keyed.get(path)
+        assert page.status_code == 200 and "••0012" in page.text
+        # A pending account may itself have been inferred from the suffix.
+        assert ("Second holder" in page.text) == approved
+        assert ("Unnamed card" in page.text) != approved
+        assert "First holder" not in page.text
+    with engine.read_conn(app_env) as conn:
+        assert conn.execute("SELECT count(*) FROM card_holders WHERE card_last4='0012'").fetchone()[0] == 2
 
 
 def test_missing_document_is_not_found(empty_db, tmp_path, monkeypatch):

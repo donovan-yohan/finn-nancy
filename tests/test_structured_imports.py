@@ -21,6 +21,7 @@ from app.ingest.structured.service import (
 )
 from app.ingest.structured.types import ImportMetadata, MappedCsvV1
 from app.ingest.storage import ClientCaptureConflict, capture
+from tests.test_review_api import keyed
 
 
 CSV_MAPPING = MappedCsvV1(
@@ -104,6 +105,40 @@ def test_csv_preview_refuses_capture_pdf_magic_even_without_version(app_env):
         _preview_csv(b"\xef\xbb\xbf%PDF")
     with engine.read_conn(app_env) as conn:
         assert list(conn.iterdump()) == before
+
+
+def test_registering_cards_after_csv_confirmation_never_assigns_the_spender(app_env, keyed):
+    raw = _csv(("2026-06-10", "Generated fare", "-20.00", "CAD", "posted", "csv-only"))
+    imported = _preview_csv(raw, account_id=3).imported
+    result = confirm_import(
+        int(imported["id"]), expected_revision=int(imported["revision"]), actor="test:structured",
+    )
+    assert result["status"] == "confirmed" and result["staged_count"] == 1
+
+    def evidence():
+        with engine.read_conn(app_env) as conn:
+            return conn.execute(
+                """SELECT line.*, anchor.* FROM statement_lines line
+                   JOIN statement_source_anchors anchor ON anchor.id=line.source_anchor_id
+                   WHERE line.source_document_id=? AND line.account_id=3""",
+                (imported["source_document_id"],),
+            ).fetchall()
+
+    before = evidence()
+    assert len(before) == 1 and "card_last4" not in json.loads(before[0]["locator_json"])
+    settings = keyed.get("/api/manage").json()
+    assert settings["cardholders"] == []
+    account, = [a for a in settings["choices"]["card_accounts"] if a["account_id"] == 3]
+    for digits, role, name in (("0012", "primary", "Sam"), ("0085", "supplementary", "Lee")):
+        fields = {"account_key": account["account_key"], "card_last4": digits, "role": role}
+        assert keyed.post("/manage/cardholders", data=fields).status_code == 303
+        cards = keyed.get("/api/manage").json()["cardholders"]
+        card, = [c for c in cards if c["account_id"] == 3 and c["card_last4"] == digits]
+        assert card["role"] == role
+        naming = {"cardholder_id": card["id"], "account_id": 3,
+                  "expected_name": card["display_name"], "display_name": name}
+        assert keyed.post(f"/manage/cardholders/{digits}", data=naming).status_code == 303
+    assert evidence() == before
 
 
 def test_preview_is_durable_non_llm_and_confirmation_preserves_repeated_rows(app_env):

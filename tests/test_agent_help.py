@@ -57,7 +57,7 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 11
+    assert guide['guide_version'] == 12
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']
@@ -204,7 +204,7 @@ def test_agent_help_explains_document_scope_and_ledger_effects(help_client):
     assert 'Location' in ops['POST /review/import/preview']
     assert 'PDF' in ops['GET /api/structured-imports'] and 'Upload' in ops['GET /api/structured-imports']
     card = ops['POST /manage/cardholders/{card_last4}']
-    for field in ('cardholder_id', 'account_id', 'display_name', 'leading zeros'):
+    for field in ('cardholder_id', 'account_id', 'display_name', 'expected_name', 'leading zeros'):
         assert field in card
     for action in ('approve', 'attach', 'reject'):
         assert 'receipt_token' in ops['POST /review/{extraction_id}/' + action]
