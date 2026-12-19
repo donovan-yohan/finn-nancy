@@ -197,6 +197,7 @@ def test_registered_name_checks_previous_value_and_preserves_valid_text(client, 
     original = snapshot(app_env)
     assert client.post(path, data=fields).status_code == 409
     assert client.post(path, data=fields | {'expected_name': ['', 'New']}).status_code == 400
+    assert client.post(path, data=fields | {'expected_name': '', 'name_encoding': 'hex'}).status_code == 400
     for bad in ('x' * 121, 'Al\nBo', 'Jo\r', 'Aa\x00Bb', 'A\u2028B'):
         assert client.post(path, data=fields | {'display_name': bad, 'expected_name': ''}).status_code == 400
     assert snapshot(app_env) == original
@@ -529,6 +530,38 @@ def test_browser_registers_and_names_cards_from_empty_without_scripts(client, ap
             text.selectNodeContents(el);
             return text.getClientRects().length === 1;
         })''')
+
+
+def test_native_card_editor_preserves_exact_legacy_line_breaks(client, app_env, tmp_path):
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+
+    account, = inspect(client)['choices']['card_accounts']
+    save(client, '/manage/cardholders', {'account_key': account['account_key'],
+                                         'card_last4': '0012', 'role': 'primary'})
+    card, = inspect(client)['cardholders']
+
+    def legacy_name(value):
+        with engine.write_tx(app_env) as conn:
+            conn.execute('UPDATE card_holders SET display_name=? WHERE id=?', (value, card['id']))
+
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call('Network.setBypassServiceWorker', bypass=True)
+        tab.call('Emulation.setScriptExecutionDisabled', value=True)
+        editor = f"/manage?section=cardholders&edit_card={card['id']}#cardholder-{card['id']}"
+        form = "document.querySelector('#cardholders form.manage-cardholder')"
+        for previous, replacement, stale in [('Al\nBo', 'New name', False), ('Al\rBo', '', False),
+                                             ('É\r\nB\'s & C', 'New', False), ('Al\nBo', 'Stale', True)]:
+            legacy_name(previous)
+            tab.call('Page.navigate', url=origin + editor)
+            tab.until(f'!!{form}')
+            tab.evaluate(f'{form}.elements.display_name.value = {replacement!r}')
+            if stale:
+                legacy_name('Al\r\nBo')  # Same normalized form value, different stored name.
+            tab.click(form + ".querySelector('button')")
+            tab.until("!!document.querySelector('#cardholders [role=alert], #cardholders tr:target [data-card-name]')")
+            assert tab.evaluate("!!document.querySelector('#cardholders [role=alert]')") is stale
+            assert inspect(client)['cardholders'][0]['display_name'] == ('Al\r\nBo' if stale else replacement)
 
 
 def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, monkeypatch):

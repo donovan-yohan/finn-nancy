@@ -430,7 +430,7 @@ def set_opening_balance(account_id: int, amount: str = Form(...), posted_on: str
     return RedirectResponse("/manage", status_code=303)
 
 
-async def _check_cardholder_form(request: Request) -> bool:
+async def _check_cardholder_form(request: Request) -> str | None:
     if not is_api_request(request):
         origin = local_origin(request)
         if (not origin or request.headers.getlist("origin") != [origin]
@@ -444,13 +444,16 @@ async def _check_cardholder_form(request: Request) -> bool:
     if "card_last4" not in request.path_params:
         if set(form) != {"account_key", "card_last4", "role"}:
             raise HTTPException(400, "Submit one account, the last four digits and a role.")
-        return False
+        return None
     scoped = {"display_name", "cardholder_id", "account_id"}
+    if (not is_api_request(request) and set(form) == scoped | {"expected_name", "name_encoding"}
+            and form["name_encoding"] == "hex" and form["cardholder_id"]):
+        return "hex"
     if (set(form) not in ({"display_name"}, scoped, scoped | {"expected_name"})
             or ("cardholder_id" in form and not form["cardholder_id"])):
         raise HTTPException(400, "Submit one cardholder and account with the name.")
     # FastAPI's Form defaults collapse an explicitly empty name and an omitted check.
-    return "expected_name" in form
+    return "plain" if "expected_name" in form else None
 
 
 def _card_error(request: Request, error: ValueError, **draft: str):
@@ -488,7 +491,7 @@ def register_cardholder(
 def name_cardholder(
     request: Request, card_last4: str, display_name: str = Form(""),
     cardholder_id: str = Form(""), account_id: str = Form(""),
-    expected_name: str = Form(""), has_expected_name: bool = Depends(_check_cardholder_form),
+    expected_name: str = Form(""), prior_format: str | None = Depends(_check_cardholder_form),
 ):
     """Name the person who spends on a card.
 
@@ -511,9 +514,13 @@ def name_cardholder(
             if len(rows) != 1 or account_id != ("" if scope is None else str(scope)):
                 raise repo_card_holders.CardConflict("Cardholder selection changed. Check the account and card again.")
             # Older clients only knew about observed cards without a role.
-            if not has_expected_name and rows[0]["role"] is not None:
+            if prior_format is None and rows[0]["role"] is not None:
                 raise repo_card_holders.CardConflict("Check the current name before saving a registered card.")
-            if has_expected_name and rows[0]["display_name"] != expected_name:
+            # Native forms normalize line breaks. Compare legacy CR, LF and CRLF losslessly.
+            current_name = rows[0]["display_name"]
+            if prior_format == "hex":
+                current_name = current_name.encode("utf-8").hex()
+            if prior_format is not None and current_name != expected_name:
                 raise repo_card_holders.CardConflict("This name changed. Review the current name before editing again.")
             repo_card_holders.set_name(conn, card_last4, display_name, account_id=scope)
     except ValueError as exc:
