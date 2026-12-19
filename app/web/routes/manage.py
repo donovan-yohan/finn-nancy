@@ -1,4 +1,4 @@
-"""Manage UI: accounts + categories CRUD, opening balances."""
+"""Manage accounts, cards, categories, opening balances and transport settings."""
 from __future__ import annotations
 
 import sqlite3
@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Path, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ...accounting.contract import FlowKind
+from ...api.authority import is_api_request
 from ...config import get_settings
 from ...db import engine, repo_card_holders
 from ...db import (
@@ -17,7 +18,7 @@ from ...db import (
     repo_ledger,
     repo_statement_expectations,
 )
-from ..forms import dollars_to_cents
+from ..forms import dollars_to_cents, local_origin
 from ..templating import templates
 
 
@@ -94,6 +95,8 @@ def editor_context(conn: sqlite3.Connection, month: str) -> dict:
         "account_kinds": sorted(ACCOUNT_KINDS),
         "category_kinds": sorted(CATEGORY_KINDS),
         "brand_owners": sorted(BRAND_OWNERS),
+        "card_accounts": repo_card_holders.card_accounts(conn),
+        "card_roles": repo_card_holders.CARD_ROLES,
         "card_holders": repo_card_holders.listing(conn),
     }
 
@@ -127,10 +130,16 @@ def _context(request: Request) -> dict:
             ),
         )
         capture_metrics = repo_captures.capture_metrics(conn)
+    eligible = {row["account_id"] for row in editor["card_accounts"]}
     return {
         **editor,
         "brand": "finn",
+        "active": "more",
         "read_only": settings.read_only,
+        "can_edit_cards": not settings.read_only and bool(local_origin(request)),
+        "has_unclassified_cards": any(card["account_id"] in eligible and card["role"] is None
+                                      for card in editor["card_holders"]),
+        "card_draft": {},
         "strict_local_mode": settings.strict_local_mode,
         "capture_transports": capture_transports,
         "capture_metrics": capture_metrics,
@@ -170,11 +179,18 @@ def _account_destination(setup_month: str | None) -> str:
 
 
 @router.get("/manage", response_class=HTMLResponse)
-def manage_page(request: Request, setup_month: str | None = None):
+def manage_page(request: Request, setup_month: str | None = None, section: str | None = None,
+                edit_card: int | None = None, existing_card: int | None = None):
     _account_destination(setup_month)
-    return templates.TemplateResponse(
-        request, "manage.html", {**_context(request), "active": "more", "selected_month": setup_month}
-    )
+    context = _context(request)
+    if not context["can_edit_cards"] or existing_card is not None or not any(
+        c["id"] == edit_card for c in context["card_holders"]
+    ):
+        edit_card = None
+    return templates.TemplateResponse(request, "manage.html", {
+        **context, "cards_open": section == "cardholders", "selected_month": setup_month,
+        "edit_card": edit_card, "existing_card": existing_card,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/manage/capture-transports/telegram")
@@ -414,36 +430,99 @@ def set_opening_balance(account_id: int, amount: str = Form(...), posted_on: str
     return RedirectResponse("/manage", status_code=303)
 
 
-async def _check_cardholder_form(request: Request) -> None:
+async def _check_cardholder_form(request: Request) -> str | None:
+    if not is_api_request(request):
+        origin = local_origin(request)
+        if (not origin or request.headers.getlist("origin") != [origin]
+                or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"])):
+            raise HTTPException(403, "Trusted origin required.")
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise HTTPException(415, "Submit a cardholder form.")
     form = await request.form()
-    if (request.query_params or len(form.multi_items()) != len(form)
-            or set(form) not in ({"display_name"}, {"display_name", "cardholder_id", "account_id"})
+    if request.url.query or len(form.multi_items()) != len(form):
+        raise HTTPException(400, "Submit each field once in the form only.")
+    if "card_last4" not in request.path_params:
+        if set(form) != {"account_key", "card_last4", "role"}:
+            raise HTTPException(400, "Submit one account, the last four digits and a role.")
+        return None
+    scoped = {"display_name", "cardholder_id", "account_id"}
+    if (not is_api_request(request) and set(form) == scoped | {"expected_name", "name_encoding"}
+            and form["name_encoding"] == "hex" and form["cardholder_id"]):
+        return "hex"
+    if (set(form) not in ({"display_name"}, scoped, scoped | {"expected_name"})
             or ("cardholder_id" in form and not form["cardholder_id"])):
         raise HTTPException(400, "Submit one cardholder and account with the name.")
+    # FastAPI's Form defaults collapse an explicitly empty name and an omitted check.
+    return "plain" if "expected_name" in form else None
 
 
-@router.post("/manage/cardholders/{card_last4}", dependencies=[Depends(_check_cardholder_form)])
+def _card_error(request: Request, error: ValueError, **draft: str):
+    status = 409 if isinstance(error, repo_card_holders.CardConflict) else 400
+    if is_api_request(request):
+        raise HTTPException(status, str(error), headers={"Cache-Control": "no-store"}) from None
+    return templates.TemplateResponse(request, "manage.html", {
+        **_context(request), "cards_open": True, "card_error": str(error), "card_draft": draft,
+    }, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _card_saved(request: Request, holder_id: int, *, already_registered: bool = False) -> RedirectResponse:
+    destination = "/manage"
+    if not is_api_request(request):
+        notice = f"&existing_card={holder_id}" if already_registered else ""
+        destination = f"/manage?section=cardholders{notice}#cardholder-{holder_id}"
+    return RedirectResponse(destination, status_code=303)
+
+
+@router.post("/manage/cardholders", dependencies=[Depends(_check_cardholder_form)])
+def register_cardholder(
+    request: Request, account_key: str = Form(""), card_last4: str = Form(""), role: str = Form(""),
+):
+    try:
+        with engine.write_tx(get_settings().db_path) as conn:
+            result = repo_card_holders.register(conn, account_key=account_key, card_last4=card_last4, role=role)
+    except ValueError as exc:
+        # Never reflect a pasted full number or truncate it to a valid suffix.
+        return _card_error(request, exc, account_key=account_key,
+                           card_last4=card_last4 if len(card_last4) <= 4 else "", role=role)
+    return _card_saved(request, result.holder_id, already_registered=result.already_registered)
+
+
+@router.post("/manage/cardholders/{card_last4}")
 def name_cardholder(
-    card_last4: str, display_name: str = Form(""),
+    request: Request, card_last4: str, display_name: str = Form(""),
     cardholder_id: str = Form(""), account_id: str = Form(""),
+    expected_name: str = Form(""), prior_format: str | None = Depends(_check_cardholder_form),
 ):
     """Name the person who spends on a card.
 
     Naming is never required: an unnamed card keeps reporting under its
     placeholder rather than blocking a statement or a close.
     """
-    settings = get_settings()
-    with engine.write_tx(settings.db_path) as conn:
-        # set_name is an upsert. Resolve the observed scope under the writer lock
-        # so a stale form cannot create a new mapping or rename another card.
-        rows = conn.execute(
-            "SELECT id, account_id FROM card_holders WHERE card_last4=?", (card_last4,)
-        ).fetchall()
-        if cardholder_id:
-            rows = [row for row in rows if str(row["id"]) == cardholder_id]
-        # Legacy name-only forms are safe only for a lone household default.
-        scope = rows[0]["account_id"] if len(rows) == 1 else None
-        if len(rows) != 1 or account_id != ("" if scope is None else str(scope)):
-            raise HTTPException(409, "Cardholder selection changed. Reload Manage.")
-        repo_card_holders.set_name(conn, card_last4, display_name, account_id=scope)
-    return RedirectResponse("/manage", status_code=303)
+    try:
+        with engine.write_tx(get_settings().db_path) as conn:
+            # set_name is an upsert. Resolve the observed scope under the writer lock
+            # so a stale form cannot create a new mapping or rename another card.
+            rows = conn.execute(
+                """SELECT h.id, h.account_id, h.display_name, r.role
+                   FROM card_holders h LEFT JOIN card_roles r ON r.cardholder_id = h.id
+                   WHERE h.card_last4=?""", (card_last4,)
+            ).fetchall()
+            if cardholder_id:
+                rows = [row for row in rows if str(row["id"]) == cardholder_id]
+            # Legacy name-only forms are safe only for a lone household default.
+            scope = rows[0]["account_id"] if len(rows) == 1 else None
+            if len(rows) != 1 or account_id != ("" if scope is None else str(scope)):
+                raise repo_card_holders.CardConflict("Cardholder selection changed. Check the account and card again.")
+            # Older clients only knew about observed cards without a role.
+            if prior_format is None and rows[0]["role"] is not None:
+                raise repo_card_holders.CardConflict("Check the current name before saving a registered card.")
+            # Native forms normalize line breaks. Compare legacy CR, LF and CRLF losslessly.
+            current_name = rows[0]["display_name"]
+            if prior_format == "hex":
+                current_name = current_name.encode("utf-8").hex()
+            if prior_format is not None and current_name != expected_name:
+                raise repo_card_holders.CardConflict("This name changed. Review the current name before editing again.")
+            repo_card_holders.set_name(conn, card_last4, display_name, account_id=scope)
+    except ValueError as exc:
+        return _card_error(request, exc, display_name=display_name)
+    return _card_saved(request, rows[0]["id"])

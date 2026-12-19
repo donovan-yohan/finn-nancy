@@ -85,8 +85,10 @@ changes made manually in Manage.
 ### Choose an account and import a statement
 
 Use [Manage](MANAGE_API.md) at `GET /api/manage?month=YYYY-MM` to check the
-account, effective statement policy, and prepared requirement. When naming a
-card, match the row ID and account as well as the last four digits.
+account, effective statement policy, and prepared requirement. Guide version 12
+adds `POST /manage/cardholders` to register primary and supplementary cards
+against one existing credit account. Read Manage again before naming a card.
+Match the row ID, account and role as well as the last four digits.
 
 For CSV, OFX, or QFX, start with [structured imports](STRUCTURED_IMPORT_API.md)
 at `GET /api/structured-imports`. Preview stores the original. Keep the import

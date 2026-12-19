@@ -14,6 +14,7 @@ def client(app_env, monkeypatch):
     monkeypatch.setenv('API_TOKEN', 'generated-manage-test')
     monkeypatch.setenv('READ_ONLY', 'false')
     monkeypatch.setenv('STRICT_LOCAL_MODE', 'true')
+    monkeypatch.delenv('PLAID_ORIGIN', raising=False)
     get_settings.cache_clear()
     from app.web.app import create_app
 
@@ -49,12 +50,16 @@ def save(client, path, fields):
 def test_keyed_editor_is_private_read_only_and_month_specific(client, app_env, monkeypatch):
     before = snapshot(app_env)
     data = inspect(client)
+    with engine.read_conn(app_env) as conn:
+        account_key, = conn.execute('SELECT incarnation FROM activity_reference_incarnations WHERE account_id=3').fetchone()
     assert data.keys() == {'read_only', 'month', 'accounts', 'categories', 'cardholders', 'choices'}
     assert not data['read_only']
     assert data['choices'] == {
         'account_kinds': ['cash', 'chequing', 'credit', 'investment', 'savings'],
         'category_kinds': ['expense', 'income', 'transfer'],
         'brand_owners': ['finn', 'nancy', 'shared'],
+        'card_accounts': [{'account_id': 3, 'account_key': account_key}],
+        'card_roles': ['primary', 'supplementary'],
         'statement_configurations': ['configured', 'unconfigured'],
         'statement_requirement_modes': ['required', 'no_statement'],
         'statement_cadences': ['monthly', 'quarterly', 'annual', 'none'],
@@ -105,8 +110,9 @@ def test_discover_create_edit_and_verify_exact_manage_rows(client, app_env):
     assert one(inspect(client)['categories'], id=category['id']) == {'id': category['id'], 'kind': 'expense', **updated}
 
     card = one(before['cardholders'], card_last4='0021', account_id=None)
-    assert card.keys() == {'id', 'card_last4', 'account_id', 'display_name', 'is_named', 'first_seen_at'}
+    assert card.keys() == {'id', 'card_last4', 'account_id', 'display_name', 'is_named', 'first_seen_at', 'role'}
     scoped = one(before['cardholders'], card_last4='0021', account_id=scoped_id)
+    assert card['role'] is scoped['role'] is None
     assert card['is_named'] is False and card['display_name'] == ''
     for name in ('Generated Jo', ''):
         save(client, f"/manage/cardholders/{card['card_last4']}",
@@ -116,6 +122,207 @@ def test_discover_create_edit_and_verify_exact_manage_rows(client, app_env):
         assert one(cards, id=scoped['id']) == scoped
     with engine.read_conn(app_env) as conn:
         assert not conn.execute('SELECT 1 FROM capture_transport_consents').fetchone()
+
+
+def test_keyed_register_and_name_from_empty_preserves_evidence_and_routing(client, app_env):
+    from app.banking.rogers_message import Alert
+    from app.db import repo_rogers_alerts as alerts
+
+    source = 'a' * 64
+    with engine.write_tx(app_env) as conn:
+        other = conn.execute("INSERT INTO accounts(name, kind) VALUES ('Generated travel', 'credit')").lastrowid
+        document = conn.execute("""INSERT INTO source_documents(kind, original_name, storage_ref, mime_type)
+            VALUES ('statement', 'generated.csv', 'synthetic/generated.csv', 'text/csv')""").lastrowid
+        conn.execute("""INSERT INTO statement_lines(source_document_id, account_id, posted_on, raw_description,
+            amount_cents, row_hash, flow_kind) VALUES (?, 3, '2026-05-02', 'Generated purchase', -1200,
+            'generated-row', 'purchase')""", (document,))
+        alert = Alert('b' * 64, '2026-05-02', '0012', -1200, 'CAD', 'Generated shop')
+        assert alerts.advance(conn, source, None, (1, 1), alert=alert) == 'staged'
+
+    def unchanged_state():
+        with engine.read_conn(app_env) as conn:
+            routed, = alerts.list_alerts(conn, source, {'0012': other})
+            unmapped, = alerts.list_alerts(conn, source, {})
+            assert routed['suggested_account_id'] == other and unmapped['suggested_account_id'] is None
+        return [line for line in snapshot(app_env) if not line.startswith(
+            ('INSERT INTO "card_holders"', 'INSERT INTO "card_roles"'))]
+
+    original = unchanged_state()
+    guide = client.get('/api/help').json()['workflows']['manage']
+    assert guide['start'] == 'GET /api/manage'
+    operations = guide['operations']
+    register = 'POST /manage/cardholders'
+    for term in ('choices.card_accounts', 'account_id', 'account_key', 'card_last4', 'choices.card_roles',
+                 'primary', 'supplementary', 'leading zeros'):
+        assert term in operations[register]
+    data = inspect(client)
+    assert data['cardholders'] == []
+    choices = data['choices']
+    assert choices['card_roles'] == ['primary', 'supplementary']
+    assert {row['account_id'] for row in choices['card_accounts']} == {3, other}
+    cards = []
+    for account_id, digits, role in [(3, '0012', 'primary'), (3, '0085', 'supplementary'),
+                                     (other, '0012', 'supplementary')]:
+        account = one(choices['card_accounts'], account_id=account_id)
+        fields = {'account_key': account['account_key'], 'card_last4': digits, 'role': role}
+        save(client, register.split()[1], fields)
+        after = inspect(client)['cardholders']
+        card = one(after, account_id=account_id, card_last4=digits)
+        assert card['role'] == role and card['display_name'] == '' and not card['is_named']
+        assert card['id'] not in {row['id'] for row in cards}
+        assert len(after) == len(cards) + 1 and all(row in after for row in cards)
+        cards.append(card)
+    assert unchanged_state() == original
+    for card, name in zip(cards, ['Generated Jo', 'Generated Kim', 'Generated Pat'], strict=True):
+        before = inspect(client)['cardholders']
+        save(client, f"/manage/cardholders/{card['card_last4']}", {
+            'cardholder_id': card['id'], 'account_id': card['account_id'],
+            'expected_name': card['display_name'], 'display_name': name})
+        assert_card_change(before, inspect(client)['cardholders'], card, name)
+        saved = snapshot(app_env)
+        account = one(choices['card_accounts'], account_id=card['account_id'])
+        save(client, '/manage/cardholders', {'account_key': account['account_key'],
+                                             'card_last4': card['card_last4'], 'role': card['role']})
+        assert snapshot(app_env) == saved
+    assert unchanged_state() == original
+
+
+def test_registered_name_checks_previous_value_and_preserves_valid_text(client, app_env):
+    account, = inspect(client)['choices']['card_accounts']
+    save(client, '/manage/cardholders', {'account_key': account['account_key'],
+                                         'card_last4': '0000', 'role': 'supplementary'})
+    card, = inspect(client)['cardholders']
+    fields = {'cardholder_id': card['id'], 'account_id': card['account_id'], 'display_name': 'New'}
+    path = '/manage/cardholders/0000'
+    original = snapshot(app_env)
+    assert client.post(path, data=fields).status_code == 409
+    assert client.post(path, data=fields | {'expected_name': ['', 'New']}).status_code == 400
+    assert client.post(path, data=fields | {'expected_name': '', 'name_encoding': 'hex'}).status_code == 400
+    for bad in ('x' * 121, 'Al\nBo', 'Jo\r', 'Aa\x00Bb', 'A\u2028B'):
+        assert client.post(path, data=fields | {'display_name': bad, 'expected_name': ''}).status_code == 400
+    assert snapshot(app_env) == original
+    value = 'É' * 120
+    save(client, path, fields | {'display_name': value, 'expected_name': ''})
+    stored, = inspect(client)['cardholders']
+    assert stored['display_name'] == value
+    saved = snapshot(app_env)
+    for stale in ('', 'older'):
+        assert client.post(path, data=fields | {'expected_name': stale}).status_code == 409
+    assert snapshot(app_env) == saved
+    save(client, path, fields | {'expected_name': value, 'display_name': ''})
+    assert inspect(client)['cardholders'] == [card]
+
+
+def test_registration_requires_one_explicit_eligible_account_and_role(client, app_env):
+    path = '/manage/cardholders'
+    with engine.read_conn(app_env) as conn:
+        keys = {row['account_id']: row['incarnation'] for row in conn.execute(
+            'SELECT account_id, incarnation FROM activity_reference_incarnations WHERE account_id IS NOT NULL')}
+    fields = {'account_key': keys[3], 'card_last4': '0012', 'role': 'primary'}
+    before = snapshot(app_env)
+    assert client.post(path, headers={'Authorization': 'Bearer invalid'}, data=fields).status_code == 401
+    assert client.post(path + '?role=primary', data=fields).status_code == 400
+    for key in fields:
+        assert client.post(path, data={k: v for k, v in fields.items() if k != key}).status_code == 400
+        assert client.post(path, data=fields | {key: [fields[key], fields[key]]}).status_code == 400
+    for invalid in ({'display_name': 'Unapproved'}, {'account_id': '3'}, {'role': ''}, {'role': 'Primary'},
+                    {'role': 'secondary'}, {'account_key': ''}, {'account_key': '3'},
+                    *({'card_last4': suffix} for suffix in ('', '012', '00123', '１２３４', '1 23', '0012 ', '0x12'))):
+        assert client.post(path, data=fields | invalid).status_code == 400, invalid
+    for key in (keys[1], keys[2], '0' * 32):
+        assert client.post(path, data=fields | {'account_key': key}).status_code == 409
+    assert snapshot(app_env) == before
+    save(client, path, fields)
+    saved = snapshot(app_env)
+    for conflict in ({'card_last4': '0021'}, {'role': 'supplementary'}):
+        assert client.post(path, data=fields | conflict).status_code == 409
+        assert snapshot(app_env) == saved
+
+
+@pytest.mark.parametrize('change', ['retire', 'noncredit', 'replace'])
+def test_registration_rechecks_account_lifetime_and_kind_under_writer(client, app_env, monkeypatch, change):
+    from contextlib import contextmanager
+
+    with engine.write_tx(app_env) as conn:
+        if change == 'replace':
+            # The unrelated default policy normally prevents physical deletion. Keep FKs enabled.
+            conn.execute('DROP TRIGGER account_statement_policy_after_account_insert')
+        account = conn.execute("INSERT INTO accounts(name, kind) VALUES ('Generated joint', 'credit')").lastrowid
+    selected = one(inspect(client)['choices']['card_accounts'], account_id=account)
+    fields = {'account_key': selected['account_key'], 'card_last4': '0012', 'role': 'primary'}
+    write = engine.write_tx
+    expected = None
+
+    @contextmanager
+    def change_before_lock(db):
+        nonlocal expected
+        with write(db) as conn:
+            if change == 'retire':
+                conn.execute('UPDATE accounts SET is_active=0 WHERE id=?', (account,))
+            elif change == 'noncredit':
+                conn.execute("UPDATE accounts SET kind='savings' WHERE id=?", (account,))
+            else:
+                conn.execute('DELETE FROM accounts WHERE id=?', (account,))
+                conn.execute("INSERT INTO accounts(id, name, kind) VALUES (?, 'Generated joint', 'credit')", (account,))
+        expected = snapshot(db)
+        with write(db) as conn:
+            yield conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, 'write_tx', change_before_lock)
+        assert client.post('/manage/cardholders', data=fields).status_code == 409
+    assert snapshot(app_env) == expected
+    choices = inspect(client)['choices']['card_accounts']
+    assert selected not in choices
+    if change == 'replace':
+        fresh = one(choices, account_id=account)
+        save(client, '/manage/cardholders', fields | {'account_key': fresh['account_key']})
+        assert one(inspect(client)['cardholders'], account_id=account)['role'] == 'primary'
+    else:
+        assert account not in {row['account_id'] for row in choices}
+
+
+def test_card_forms_require_trusted_browser_origin_even_behind_proxy(client, app_env, monkeypatch):
+    origin = 'https://finance.example.invalid'
+    monkeypatch.setenv('PLAID_ORIGIN', origin)
+    get_settings.cache_clear()
+    browser = TestClient(client.app, base_url='http://127.0.0.1:8080', follow_redirects=False)
+    account, = inspect(client)['choices']['card_accounts']
+    path = '/manage/cardholders'
+    fields = {'account_key': account['account_key'], 'card_last4': '0012', 'role': 'primary'}
+    for action in ('register', 'name'):
+        if action == 'name':
+            card, = inspect(client)['cardholders']
+            path += '/0012'
+            fields = {'account_id': 3, 'cardholder_id': card['id'], 'expected_name': '', 'display_name': 'Generated Alex'}
+        before = snapshot(app_env)
+        for headers in ({}, {'Origin': 'http://127.0.0.1:8080'}, {'Origin': 'null'},
+                        {'Origin': 'https://other.example.invalid', 'Host': 'other.example.invalid',
+                         'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'other.example.invalid'},
+                        {'Origin': origin, 'Sec-Fetch-Site': 'cross-site'},
+                        [('Origin', origin), ('Origin', 'https://other.example.invalid')]):
+            assert browser.post(path, data=fields, headers=headers).status_code == 403
+        assert snapshot(app_env) == before
+        result = browser.post(path, data=fields, headers={'Origin': origin, 'Sec-Fetch-Site': 'same-origin'})
+        assert result.status_code == 303 and result.headers['x-fn-caller'] == 'web_ui'
+    saved, = inspect(client)['cardholders']
+    assert saved['display_name'] == 'Generated Alex' and saved['role'] == 'primary'
+
+
+def test_browser_cannot_fall_back_when_last_eligible_account_is_retired(client, app_env):
+    origin = 'http://127.0.0.1:8080'
+    browser = TestClient(client.app, base_url=origin, headers={'Origin': origin}, follow_redirects=False)
+    credit, = inspect(client)['choices']['card_accounts']
+    with engine.write_tx(app_env) as conn:
+        conn.execute('UPDATE accounts SET is_active=0 WHERE id=?', (credit['account_id'],))
+    before = snapshot(app_env)
+    assert not inspect(client)['choices']['card_accounts']
+    result = browser.post('/manage/cardholders', data={
+        'account_key': credit['account_key'], 'card_last4': '0085', 'role': 'supplementary'})
+    assert result.status_code == 409 and 'id="cardholders" open' in result.text
+    assert '••0085' in result.text and 'Supplementary' in result.text
+    assert 'active credit account' in result.text and 'action="/manage/cardholders"' not in result.text
+    assert snapshot(app_env) == before
 
 
 def _colliding_cards(db):
@@ -140,7 +347,8 @@ def test_cardholder_save_requires_one_observed_identity(client, app_env):
     fields = {'cardholder_id': card['id'], 'account_id': card['account_id'], 'display_name': 'Generated Jo'}
     path = f"/manage/cardholders/{card['card_last4']}"
     original = snapshot(app_env)
-    for caller in (client, TestClient(client.app, follow_redirects=False)):
+    origin = 'http://127.0.0.1:8080'
+    for caller in (client, TestClient(client.app, base_url=origin, headers={'Origin': origin}, follow_redirects=False)):
         for suffix, data in [
             ('0021', {'display_name': 'Ambiguous'}),
             ('1000', {'display_name': 'Scoped only'}),
@@ -150,7 +358,12 @@ def test_cardholder_save_requires_one_observed_identity(client, app_env):
             ('0021', fields | {'account_id': 2}),
             ('0021', fields | {'cardholder_id': 9999}),
         ]:
-            assert caller.post('/manage/cardholders/' + suffix, data=data).status_code == 409
+            result = caller.post('/manage/cardholders/' + suffix, data=data)
+            assert result.status_code == 409
+            if caller is not client:
+                assert 'id="cardholders" open' in result.text and result.headers['cache-control'] == 'no-store'
+                assert f'Unsaved name: {data["display_name"]}' in result.text
+                assert f'value="{data["display_name"]}"' not in result.text
         for invalid in ({'display_name': 'Partial', 'account_id': 1},
                         {'display_name': 'Partial', 'cardholder_id': card['id']},
                         fields | {'cardholder_id': ''}, fields | {'display_name': ['First', 'Second']},
@@ -184,6 +397,173 @@ def test_cardholder_rechecks_identity_when_the_writer_is_acquired(client, app_en
     assert one(inspect(client)['cardholders'], id=700) == card | {'id': 700}
 
 
+def test_browser_registers_and_names_cards_from_empty_without_scripts(client, app_env, tmp_path):
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+
+    with engine.write_tx(app_env) as conn:
+        conn.execute("UPDATE accounts SET name='Generated joint' WHERE id=3")
+        other = conn.execute("INSERT INTO accounts(name, kind) VALUES ('Generated joint', 'credit')").lastrowid
+    before = inspect(client)
+    assert not before['cardholders']
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call('Emulation.setDeviceMetricsOverride', width=320, height=760, deviceScaleFactor=1, mobile=True)
+        tab.call('Network.setBypassServiceWorker', bypass=True)
+        tab.call('Emulation.setScriptExecutionDisabled', value=True)
+        tab.call('Page.navigate', url=origin + '/manage')
+        tab.click("document.querySelector('#cardholders > summary')")
+        tab.until("document.querySelector('#cardholders').open")
+        form = "document.querySelector('#cardholders form[action=\"/manage/cardholders\"]')"
+        assert tab.evaluate(f'!!{form}'), 'Register a first card without a prior statement observation'
+        assert tab.evaluate(f'''[...{form}.elements].filter(e => e.name).map(e =>
+            [e.name, e.value, e.required, e.labels[0].textContent.trim()])''') == [
+            ['account_key', '', True, 'Credit account'], ['card_last4', '', True, 'Last four digits'],
+            ['role', '', True, 'Card role']]
+        assert tab.evaluate(f'{form}.elements.card_last4.type') == 'text'
+        tab.evaluate("document.querySelector('#cardholders').scrollIntoView({behavior:'instant'})")
+        tab.sample('manage-register-empty')
+
+        def register(account, suffix, role):
+            options = tab.evaluate(f'[...{form}.elements.account_key.options].map(o => [o.text, o.value])')
+            key, = [key for label, key in options if f'Ledger #{account}' in label and 'Generated joint' in label]
+            assert one(before['choices']['card_accounts'], account_id=account)['account_key'] == key
+            tab.evaluate(f'{form}.elements.account_key.value = {key!r}')
+            tab.click(form + '.elements.card_last4')
+            tab.call('Input.insertText', text=suffix)
+            tab.evaluate(f'{form}.elements.role.value = {role!r}')
+            tab.click(form + ".querySelector('button')")
+
+        def in_view(selector):
+            # Native fragment scrolling and autofocus can start after document load.
+            tab.until(f'''(() => {{
+                const el = document.querySelector({selector!r});
+                if (!el || document.readyState !== 'complete') return false;
+                const r = el.getBoundingClientRect(), previous = window.lastTop;
+                window.lastTop = r.top;
+                return previous === r.top && r.top >= 0 && r.bottom <= innerHeight && r.height > 0
+                    && el.contains(document.elementFromPoint(r.left + r.width/2, r.top + r.height/2));
+            }})()''')
+
+        def arrived(count):
+            tab.until(f'''location.pathname === '/manage' && document.readyState === 'complete'
+                && document.querySelector('#cardholders')?.open
+                && document.querySelectorAll('#cardholders tbody tr').length === {count}''')
+            assert tab.evaluate('document.documentElement.scrollWidth === innerWidth')
+            in_view('#cardholders tr:target [data-label=Name]')
+
+        register(3, '12345', 'primary')
+        assert tab.evaluate(f'{form}.elements.card_last4.validity.patternMismatch')
+        assert not inspect(client)['cardholders']
+        tab.key('Escape', 'Escape', 27)
+        tab.evaluate(f"{form}.elements.card_last4.value = ''")
+        register(3, '0012', 'primary')
+        arrived(1)
+        register(3, '0085', 'primary')
+        tab.until("document.querySelector('#cardholders[open] [role=alert]')?.innerText.includes('primary')")
+        in_view('#cardholders [role=alert]')
+        assert tab.evaluate("document.activeElement === document.querySelector('#cardholders [role=alert]')")
+        assert tab.evaluate(f'Object.fromEntries(new FormData({form}))') == {
+            'account_key': one(before['choices']['card_accounts'], account_id=3)['account_key'],
+            'card_last4': '0085', 'role': 'primary'}
+        assert len(inspect(client)['cardholders']) == 1
+        tab.sample('manage-register-conflict')
+        tab.evaluate(f"{form}.elements.role.value = 'supplementary'")
+        tab.click(form + ".querySelector('button')")
+        arrived(2)
+        register(other, '0012', 'primary')
+        arrived(3)
+        expected = [(3, '0012', 'primary', 'Generated Jo'), (3, '0085', 'supplementary', 'Generated Kim'),
+                    (other, '0012', 'primary', 'Generated Lee')]
+
+        def reload_and_check(*, named):
+            tab.evaluate('window.beforeReload = true')
+            tab.call('Page.reload', ignoreCache=True)
+            tab.until('!window.beforeReload')
+            arrived(3)
+            data = inspect(client)
+            assert data['accounts'] == before['accounts'] and len(data['cardholders']) == 3
+            for account, suffix, role, name in expected:
+                card = one(data['cardholders'], account_id=account, card_last4=suffix)
+                assert card['role'] == role and card['display_name'] == (name if named else '')
+                row = f"document.getElementById('cardholder-{card['id']}')"
+                assert tab.evaluate(f'''(() => {{
+                    const row = {row}, link = row.querySelector('[data-label=Name] a');
+                    const scope = row.querySelector('[data-label=Account]');
+                    return [scope.innerText.includes('Ledger #{account}'),
+                        scope.getBoundingClientRect().bottom <= link.getBoundingClientRect().top,
+                        row.querySelector('[data-label=Card]').innerText.includes('••{suffix}'),
+                        row.querySelector('[data-label=Role]').innerText.includes('{role.capitalize()}'),
+                        link.textContent.includes('Ledger #{account}'), row.querySelector('[data-card-name]').innerText];
+                }})()''') == [True, True, True, True, True, card['display_name'] or 'Unnamed card']
+
+        reload_and_check(named=False)
+        for account, suffix, _, name in expected:
+            card = one(inspect(client)['cardholders'], account_id=account, card_last4=suffix)
+            row = f"document.getElementById('cardholder-{card['id']}')"
+            tab.click(row + ".querySelector('[data-label=Name] a')")
+            tab.until(f"!!{row}?.querySelector('[name=display_name]')")
+            # A native form post must not throw away another card's draft.
+            assert tab.evaluate("document.querySelectorAll('#cardholders form').length") == 1
+            assert tab.evaluate(f"{row}.querySelector('[name=display_name]').labels[0].innerText.includes('Ledger #{account}')")
+            in_view('#cardholders tr:target [name=display_name]')
+            tab.click(row + ".querySelector('input[name=display_name]')")
+            tab.call('Input.insertText', text=name)
+            tab.click(row + ".querySelector('button')")
+            tab.until(f'''location.hash === '#cardholder-{card['id']}' && document.querySelector('#cardholders')?.open
+                && {row}?.querySelector('[data-card-name]')?.innerText === {name!r}''')
+            in_view('#cardholders tr:target [data-label=Name]')
+        reload_and_check(named=True)
+        tab.sample('manage-register-named')
+        saved = snapshot(app_env)
+        register(3, '0085', 'supplementary')
+        tab.until("document.querySelector('#cardholders tr:target [role=status]')?.innerText.includes('already registered')")
+        arrived(3)
+        assert tab.evaluate("document.querySelector('#cardholders tr:target [data-card-name]').innerText") == 'Generated Kim'
+        assert tab.evaluate("document.querySelector('#cardholders tr:target [role=status]').innerText.includes('do not rename')")
+        assert not tab.evaluate("!!document.querySelector('#cardholders [name=display_name], #cardholders tr:target a[href*=edit_card]')")
+        tab.sample('manage-register-duplicate')
+        assert snapshot(app_env) == saved
+        tab.call('Emulation.setDeviceMetricsOverride', width=768, height=900, deviceScaleFactor=1, mobile=False)
+        assert tab.evaluate('''[...document.querySelectorAll(
+            '#cardholders tr :is([data-label=Card], [data-label=Role], [data-label=Status])')].every(el => {
+            const text = document.createRange();
+            text.selectNodeContents(el);
+            return text.getClientRects().length === 1;
+        })''')
+
+
+def test_native_card_editor_preserves_exact_legacy_line_breaks(client, app_env, tmp_path):
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+
+    account, = inspect(client)['choices']['card_accounts']
+    save(client, '/manage/cardholders', {'account_key': account['account_key'],
+                                         'card_last4': '0012', 'role': 'primary'})
+    card, = inspect(client)['cardholders']
+
+    def legacy_name(value):
+        with engine.write_tx(app_env) as conn:
+            conn.execute('UPDATE card_holders SET display_name=? WHERE id=?', (value, card['id']))
+
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call('Network.setBypassServiceWorker', bypass=True)
+        tab.call('Emulation.setScriptExecutionDisabled', value=True)
+        editor = f"/manage?section=cardholders&edit_card={card['id']}#cardholder-{card['id']}"
+        form = "document.querySelector('#cardholders form.manage-cardholder')"
+        for previous, replacement, stale in [('Al\nBo', 'New name', False), ('Al\rBo', '', False),
+                                             ('É\r\nB\'s & C', 'New', False), ('Al\nBo', 'Stale', True)]:
+            legacy_name(previous)
+            tab.call('Page.navigate', url=origin + editor)
+            tab.until(f'!!{form}')
+            tab.evaluate(f'{form}.elements.display_name.value = {replacement!r}')
+            if stale:
+                legacy_name('Al\r\nBo')  # Same normalized form value, different stored name.
+            tab.click(form + ".querySelector('button')")
+            tab.until("!!document.querySelector('#cardholders [role=alert], #cardholders tr:target [data-card-name]')")
+            assert tab.evaluate("!!document.querySelector('#cardholders [role=alert]')") is stale
+            assert inspect(client)['cardholders'][0]['display_name'] == ('Al\r\nBo' if stale else replacement)
+
+
 def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, monkeypatch):
     from tests.test_budget_phone_browser import _browser
     from tests.test_goal_preview_browser import _server
@@ -204,21 +584,34 @@ def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, m
         tab.evaluate("document.querySelector('#cardholders').scrollIntoView({behavior:'instant'})")
         tab.sample('manage-cardholders')
         row = ("[...document.querySelectorAll('#cardholders tbody tr')].find(tr => "
-               f"tr.cells[0].textContent.includes('0021') && tr.cells[2].textContent.includes({account['name']!r}))")
+               "tr.querySelector('[data-label=Card]').textContent.includes('0021') && "
+               f"tr.querySelector('[data-label=Account]').textContent.includes({account['name']!r}))")
+        tab.click(row + ".querySelector('[data-label=Name] a')")
+        tab.until(f"!!({row})?.querySelector('[name=display_name]')")
         tab.click(row + ".querySelector('input[name=display_name]')")
         tab.call('Input.insertText', text='Generated Jo')
         tab.click(row + ".querySelector('button')")
-        tab.until("location.pathname === '/manage' && document.querySelector('#cardholders')?.open === false")
+        tab.until(f"location.pathname === '/manage' && location.hash === '#cardholder-{card['id']}' "
+                  "&& document.querySelector('#cardholders tr:target [data-card-name]')?.innerText === 'Generated Jo'")
         assert_card_change(before, inspect(client)['cardholders'], card, 'Generated Jo')
-        assert tab.evaluate(row + ".querySelector('input[name=display_name]').value") == 'Generated Jo'
-        assert tab.evaluate("""[...document.querySelectorAll('#cardholders label')].every(label =>
-            label.control === label.closest('form').elements.display_name)""")
+        tab.click(row + ".querySelector('[data-label=Name] a')")
+        tab.until(f"({row})?.querySelector('[name=display_name]')?.value === 'Generated Jo'")
+        assert tab.evaluate("document.querySelector('#cardholders tbody label').control === "
+                            "document.querySelector('#cardholders [name=display_name]')")
+        save(client, '/manage/cardholders/0021', {'cardholder_id': card['id'], 'account_id': 1,
+                                                  'expected_name': 'Generated Jo', 'display_name': 'New Jo'})
+        tab.click(row + ".querySelector('button')")
+        tab.until("document.querySelector('#cardholders [role=alert]')?.innerText.includes('name changed')")
+        assert tab.evaluate(row + ".querySelector('[data-card-name]').innerText") == 'New Jo'
+        assert_card_change(before, inspect(client)['cardholders'], card, 'New Jo')
+        tab.click(row + ".querySelector('[data-label=Name] a')")
+        tab.until(f"({row})?.querySelector('[name=display_name]')?.value === 'New Jo'")
         monkeypatch.setenv('READ_ONLY', 'true')
         get_settings.cache_clear()
         tab.call('Page.reload', ignoreCache=True)
         tab.until("document.body?.innerText.includes('Manage is read-only.')")
-        tab.click("document.querySelector('#cardholders > summary')")
-        tab.until("document.querySelector('#cardholders').innerText.includes('Generated Jo')")
+        assert tab.evaluate("document.querySelector('#cardholders').open")
+        tab.until("document.querySelector('#cardholders').innerText.includes('New Jo')")
         assert not tab.evaluate("!!document.querySelector('.manage-settings form')")
         tab.evaluate("""new Promise(requestAnimationFrame).then(() => Promise.all(
             document.querySelector('#cardholders').getAnimations().map(animation => animation.finished)))""")
@@ -291,6 +684,9 @@ def test_read_only_manage_preserves_details_without_editors(client, app_env, mon
         assert browser.post('/manage/capture-transports/telegram', data={
             'decision': 'consented', 'acknowledge': '1'}).status_code == 303
     save(client, '/manage/accounts/1/opening', {'amount': '-12.34', 'posted_on': '2026-05-03'})
+    credit, = inspect(client)['choices']['card_accounts']
+    save(client, '/manage/cardholders', {
+        'account_key': credit['account_key'], 'card_last4': '0085', 'role': 'supplementary'})
     data = inspect(client)
     before = snapshot(app_env)
     monkeypatch.setenv('READ_ONLY', 'true')
@@ -305,6 +701,7 @@ def test_read_only_manage_preserves_details_without_editors(client, app_env, mon
         assert 'Capture reliability' in text and 'Statement policies are read-only.' in text
         assert one(data['accounts'], id=1)['name'] in text and '-$12.34' in text and '2026-05-03' in text
         assert data['categories'][0]['name'] in text and 'Generated sibling' in text and '••0021' in text
+        assert '••0085' in text and 'Supplementary' in text
     assert inspect(client) == data | {'read_only': True}
     assert snapshot(app_env) == before
 
@@ -315,6 +712,7 @@ def test_read_only_refuses_manage_forms_before_opening_a_writer(client, app_env,
         category = conn.execute("SELECT id FROM categories WHERE name != 'Uncategorized' LIMIT 1").fetchone()[0]
         repo_card_holders.observe(conn, '0021')
     account_fields = {'name': 'Generated cash', 'kind': 'cash'}
+    credit, = inspect(client)['choices']['card_accounts']
     category_fields = {'name': 'Generated expense', 'brand_owner': 'shared', 'color': '#112233'}
     forms = {
         '/manage/accounts': account_fields,
@@ -324,6 +722,7 @@ def test_read_only_refuses_manage_forms_before_opening_a_writer(client, app_env,
             'configuration_state': 'unconfigured', 'effective_from_month': '2026-05', 'reason': 'Generated'},
         '/manage/categories': {**category_fields, 'kind': 'expense'},
         f'/manage/categories/{category}': category_fields,
+        '/manage/cardholders': {'account_key': credit['account_key'], 'card_last4': '0021', 'role': 'primary'},
         '/manage/cardholders/0021': {'display_name': 'Generated Jo'},
         '/manage/capture-transports/telegram': {'decision': 'revoked'},
     }
@@ -382,7 +781,13 @@ def test_installed_cli_follows_manage_help_and_checks_a_refused_rename(client, a
             assert server.started
             guide = call('GET /api/help')['workflows']['manage']
             data = call(guide['start'])
+            credit, = data['choices']['card_accounts']
+            operation, = [op for op in guide['operations'] if op.endswith('/cardholders')]
+            call(operation, 303, {'account_key': credit['account_key'], 'card_last4': '0009', 'role': 'primary'})
+            data = call(guide['start'])
             cards = data['cardholders']
+            registered = one(cards, account_id=credit['account_id'], card_last4='0009')
+            assert registered['role'] == 'primary' and not registered['is_named']
             card = one(cards, card_last4='0021', account_id=1)
             operation, = [op for op in guide['operations'] if op.endswith('/cardholders/{card_last4}')]
             call(operation.format(card_last4=card['card_last4']), 303, {

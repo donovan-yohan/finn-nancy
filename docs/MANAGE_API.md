@@ -13,9 +13,9 @@ fn api GET '/api/manage?month=2026-05'
 Check `data.workflows.manage` in help. The Manage read returns `200` with `Cache-Control: no-store`. The CLI wraps the JSON in `data`. Stop before writing if `read_only` is true or the household has not authorized the exact change.
 
 - `month` defaults to the current server month. Supply one `YYYY-MM` to inspect policy and requirement for another month, including a future one. Account details, opening balances, categories, and cardholders are live settings, not historical snapshots.
-- `choices` lists `account_kinds`, `category_kinds`, `brand_owners`, `statement_configurations`, `statement_requirement_modes`, and `statement_cadences`.
+- `choices` lists `account_kinds`, `category_kinds`, `brand_owners`, `card_accounts`, `card_roles`, `statement_configurations`, `statement_requirement_modes`, and `statement_cadences`.
 - Match `accounts` and `categories` by `id`, never by position. Accounts include inactive rows. Names need not identify one account. A null `opening` means no entry. A zero balance is an entry.
-- Match `cardholders` by `id`, `account_id` and `card_last4`. A null `account_id` means the household default. An account-specific row takes precedence for that ledger, even when unnamed. Preserve leading zeros in `card_last4`. Never invent a suffix.
+- Match `cardholders` by `id`, `account_id` and `card_last4`. A null `account_id` means the household default. An account-specific row takes precedence for that ledger, even when unnamed. A null `role` means no one has registered a role. Never infer one from a name, a statement, or an alert.
 
 ## Submit one reviewed form
 
@@ -28,10 +28,9 @@ Use `fn api POST <path> --form --data -` with one JSON object of scalar values o
 | `/manage/accounts/{account_id}/opening` | `amount` as a signed decimal string in the account currency, and `posted_on` as `YYYY-MM-DD`. This creates or replaces the ledger opening, not a monthly adjustment. |
 | `/manage/categories` | `name`, `kind`, `brand_owner`, `color` (`#RRGGBB`). |
 | `/manage/categories/{category_id}` | `name`, `brand_owner`, `color`. Kind stays fixed. Keep the name `Uncategorized` on that system category. |
-| `/manage/cardholders/{card_last4}` | Send `cardholder_id` from the selected row’s `id`, `account_id` from the same row (`""` for the household default, not JSON null), and `display_name` (up to 120 characters, `""` clears). |
+| `/manage/cardholders` | Send only `account_key` from `choices.card_accounts`, `card_last4` as four ASCII digits in a string, and `role` from `choices.card_roles` (`primary` or `supplementary`). |
+| `/manage/cardholders/{card_last4}` | Send `cardholder_id` from the selected row’s `id`, `account_id` from the same row (`""` for the household default, not JSON null), the current `display_name` as `expected_name` (including `""`), and the new `display_name` (one line, up to 120 characters, `""` clears). |
 | `/manage/accounts/{account_id}/statement-policy` | Append a version with the fields below. Do not send a review month as the effective date without an explicit decision. |
-
-Cardholder saves verify all three identifiers inside the write transaction. Missing, changed or ambiguous targets return `409` without creating a mapping. Partial or duplicate form fields return `400`. Older forms with only `display_name` work only for a household default with no other row sharing its suffix. After saving, recheck the selected row and the other rows with the same digits. Clearing a name keeps the row and its scope.
 
 For example, after selecting the account ID from the read and confirming the date, currency, and sign, a synthetic opening form looks like this:
 
@@ -42,6 +41,20 @@ fn api GET '/api/manage?month=2026-05'
 ```
 
 Check `opening.transaction_id` on that account, `posted_on` and `amount_cents: -1234`. An update keeps the transaction ID.
+
+## Register a card, then name the cardholder
+
+1. Start with `GET /api/manage`, even if `cardholders` is empty. Match the approved `accounts[].id` to `choices.card_accounts[].account_id`. Only active credit accounts are eligible. Copy the matching `account_key`, not the numeric ID. The key belongs to that account's lifetime.
+2. Ask for the role and last four digits. Preserve leading zeros, for example `"0012"`. Never submit a full card number. If two cards on this account share those digits, stop. The suffix cannot distinguish them. Another account can use the same suffix.
+3. Submit the registration form above. A new card starts unnamed. Registering an observed card on the same account sets its role without changing its ID or name. Repeating the same role has no effect. A different role for that card, a second primary, or a replaced, inactive or non-credit account returns `409` without a change.
+4. After a `303` or a lost response, read `GET /api/manage` again. Check the account key still matches. Require exactly one `cardholders` row with that `account_id` and `card_last4`. Verify its `role` and, for an existing card, the original `id` and `display_name`. If the account or role differs, stop and confirm the selection before doing anything else.
+5. Use that row's `id`, `account_id`, suffix and current name in the name form. Reread the selected row and all rows sharing its digits. Clearing a name keeps the row, scope and role. Naming verifies all three identifiers and the prior name inside the write transaction. A stale name, missing `expected_name` on a registered card, or changed or ambiguous target returns `409`. Reread and confirm the change instead of overwriting a newer name. For compatibility, unclassified cards still accept the older scoped form without `expected_name`. Name-only forms work only for a lone household default.
+
+Keyed clients send the exact previous name as plain text, including any legacy line breaks. The browser form alone encodes that check to survive native form newline normalization.
+
+Submit each card field once, in the form body only. Missing, extra or repeated fields return `400`. A validated bearer needs no browser origin. Browsers use the configured `PLAID_ORIGIN` or, without it, the HTTP loopback listener. Neither operation creates an account, changes balances, routes email alerts or assigns a card to CSV rows without card evidence.
+
+The PDF source view uses an account-specific name only when the statement review has approved that account. A pending account suggestion is not proof. Viewing a statement never assigns a role or copies a name from another account.
 
 ## Distinguish policy from the prepared requirement
 
