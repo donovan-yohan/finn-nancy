@@ -342,6 +342,8 @@ choice to `POST /connections/data/auto-sync` as JSON: `connection_id`,
 from that schedule’s `revision`, `consent_id` and `access_revision`.
 After any result, even a lost reply, read the same card. Check revision and
 preference separately from `state`, `blocker`, `next_attempt_at` and `outcome`.
+If `auto_sync.attempt_unsaved` is true after a sync, tell the operator the
+server couldn’t save the attempt. Don’t repeat it.
 On conflict, review the new state. On 403, use the currently paired client
 or ask the operator about pairing. Never relink or change consent to fix access.
 

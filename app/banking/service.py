@@ -118,7 +118,8 @@ class BankingService:
                  read_only: Callable[[], bool], home_currency: str = 'CAD',
                  transport: httpx.BaseTransport | None = None,
                  auto_sync_enabled: Callable[[], bool] = lambda: False,
-                 sync_interval_seconds: int = 3600, sync_clock: Callable[[], float] = time.time):
+                 sync_interval_seconds: int = 3600, sync_clock: Callable[[], float] = time.time,
+                 sync_monotonic: Callable[[], float] = time.monotonic):
         self.db_path = db_path
         self.private_dir = private_dir
         self.credentials_file = credentials_file
@@ -130,6 +131,7 @@ class BankingService:
         self.auto_sync_enabled = auto_sync_enabled
         self.sync_interval_seconds = sync_interval_seconds
         self.sync_clock = sync_clock
+        self.sync_monotonic = sync_monotonic
         self.home_currency = home_currency
         self.transport = transport
         self._store = None
@@ -658,10 +660,10 @@ class BankingService:
 
         if interval_seconds is not None and interval_seconds != self.sync_interval_seconds:
             return []
-        now = int(self.sync_clock())
+        now, elapsed = int(self.sync_clock()), self.sync_monotonic()
         with engine.read_conn(self.db_path) as conn:
             return [plan if with_plans else plan.connection_id
-                    for plan in schedules.plans(self, conn) if plan.due(now)]
+                    for plan in schedules.plans(self, conn) if plan.due(now, elapsed)]
 
     def sync(self, connection_id, *, schedule=None):
         from contextlib import contextmanager
@@ -711,18 +713,26 @@ class BankingService:
                         admitted.require_due(self, schedule)
 
             def publish(outcome):
+                # Measure the floor from the response, not from the end of a slow commit.
+                until = self.sync_monotonic() + schedules.RETRY_SECONDS
                 try:
                     with publication() as conn:
-                        schedules.record(conn, admitted, outcome, self.sync_clock())
+                        receipt = schedules.record(conn, admitted, outcome, self.sync_clock())
+                    persisted = receipt
                 except (sqlite3.Error, OSError):
-                    # Even if SQLite rolls back the receipt, don't retry on every poll.
+                    # Losing the receipt must not replace the provider result or mark a
+                    # rolled-back repair as actionable. Keep policy rejections separate.
+                    logger.warning('{"event":"bank_sync_attempt_not_saved"}')
+                    persisted = admitted.persisted
                     now = self.sync_clock()
-                    failure = schedules.Attempt('failed', int(now), admitted.receipt.next_retry(now))
+                    status = 'not_ready' if outcome == 'not_ready' else 'failed'
+                    receipt = schedules.Attempt(status, int(now), admitted.receipt.next_retry(now))
+                if receipt.retry_at is None:
+                    clear_backoff()
+                else:
                     with self._sync_lock:
                         self._sync_backoff[connection_id] = schedules.LocalBackoff(
-                            admitted.generation, admitted.persisted, failure)
-                    raise
-                clear_backoff()
+                            admitted.generation, persisted, receipt, until)
 
             def clear_backoff():
                 with self._sync_lock:

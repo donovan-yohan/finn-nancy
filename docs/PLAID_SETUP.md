@@ -87,7 +87,9 @@ accounts, or change the household’s server settings.
 The server must opt in with `PLAID_AUTO_SYNC_ENABLED=true` and restart.
 `PLAID_SYNC_INTERVAL_SECONDS` defaults to `3600` and accepts `900`–`86400`.
 Connections from before the schedule upgrade follow those settings until the
-member saves a choice. An explicit manual choice stays manual across restarts.
+member saves a choice. To stay on manual, use the paired client, leave
+**Automatic sync** off and choose **Save schedule**. You can do this even
+without current consent. The manual choice survives restarts.
 Turning the server switch off stops automatic requests, not manual **Sync**.
 
 The server checks due connections once a minute, including at startup. The
@@ -101,9 +103,10 @@ change a statement, force a provider refresh or need a webhook.
 
 Last staged means the latest successful local window, even an empty one.
 Failures and an initial “not ready” response do not advance the cursor or
-success time. Automatic retries wait at least 15 minutes. A saved delay survives
-a restart. If the server cannot save the attempt, the delay lasts only in the
-running process. Repair a connection that needs bank sign-in before retrying.
+success time. The running server waits at least 15 minutes before an automatic
+retry, even if its clock jumps ahead. A restart keeps the saved retry time but
+loses any unsaved delay. If Connections says it couldn’t save an attempt, check
+server storage before retrying. Repair a connection that needs bank sign-in.
 Reload Connections to see current status. Do not repeat a sync already in progress.
 
 ### Restore access to schedule settings

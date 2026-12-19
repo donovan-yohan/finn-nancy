@@ -299,6 +299,7 @@ def test_unwritable_attempt_keeps_local_cooldown_until_retry_or_success(banking,
     assert calls == ['/transactions/sync']
     status = service.overview()['connections'][0]['auto_sync']
     assert status['outcome'] == ('not_ready' if result == 'not_ready' else 'failed')
+    assert status['attempt_unsaved']
     assert status['next_attempt_at'] == status['retry_at'] == '2026-06-12T00:15:00Z'
     now[0] += 839
     assert not service.due_sync_connections()
@@ -310,6 +311,7 @@ def test_unwritable_attempt_keeps_local_cooldown_until_retry_or_success(banking,
     assert calls == ['/transactions/sync'] * 2
     status = service.overview()['connections'][0]['auto_sync']
     assert status['outcome'] is status['retry_at'] is None
+    assert not status['attempt_unsaved']
     assert len(rows(service, 'bank_windows')) == 1
     assert_staging_only(service)
 
@@ -406,6 +408,7 @@ def test_safe_retry_preserves_last_success_and_only_committed_success_clears_it(
     status = connection['auto_sync']
     assert status['outcome'] == 'failed'
     assert status['attempted_at'] == '2026-06-12T00:15:00Z'
+    assert not status['attempt_unsaved']
     assert status['retry_at'] == status['next_attempt_at'] == '2026-06-12T00:30:00Z'
     assert rows(service, 'bank_sync_attempts') == [(cid, 'failed', now[0], now[0] + 900)]
     for canary in ('PRIVATE_MESSAGE', 'RATE_LIMIT_EXCEEDED'):

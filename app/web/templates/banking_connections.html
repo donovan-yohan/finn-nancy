@@ -38,7 +38,8 @@
   <form class="household-schedule" data-form="auto-sync" method="post" action="/connections/data/auto-sync" autocomplete="off"
         data-scope="{{ key }}" data-draft-key="{{ key }}" data-connection-id="{{ c.id }}" data-member-id="{{ c.member_id }}"
         data-revision="{{ s.revision }}" data-consent-id="{{ s.consent_id if s.consent_id is not none else '' }}"
-        data-access-revision="{{ s.access_revision }}" data-can-enable="{{ 'true' if s.can_enable else 'false' }}"
+        data-access-revision="{{ s.access_revision }}" data-can-edit="{{ 'true' if editable else 'false' }}"
+        data-can-enable="{{ 'true' if s.can_enable else 'false' }}"
         aria-label="Automatic sync for {{ title }}">
     <p data-schedule-state="{{ s.state }}" id="{{ key }}-state">
       {% if s.state == 'scheduled' %}<span class="fn-status">Scheduled</span> · {{ 'Next retry' if s.outcome else 'Next attempt' }}: {{ timestamp(s.next_attempt_at) if s.next_attempt_at else 'Next server check' }}
@@ -53,6 +54,7 @@
       {% elif s.outcome == 'repair' %}Sync stopped. Bank sign-in required.
       {% else %}Sync failed. No new activity was staged.{% endif %}
       {% if s.state == 'off' %}Try Sync again later.{% endif %}
+      {% if s.attempt_unsaved %}Couldn’t save this attempt. A restart may shorten the retry delay.{% endif %}
       {% if s.attempted_at %}Last attempt: {{ timestamp(s.attempted_at) }}{% endif %}
     </p>
     {% endif %}

@@ -141,7 +141,7 @@
     function scheduleFence(form) {
       const data = form.dataset;
       if (data.form === 'auto-sync') return [data.memberId, data.revision, data.consentId,
-        data.accessRevision, data.canEnable, form.elements.enabled.disabled].join(':');
+        data.accessRevision, data.canEdit, data.canEnable, form.elements.enabled.disabled].join(':');
     }
     function initialize() {
       for (const time of all('time[datetime]')) {
@@ -178,7 +178,7 @@
       }
       if (form.dataset.form === 'auto-sync') {
         const enabled = form.elements.enabled;
-        const locked = enabled.disabled || owner.busy || owner.blocked;
+        const locked = form.dataset.canEdit !== 'true' || owner.busy || owner.blocked;
         const canEnable = form.dataset.canEnable === 'true';
         const dirty = !same(values(form), baselines.get(form));
         form.elements.interval_seconds.disabled = locked || !enabled.checked || !canEnable;

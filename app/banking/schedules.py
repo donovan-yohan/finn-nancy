@@ -48,6 +48,7 @@ class LocalBackoff(NamedTuple):
     generation: int
     persisted: Attempt
     failure: Attempt
+    until: float
 
     def applies(self, generation, persisted) -> bool:
         return self.generation == generation and self.persisted == persisted
@@ -67,6 +68,7 @@ class Plan:
     due_at: int
     persisted: Attempt
     receipt: Attempt
+    retry_monotonic: float | None
 
     @property
     def state(self) -> str:
@@ -74,15 +76,16 @@ class Plan:
             return 'blocked'
         return 'scheduled' if self.enabled else 'off'
 
-    def due(self, now: int) -> bool:
-        return self.state == 'scheduled' and self.due_at <= now
+    def due(self, now: int, elapsed: float) -> bool:
+        return (self.state == 'scheduled' and self.due_at <= now
+                and (self.retry_monotonic is None or self.retry_monotonic <= elapsed))
 
     def require_due(self, service, schedule, expected: Plan | None = None) -> None:
         if (not schedule.may_continue() or not service.auto_sync_enabled()
                 or schedule.interval_seconds != service.sync_interval_seconds
                 or self.state != 'scheduled' or (expected is not None and self != expected)):
             raise BankingError('auto_sync_ineligible')
-        if not self.due(int(service.sync_clock())):
+        if not self.due(int(service.sync_clock()), service.sync_monotonic()):
             raise BankingError('auto_sync_not_due')
 
     def require_manual(self, expected: Plan) -> None:
@@ -123,10 +126,13 @@ def _blocker(service, row, server_enabled):
 def plans(service, conn, connection_id=None):
     """Read one snapshot, without opening the private store or probing Plaid."""
     server_enabled = service.auto_sync_enabled()
+    predicate = '' if connection_id is None else 'WHERE c.id=?'
+    params = () if connection_id is None else (connection_id,)
     for row in conn.execute(f'''SELECT c.id, c.state, c.generation, m.is_active, m.name_required,
                cs.id AS consent_id, cs.version, cs.granted,
                s.enabled, s.interval_seconds, s.revision,
-               t.outcome, t.attempted_at, t.retry_at, unixepoch(({_LATEST_WINDOW})) AS staged_at,
+               t.outcome, t.attempted_at, t.retry_at,
+               CAST(strftime('%s', ({_LATEST_WINDOW})) AS INTEGER) AS staged_at,
                EXISTS (SELECT 1 FROM bank_accounts ba
                    JOIN v_bank_bindings b ON b.bank_account_id=ba.id AND b.included=1
                    JOIN accounts a ON a.id=b.account_id AND a.is_active=1
@@ -136,20 +142,22 @@ def plans(service, conn, connection_id=None):
         LEFT JOIN bank_sync_schedules s ON s.connection_id=c.id
         LEFT JOIN bank_sync_attempts t ON t.connection_id=c.id
             AND (t.outcome!='repair' OR c.state='needs_repair')
-        WHERE (? IS NULL OR c.id=?) ORDER BY c.id''', (connection_id, connection_id)):
+        {predicate} ORDER BY c.id''', params):
         interval = row['interval_seconds'] or service.sync_interval_seconds
         enabled = server_enabled if row['revision'] is None else bool(row['enabled'])
         cadence = row['staged_at'] + interval if row['staged_at'] is not None else 0
         persisted = Attempt('repair' if row['state'] == 'needs_repair' else row['outcome'],
                             row['attempted_at'], row['retry_at'])
-        # A failed receipt write may delay polling, never mask a newer committed result.
+        # A local timer must never mask a newer committed result.
         with service._sync_lock:
             local = service._sync_backoff.get(row['id'])
-        receipt = local.failure if local and local.applies(row['generation'], persisted) else persisted
+        if local and not local.applies(row['generation'], persisted):
+            local = None
+        receipt = local.failure if local else persisted
         yield Plan(connection_id=row['id'], generation=row['generation'], consent_id=row['consent_id'],
                    enabled=enabled, interval_seconds=interval, revision=row['revision'] or 0,
                    blocker=_blocker(service, row, server_enabled), due_at=max(cadence, receipt.retry_at or 0),
-                   persisted=persisted, receipt=receipt)
+                   persisted=persisted, receipt=receipt, retry_monotonic=local.until if local else None)
 
 
 def current(service, conn, connection_id) -> Plan:
@@ -159,7 +167,7 @@ def current(service, conn, connection_id) -> Plan:
     return plan
 
 
-def record(conn, plan: Plan, outcome: str, now: float) -> None:
+def record(conn, plan: Plan, outcome: str, now: float) -> Attempt:
     """Publish only after rechecking this attempt inside the writer transaction."""
     if outcome == 'repair':
         changed = conn.execute('''UPDATE bank_connections SET state='needs_repair',generation=generation+1
@@ -173,15 +181,23 @@ def record(conn, plan: Plan, outcome: str, now: float) -> None:
         VALUES (?,?,?,?) ON CONFLICT(connection_id) DO UPDATE SET outcome=excluded.outcome,
         attempted_at=excluded.attempted_at,retry_at=excluded.retry_at''',
         (plan.connection_id, outcome, int(now), retry_at))
+    return Attempt(outcome, int(now), retry_at)
 
 
 def describe(service, conn, connection):
     plan = current(service, conn, connection['id'])
-    next_attempt = max(int(service.sync_clock()), plan.due_at) if plan.state == 'scheduled' else None
+    next_attempt = None
+    if plan.state == 'scheduled':
+        now = service.sync_clock()
+        next_attempt = max(int(now), plan.due_at)
+        if plan.retry_monotonic is not None:
+            remaining = plan.retry_monotonic - service.sync_monotonic()
+            if remaining > 0:
+                next_attempt = max(next_attempt, ceil(now + remaining))
     return {
         'enabled': plan.enabled, 'inherited': plan.revision == 0,
         'interval_seconds': plan.interval_seconds, 'revision': plan.revision,
         'state': plan.state, 'blocker': plan.blocker, 'next_attempt_at': _utc(next_attempt),
         'outcome': plan.receipt.outcome, 'attempted_at': _utc(plan.receipt.attempted_at),
-        'retry_at': _utc(plan.receipt.retry_at),
+        'retry_at': _utc(plan.receipt.retry_at), 'attempt_unsaved': plan.receipt != plan.persisted,
     }

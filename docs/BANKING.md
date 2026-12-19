@@ -75,12 +75,17 @@ staging. The lifespan poller uses per-connection local single flight with manual
 sync and the same cursor/generation commit fence. It rechecks current member
 consent, the original consent revision, opt-in and an included active account at
 admission, dispatch and activation. No provider call spans a SQLite write lock.
-Automatic retries after a failure or `not_ready` wait at least 15 minutes.
-A saved attempt survives restarts. If SQLite cannot commit the attempt, the
-running server still delays retries for that connection, but a restart loses
-that local delay. A newer committed result supersedes it. The next successful
-window clears the saved attempt in the same transaction. A saved sign-in error
-requires repair instead of automatic retry.
+After a failure or `not_ready`, the running server waits at least 15 elapsed
+minutes before an automatic retry, even if the clock jumps ahead. `retry_at`
+is the UTC deadline. `next_attempt_at` also accounts for the elapsed delay
+and the connection’s interval. Only saved UTC deadlines survive a restart.
+
+If SQLite cannot save the attempt, manual Sync still returns the original
+result. The overview shows `auto_sync.attempt_unsaved=true`, and the server
+logs `bank_sync_attempt_not_saved` without bank details. A newer committed
+result supersedes the local delay. A successful window clears the saved
+attempt in the same transaction. A saved sign-in error requires repair
+instead of automatic retry.
 
 ## Frozen producer schema for category fingerprints
 

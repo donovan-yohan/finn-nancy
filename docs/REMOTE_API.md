@@ -96,6 +96,10 @@ A saved preference can be blocked. Resolve stale choices with the member before
 resubmitting. For a `403`, use the currently paired client or ask the operator about
 [pairing](PLAID_SETUP.md#restore-access-to-schedule-settings). Do not relink.
 
+After a sync, `auto_sync.attempt_unsaved=true` means the server could not
+persist the latest attempt. Its retry delay can be lost on restart. Report
+the storage problem to the operator rather than repeating the request.
+
 ### Choose an account and import a statement
 
 Use [Manage](MANAGE_API.md) at `GET /api/manage?month=YYYY-MM` to check the

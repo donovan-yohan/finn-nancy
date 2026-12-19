@@ -85,7 +85,7 @@ def _rows(path, *tables):
 
 
 @pytest.mark.parametrize('not_ready', [True, False])
-def test_manual_sync_preserves_provider_result_when_receipt_fails(household, household_db, not_ready):
+def test_manual_sync_preserves_provider_result_when_receipt_fails(household, household_db, not_ready, caplog):
     connect, _ = household
     client = connect(key=GENERATED_KEY)
     cid = _link(client)
@@ -112,6 +112,10 @@ def test_manual_sync_preserves_provider_result_when_receipt_fails(household, hou
         assert response.json() == {'detail': 'RATE_LIMIT_EXCEEDED'}
     card = _card(client)
     assert card['outcome'] == ('not_ready' if not_ready else 'failed') and card['retry_at']
+    assert card['attempt_unsaved']
+    assert 'Couldn’t save this attempt' in client.get('/connections').text
+    warnings = [r.getMessage() for r in caplog.records if r.name == 'uvicorn.error.banking' and r.levelname == 'WARNING']
+    assert warnings == ['{"event":"bank_sync_attempt_not_saved"}']
     assert calls == ['/transactions/sync']
     assert not any(_rows(household_db, 'bank_windows', 'bank_sync_attempts', 'bank_observations').values())
 

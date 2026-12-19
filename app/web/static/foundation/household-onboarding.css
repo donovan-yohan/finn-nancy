@@ -34,4 +34,11 @@
 .household-consent-body .form-text { margin:0; }
 .household-no-banks { margin-top:var(--space-4); }
 .household-pending { margin-block:var(--space-4); }
-@media (max-width:359px) { .household-binding .fn-actions .btn { width:100%; } }
+@media (max-width:359px) {
+  [data-household-onboarding]>.fn-page-head { padding-block:var(--space-3); gap:var(--space-2); }
+  .household-member { padding-top:var(--space-3); }
+  .household-connection { margin-top:var(--space-2); padding-top:var(--space-2); }
+  .household-connection>.fn-section-head { row-gap:var(--space-1); }
+  .household-schedule-controls>.fn-field { flex-basis:7.5em; }
+  .household-binding .fn-actions .btn { width:100%; }
+}
