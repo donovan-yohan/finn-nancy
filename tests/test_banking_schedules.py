@@ -31,10 +31,68 @@ def second_connection(service, account):
     return cid
 
 
+@pytest.mark.parametrize('persisted', [True, False])
+@pytest.mark.parametrize('manual', [True, False])
+def test_clock_jump_cannot_bypass_elapsed_retry_floor(banking, persisted, manual):
+    service, cid, _, pages, calls = banking
+    service.auto_sync_enabled = lambda: True
+    clocks = [datetime(2026, 6, 12, tzinfo=UTC).timestamp(), 100.0]
+    service.sync_clock = lambda: clocks[0]
+    service.sync_monotonic = lambda: clocks[1]
+    if not persisted:
+        with engine.write_tx(service.db_path) as conn:
+            conn.execute("""CREATE TRIGGER unavailable BEFORE INSERT ON bank_sync_attempts
+                BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+    pages[:] = [page(cursor=''), page()]
+    schedule = SyncSchedule(3600, lambda: True)
+    poller = AutoSync(service, schedule)
+    if manual:
+        assert service.sync(cid)['status'] == 'not_ready'
+    else:
+        poller.poll()
+    assert bool(rows(service, 'bank_sync_attempts')) == persisted
+    clocks[0] += 900
+    clocks[1] += 60
+    assert not service.due_sync_connections()
+    assert service.overview()['connections'][0]['auto_sync']['next_attempt_at'] == '2026-06-12T00:29:00Z'
+    with pytest.raises(BankingError, match='auto_sync_not_due'):
+        service.sync(cid, schedule=schedule)
+    clocks[0] += 839.875
+    clocks[1] += 839.875
+    poller.poll()
+    assert calls == ['/transactions/sync']
+    clocks[0] += 0.125
+    clocks[1] += 0.125
+    poller.poll()
+    assert calls == ['/transactions/sync'] * 2
+    assert len(rows(service, 'bank_windows')) == 1 and not rows(service, 'bank_sync_attempts')
+    assert_staging_only(service)
+
+
+def test_single_connection_schedule_uses_index_without_unixepoch(banking):
+    from app.banking import schedules
+
+    service, cid, _, _, _ = banking
+    service.auto_sync_enabled = lambda: True
+    assert service.sync(cid)['status'] == 'synced'
+    with engine.read_conn(service.db_path) as conn:
+        # Older SQLite builds have strftime, but no unixepoch function.
+        conn.create_function('unixepoch', 1, None)
+        statements = []
+        conn.set_trace_callback(statements.append)
+        plan = schedules.current(service, conn, cid)
+        conn.set_trace_callback(None)
+        assert plan.due_at > int(service.sync_clock())
+        [query] = statements
+        details = [row['detail'] for row in conn.execute('EXPLAIN QUERY PLAN ' + query)]
+        assert any('SEARCH c USING INTEGER PRIMARY KEY' in line for line in details), details
+
+
 def test_one_schedule_per_connection_with_independent_failure_and_cadence(banking):
     service, first, account, _, calls = banking
     now = [datetime(2026, 6, 12, tzinfo=UTC).timestamp()]
     service.sync_clock = lambda: now[0]
+    service.sync_monotonic = service.sync_clock
     second = second_connection(service, account)
     with engine.write_tx(service.db_path) as conn:
         conn.execute('''INSERT INTO bank_accounts(connection_id,provider_account_id,name,currency,kind)
@@ -206,6 +264,7 @@ def test_unwritable_attempt_keeps_local_cooldown_until_retry_or_success(banking,
     service.auto_sync_enabled = lambda: True
     now = [datetime(2026, 6, 12, tzinfo=UTC).timestamp()]
     service.sync_clock = lambda: now[0]
+    service.sync_monotonic = service.sync_clock
     poller = AutoSync(service, SyncSchedule(3600, lambda: True))
     write = engine.write_tx
 
@@ -226,17 +285,20 @@ def test_unwritable_attempt_keeps_local_cooldown_until_retry_or_success(banking,
     service.transport = httpx.MockTransport(provider)
     with monkeypatch.context() as patch:
         patch.setattr(engine, 'write_tx', cannot_commit)
-        if manual:
-            with pytest.raises(sqlite3.OperationalError, match='synthetic rollback'):
-                service.sync(cid)
-        else:
+        if not manual:
             poller.poll()
+        elif result == 'not_ready':
+            assert service.sync(cid)['status'] == 'not_ready'
+        else:
+            code = 'ITEM_LOGIN_REQUIRED' if result == 'repair' else 'provider_request_failed'
+            with pytest.raises(BankingError, match=code):
+                service.sync(cid)
     assert not rows(service, 'bank_sync_attempts') and not rows(service, 'bank_windows')
     now[0] += 60
     poller.poll()
     assert calls == ['/transactions/sync']
     status = service.overview()['connections'][0]['auto_sync']
-    assert status['outcome'] == 'failed'
+    assert status['outcome'] == ('not_ready' if result == 'not_ready' else 'failed')
     assert status['next_attempt_at'] == status['retry_at'] == '2026-06-12T00:15:00Z'
     now[0] += 839
     assert not service.due_sync_connections()
@@ -268,7 +330,7 @@ def test_local_cooldown_is_per_connection_and_yields_to_newer_receipt(banking, m
     service.transport = httpx.MockTransport(lambda req: httpx.Response(503, json={'error_code': 'UNKNOWN'}))
     with monkeypatch.context() as patch:
         patch.setattr(schedules, 'record', fail_write)
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(BankingError, match='provider_request_failed'):
             service.sync(cid)
     assert service.due_sync_connections() == [other]
     assert service.overview()['connections'][0]['auto_sync']['outcome'] == 'failed'

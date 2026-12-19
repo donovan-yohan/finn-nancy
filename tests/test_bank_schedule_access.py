@@ -84,6 +84,38 @@ def _rows(path, *tables):
         return {name: conn.execute(f'SELECT * FROM {name}').fetchall() for name in tables}
 
 
+@pytest.mark.parametrize('not_ready', [True, False])
+def test_manual_sync_preserves_provider_result_when_receipt_fails(household, household_db, not_ready):
+    connect, _ = household
+    client = connect(key=GENERATED_KEY)
+    cid = _link(client)
+    service = client.app.state.banking_service
+    calls = []
+
+    def provider(request):
+        calls.append(request.url.path)
+        if not_ready:
+            return httpx.Response(200, json={'added': [], 'modified': [], 'removed': [],
+                                             'has_more': False, 'next_cursor': ''})
+        return httpx.Response(429, json={'error_code': 'RATE_LIMIT_EXCEEDED', 'error_message': 'private'})
+
+    service.transport = httpx.MockTransport(provider)
+    with engine.write_tx(household_db) as conn:
+        conn.execute("""CREATE TRIGGER unavailable BEFORE INSERT ON bank_sync_attempts
+            BEGIN SELECT RAISE(ABORT, 'synthetic receipt failure'); END""")
+    response = client.post('/connections/data/sync', json={'connection_id': cid})
+    if not_ready:
+        assert response.status_code == 200
+        assert response.json() == {'status': 'not_ready', 'observations': 0}
+    else:
+        assert response.status_code == 409
+        assert response.json() == {'detail': 'RATE_LIMIT_EXCEEDED'}
+    card = _card(client)
+    assert card['outcome'] == ('not_ready' if not_ready else 'failed') and card['retry_at']
+    assert calls == ['/transactions/sync']
+    assert not any(_rows(household_db, 'bank_windows', 'bank_sync_attempts', 'bank_observations').values())
+
+
 @pytest.mark.parametrize('keyed', [True, False])
 def test_new_exchange_grants_only_the_initiating_client_across_restart(household, household_db, keyed):
     connect, provider = household

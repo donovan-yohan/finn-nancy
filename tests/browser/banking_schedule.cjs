@@ -214,10 +214,14 @@ module.exports = function schedules({c, base, root, cases, visit, click, set, se
     await c.until(`!document.querySelector('${card(id)}').getAnimations({subtree:true}).some(a=>a.playState==='running' && Number.isFinite(a.effect.getComputedTiming().endTime))`);
   }
   async function firstScreen(theme) {
+    await c.eval('document.fonts.ready.then(()=>true)');
     await ready(1);
     assert.equal(await c.eval('document.documentElement.dataset.theme'), theme);
-    assert.ok(await read(1, (_, schedule) => scrollY===0 && schedule.getBoundingClientRect().bottom<=innerHeight),
-      'the first bank’s schedule should fit the initial viewport');
+    const screen = await read(1, (_, schedule) => ({width:innerWidth, height:innerHeight, scrollY,
+      top:schedule.getBoundingClientRect().top, bottom:schedule.getBoundingClientRect().bottom,
+      saveTop:schedule.querySelector('[data-save]').getBoundingClientRect().top}));
+    assert.ok(screen.scrollY === 0 && screen.top >= 0 && screen.bottom <= screen.height,
+      `the first bank’s schedule should fit the initial viewport: ${theme} ${JSON.stringify(screen)}`);
   }
   async function captureCard(id, mode, width, theme, zoom) {
     await viewport(width);
@@ -371,6 +375,28 @@ module.exports = function schedules({c, base, root, cases, visit, click, set, se
     const off = await state(2);
     assert.ok(!off.enabled && off.locked && off.saveDisabled && off.manualDisabled);
     assert.equal((await manifest()).consents, before.consents);
+    // An older connection inherits Manual while the operator switch is off. The paired
+    // browser must be able to opt out explicitly without restoring member consent.
+    await configure('setup/server_off');
+    await configure('inherited-secondary');
+    await reload();
+    const inherited = await state(2);
+    assert.equal(inherited.revision, 0);
+    assert.ok(!inherited.enabled && inherited.locked && inherited.intervalDisabled && inherited.manualDisabled);
+    assert.equal(inherited.saveDisabled, false, 'an inherited Manual preference can be saved without consent');
+    await save(2);
+    await configure('setup/ready');
+    await reload();
+    const explicit = await state(2);
+    assert.equal(explicit.revision, 1);
+    assert.ok(!explicit.enabled && explicit.locked && explicit.saveDisabled && explicit.manualDisabled);
+    const saved = await manifest();
+    assert.equal(saved.schedule_posts, before.schedule_posts + 2);
+    assert.equal(saved.consents, before.consents);
+    assert.deepEqual(saved.dispatched, before.dispatched);
+    assert.deepEqual(saved.schedules[0], before.schedules[0]);
+    assert.equal(saved.schedules[1].enabled, 0);
+    assert.equal(saved.schedules[1].revision, 1);
     await c.call('Network.clearBrowserCookies');
     await reload();
     for (const id of [1,2]) {

@@ -132,6 +132,12 @@ def generated_banking(root: Path, origin: str):
                 'transactions':conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0],
                 'associations':conn.execute('SELECT COUNT(*) FROM bank_associations').fetchone()[0],
                 'dispatched':dispatched,'failures':dict(failures),'fixture_only':True}
+    @app.post('/__banking_fixture/inherited-secondary')
+    def inherited_secondary():
+        with engine.write_tx(service.db_path) as conn:
+            deleted = conn.execute('DELETE FROM bank_sync_schedules WHERE connection_id=2')
+            assert deleted.rowcount == 1
+        return {'fixture_only': True}
     @app.post('/__banking_fixture/failure/{phase}')
     def failure(phase: str):
         if phase in {'read', 'bind', 'sync_not_ready', 'sync_failed', 'sync_repair'}:
