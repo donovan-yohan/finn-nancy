@@ -15,6 +15,8 @@ banking = BankingService(
     enabled=lambda: get_settings().plaid_enabled,
     strict_local=lambda: get_settings().strict_local_mode,
     read_only=lambda: get_settings().read_only,
+    auto_sync_enabled=lambda: get_settings().plaid_auto_sync_enabled,
+    sync_interval_seconds=settings.plaid_sync_interval_seconds,
     home_currency=settings.home_currency,
 )
 app.include_router(build_router(banking))
@@ -27,6 +29,17 @@ The shared trusted-household operator selects a member for consent attribution. 
 Validated shared API-key clients may use the same `/connections/data/*` endpoints without browser CSRF/Origin headers. Unkeyed browser calls still require the exact configured origin and a server-minted session/CSRF token. API Link sessions use an opaque key-derived binding, not a fabricated browser cookie; their completion cannot be taken over by an unkeyed browser or a rotated key. Provider verification, consent revision, one-shot uncertainty and egress gates are unchanged. Request caller metadata distinguishes API from UI for diagnostics, not individual consent identity.
 
 Generated acceptance and source-freeze evidence will be recorded below after execution. No real provider authorization or rollout is part of local acceptance.
+
+## Schedule access
+
+The client that starts a new Link receives editing access to that connection
+only when the server exchanges the verified token and commits the Item. The
+client proof is independent of the short-lived Link session. A member ID, an
+account owner, a different bearer, a repair or a return from Plaid is not proof.
+The server checks the current grant, member, consent and schedule revisions
+in the preference write. The [operator pairing procedure](PLAID_SETUP.md#restore-access-to-schedule-settings)
+replaces one editor without giving consent or changing the schedule. This is
+client continuity, not personal authentication on a shared device.
 
 ## Transaction staging and disclosure
 
@@ -51,8 +64,9 @@ For each connection, `last_staged_at` is the UTC timestamp of its latest committ
 `bank_windows` generation, or `null` if none. An empty result with a valid cursor
 qualifies; a failed or rolled-back window does not. A cursorless initial request
 returning an empty terminal result with an empty `next_cursor` returns
-`not_ready` with no writes. It is retried on the normal paced schedule rather
-than reported as a failure. An empty cursor at any later point is invalid.
+`not_ready`. Only the safe attempt status and retry time are saved. The
+cursor and observations do not advance. An empty cursor at any later point
+is invalid.
 Repair state does not erase the last successful stage. Connections shows a
 page-load snapshot of local staging time, not bank data age.
 
@@ -61,6 +75,17 @@ staging. The lifespan poller uses per-connection local single flight with manual
 sync and the same cursor/generation commit fence. It rechecks current member
 consent, the original consent revision, opt-in and an included active account at
 admission, dispatch and activation. No provider call spans a SQLite write lock.
+After a failure or `not_ready`, the running server waits at least 15 elapsed
+minutes before an automatic retry, even if the clock jumps ahead. `retry_at`
+is the UTC deadline. `next_attempt_at` also accounts for the elapsed delay
+and the connection’s interval. Only saved UTC deadlines survive a restart.
+
+If SQLite cannot save the attempt, manual Sync still returns the original
+result. The overview shows `auto_sync.attempt_unsaved=true`, and the server
+logs `bank_sync_attempt_not_saved` without bank details. A newer committed
+result supersedes the local delay. A successful window clears the saved
+attempt in the same transaction. A saved sign-in error requires repair
+instead of automatic retry.
 
 ## Frozen producer schema for category fingerprints
 

@@ -77,30 +77,69 @@ If the member authorizes **both** removal and withdrawal, disconnect each approv
 
 ## Optional automatic staging
 
-The default is manual sync. With the Plaid connection configured, set
-`PLAID_AUTO_SYNC_ENABLED=true` in the server environment and restart the app.
-`PLAID_SYNC_INTERVAL_SECONDS` defaults to `3600` and accepts `900`–`86400`.
-The app checks once a minute for due connections, including on startup. It
-requires a writable instance, Plaid enabled, strict-local mode off, current
-member consent, an active connection and at least one included mapping to an
-active ledger account. Operator opt-in starts automatic staging for existing
-eligible connections under their current member grants; it does not ask members
-to consent again or relink. Withdrawing consent stops both manual and automatic
-requests; disabling automatic staging alone leaves manual sync available. The request is Item-wide: Plaid may return observations
-for other already discovered accounts on that connection, without including or
-mapping them automatically.
+On **Connections**, a new bank starts on manual sync. The member who authorized
+that bank can turn on **Automatic sync**, choose an interval and save on the
+connection card as soon as Link finishes. Use the member’s own browser profile
+or their dedicated API client to start Link. One schedule covers all accounts
+at that login. Saving a schedule does not contact Plaid, give consent, select
+accounts, or change the household’s server settings.
 
-A due failure or an initial “Plaid isn’t ready yet” response retries no sooner
-than 15 minutes later while eligible; that delay is process-local and reset by
-a restart. The initial not-ready response does not save a window or advance
-the cursor. A connection that needs
-repair stops polling until repaired. Manual Sync remains available; if that
-connection is already syncing, wait for it to finish. Connections shows the
-last successfully staged window (including a ready but empty result), not when
-the bank last updated. Reload Connections to check for updates. Automatic sync only fetches and stages available observations;
-it does not book, match, classify, update statements, force a provider refresh
-or need a webhook. Turn it off with `PLAID_AUTO_SYNC_ENABLED=false` and restart;
-strict-local mode and consent withdrawal still block further dispatches.
+The server must opt in with `PLAID_AUTO_SYNC_ENABLED=true` and restart.
+`PLAID_SYNC_INTERVAL_SECONDS` defaults to `3600` and accepts `900`–`86400`.
+Connections from before the schedule upgrade follow those settings until the
+member saves a choice. To stay on manual, use the paired client, leave
+**Automatic sync** off and choose **Save schedule**. You can do this even
+without current consent. The manual choice survives restarts.
+Turning the server switch off stops automatic requests, not manual **Sync**.
+
+The server checks due connections once a minute, including at startup. The
+next attempt is the earliest eligible time, not a promise of bank freshness.
+The server needs write access, Plaid enabled, strict-local mode off, current
+consent from a named active member, an active connection and at least one
+included mapping to an active ledger account. A blocked preference stays saved.
+Plaid may return observations for other accounts on that connection without
+including or mapping them. Sync only stages observations. It does not book a transaction,
+change a statement, force a provider refresh or need a webhook.
+
+Last staged means the latest successful local window, even an empty one.
+Failures and an initial “not ready” response do not advance the cursor or
+success time. The running server waits at least 15 minutes before an automatic
+retry, even if its clock jumps ahead. A restart keeps the saved retry time but
+loses any unsaved delay. If Connections says it couldn’t save an attempt, check
+server storage before retrying. Repair a connection that needs bank sign-in.
+Reload Connections to see current status. Do not repeat a sync already in progress.
+
+### Restore access to schedule settings
+
+A new connection initially pairs its schedule with the client that started Link.
+A separate HttpOnly cookie keeps that browser’s access for up to a year,
+independent of the shorter Link session. A keyed start binds the exact bearer,
+not its name. A shared profile or shared key cannot distinguish people. Do not
+start Link from another person’s client or forward a Link to obtain control of
+their schedule. Repair, consent and changing an account owner do not transfer
+editing access.
+
+For an older connection, a lost cookie or a rotated key, the household operator
+can replace the editor without connecting the bank again. Verify the member
+in person and compare the connection and member IDs with the intended card.
+Copy the entire pairing ID and access revision shown on that member’s new
+client. The ID includes a check against pasting it on the wrong connection.
+Do not use a cookie or API key. On the server, with the application’s database and
+write policy, run:
+
+```sh
+fn pair-sync-client --connection-id "$CONNECTION_ID" --member-id "$MEMBER_ID" \
+  --pairing-id "$PAIRING_ID" --expected-access-revision "$ACCESS_REVISION" \
+  --confirm-replacement
+```
+
+This command replaces the previous editor for one connection. It does not change
+the schedule or consent. On the intended client, reload that connection, even
+after a conflict or a lost reply. In `GET /connections/data/overview`, check that
+`auto_sync.authorized` is `true` and `auto_sync.access_revision` advanced by one.
+If either check fails, stop and verify with the operator before replacing access
+again. Pairing does not override a sync blocker. Never share a cookie, key or
+Hosted Link URL as proof.
 
 <details>
 <summary>Hosted Link, OAuth, and webhooks: what this app actually sends</summary>

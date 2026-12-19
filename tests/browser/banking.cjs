@@ -45,6 +45,7 @@ async function main(){
   const onboarding='[data-household-onboarding]';
   async function settled(){await c.until(`document.querySelector('${onboarding}')?.dataset.lastOperation==='settled'&&!document.querySelector('${onboarding}').hasAttribute('aria-busy')`);}
   async function capture(name){const image=await c.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(root,name+'.png'),Buffer.from(image.data,'base64'));}
+  const schedules=require('./banking_schedule.cjs')({c,base,root,cases,visit,click,set,settled,capture,pause});
   const empty=await c.eval('document.body.innerText');assert.ok(empty.includes('Add yourself'));assert.ok(!empty.includes('Sample Member'));assert.equal((await(await fetch(base+'/__banking_fixture')).json()).members,0);
   for(const theme of ['light','dark'])for(const width of [320,390,768,1440]){
    await c.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<500});
@@ -56,6 +57,7 @@ async function main(){
   await fetch(base+'/__banking_fixture/setup/ready',{method:'POST'});await visit('/connections');
   for(const [index,person] of household.people.entries()){
    const member=person.id,ordinal=index+1;
+   await schedules.viewport(index===0?320:390);
    await click(`[data-disclosure-key="consent-${member}"] > summary`);await click(`[data-action="consent"][data-member-id="${member}"]`);await settled();
    assert.equal((await(await fetch(base+'/__banking_fixture')).json()).dispatched.length,index*5);
    await click(`[data-action="link"][data-member-id="${member}"]`);await settled();for(const failure of httpErrors.filter(x=>x.url.includes('/connections/data/'))){const body=await c.call('Network.getResponseBody',{requestId:failure.requestId});console.log('generated request failure',failure.status,new URL(failure.url).pathname,body.body);}assert.equal(httpErrors.filter(x=>x.url.includes('/connections/data/')).length,0);await c.until("!!document.querySelector('a[data-focus-key=\"hosted-link\"]')");
@@ -76,6 +78,7 @@ async function main(){
    await drain(hostedCdp);hostedCdp.close();hostedCdp=null;await c.call('Target.closeTarget',{targetId:hostedTarget.targetId});
    await c.until(`!!document.querySelector('[data-onboarding-ready="true"] [data-connection="${ordinal}"]')`);
    await settled();
+   await schedules.afterLink(ordinal);
    await visit('/connections');
    await c.until(`!!document.querySelector('[data-onboarding-ready="true"] [data-connection="${ordinal}"]')`);
    const form=`form[data-form="binding"][data-connection-id="${ordinal}"]`;
@@ -93,7 +96,9 @@ async function main(){
     assert.equal(await c.eval("document.querySelector('[data-fn-motion=accepted],[data-feedback][data-kind=success]')"),null);
     assert.match(notReady,/Plaid isn’t ready yet. Nothing was staged/);
     assert.match(notReady,/Last staged successfully: Never/);
-    assert.equal(await c.eval('document.querySelectorAll("[data-connection] time[datetime]").length'),1);
+    assert.equal(await c.eval('document.querySelectorAll("[data-connection] [data-last-staged] time[datetime]").length'),1);
+    const manual=await schedules.state(ordinal);
+    assert.ok(!manual.enabled&&!manual.manualDisabled&&!manual.next&&manual.outcome==='not_ready');
    }
    await click(`[data-action="sync"][data-connection-id="${ordinal}"]`);await settled();
    assert.match(await c.eval(`document.querySelector('[data-connection="${ordinal}"]').innerText`), /Bank feed sync finished/);
@@ -101,7 +106,7 @@ async function main(){
    cases.push(`member ${ordinal} consent → hosted server verification → explicit ${ordinal===1?'primary new account':'secondary joint binding'} → sync`);
   }
   await c.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await visit('/connections');
+  await schedules.independent();
   const first='form[data-form="binding"][data-connection-id="1"]',second='form[data-form="binding"][data-connection-id="2"]';
   for(const connection of [1,2])await click(`[data-connection="${connection}"] [data-editor] > summary`);
   // A native select can clip the selected label without overflowing the page.
@@ -151,6 +156,9 @@ async function main(){
   await c.eval('document.documentElement.style.fontSize=""');
   await set(first+' [name=owner]',String(household.people[0].id));
   await set(second+' [name=included]','exclude');
+  await schedules.draftRaces();
+  assert.equal(await c.eval(`document.querySelector(${JSON.stringify(first)}).elements.owner.value`),String(household.people[0].id));
+  assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'exclude');
   await fetch(base+'/__banking_fixture/failure/bind',{method:'POST'});
   await click(first+' [type=submit]');await settled();
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(first)}).elements.owner.value`),String(household.people[0].id));
@@ -174,6 +182,7 @@ async function main(){
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'exclude');
   assert.ok((await bindingFit()).every(r=>r.fits),'restored draft shows the selected exclusion');
   assert.equal(await c.eval(`document.querySelector(${JSON.stringify(first)}).dataset.revision`),'2');
+  await schedules.bindingReadback();
   await click(second+' [type=reset]');assert.equal(await c.eval(`document.querySelector(${JSON.stringify(second)}).elements.included.value`),'include');
   assert.equal(await c.eval(`document.activeElement.dataset.focusKey`),'edit-account-2-2');
   await click('[data-connection="2"] [data-editor] > summary');
@@ -184,18 +193,21 @@ async function main(){
    assert.ok(await c.eval(`[...document.querySelectorAll('[data-action="link"],[data-action="accounts"],[data-action="sync"],[data-action="disconnect"]')].every(e=>e.disabled)`));
    assert.equal(await c.eval('document.querySelector("#member-name").disabled'),state==='read_only');
    await capture(`setup-${state}-390`);
+   await schedules.blocked(state);
   }
+  await schedules.serverOff();
   await fetch(base+'/__banking_fixture/setup/ready',{method:'POST'});await visit('/connections');
   for(const theme of ['light','dark']){
    await set('[data-theme-select]',theme);await c.eval('document.documentElement.style.fontSize="200%"');
    await click('[data-connection="1"] [data-editor] > summary');
-   const geometry=await c.eval(`({width:innerWidth,scroll:document.documentElement.scrollWidth,font:getComputedStyle(document.querySelector('#member-name')).fontSize,targets:[...document.querySelectorAll('button,input,select,summary')].filter(e=>e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect();return{id:e.id||e.textContent.trim().slice(0,30),w:r.width,h:r.height}})})`);
+   const geometry=await c.eval(`({width:innerWidth,scroll:document.documentElement.scrollWidth,font:getComputedStyle(document.querySelector('#member-name')).fontSize,targets:[...document.querySelectorAll('button,input,select,summary')].filter(e=>e.getClientRects().length).map(e=>{const r=(e.matches('input[role=switch]')?e.labels[0]:e).getBoundingClientRect();return{id:e.id||e.textContent.trim().slice(0,30),w:r.width,h:r.height}})})`);
    assert.ok(geometry.scroll<=geometry.width+1,JSON.stringify(geometry));assert.equal(geometry.font,'30px');assert.ok(geometry.targets.every(t=>t.w>=44&&t.h>=44),JSON.stringify(geometry.targets));
    await capture(`enlarged-${theme}-390`);await c.eval('document.documentElement.style.fontSize=""');await click('[data-connection="1"] [data-editor] > summary');
   }
   cases.push('draft rejection and held committed-write/read-failure recovery preserve identity; blocked policies and enlarged phone controls');
-  await visit('/connections');assert.equal(await c.eval('document.querySelectorAll("[data-connection] time[datetime]").length'),2);
+  await visit('/connections');assert.equal(await c.eval('document.querySelectorAll("[data-connection] [data-last-staged] time[datetime]").length'),2);
   await capture('connections-staging-time');
+  await schedules.presentation();
   await visit('/bank-feed');await click('.banking-row > summary');
   assert.match(await c.eval('document.querySelector(".banking-row[open] .banking-category").innerText'), /Plaid category/);
   for(const width of [1440,768,390]){
@@ -252,10 +264,12 @@ async function main(){
    await c.call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<500});
    for(const route of ['/connections','/bank-feed','/bank-feed/1']){
     await visit(route);await c.eval(`(()=>{const s=document.querySelector('[data-theme-select]');s.value=${JSON.stringify(theme)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    if(route==='/connections')await schedules.firstScreen(theme);
     const geometry=await c.eval('({scroll:document.documentElement.scrollWidth,width:innerWidth,title:document.querySelector("h1").innerText})');assert.ok(geometry.scroll<=geometry.width+1,JSON.stringify({theme,width,route,geometry}));
     const image=await c.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(root,`${theme}-${width}-${route.replaceAll('/','_')}.png`),Buffer.from(image.data,'base64'));
    }
   }
+  await schedules.access();
   await drain(c);assert.deepEqual(interceptionErrors,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);cases.push('320/390/768/1440 both themes no horizontal overflow; no browser egress/runtime exceptions');
   fs.writeFileSync(path.join(root,'evidence.json'),JSON.stringify({cases,evidence,external,errors,httpErrors,fixture:'canonical create_app + app.state.banking_service.transport MockTransport'},null,2));console.log(JSON.stringify({passed:cases.length,cases,artifacts:root}));
  }finally{if(hostedCdp)hostedCdp.close();if(c)c.close();await Promise.all([...interceptions]);chrome.kill('SIGTERM');server.kill('SIGTERM');await Promise.all([chrome,server].map(child=>child.exitCode!==null?Promise.resolve():new Promise(resolve=>{const timer=setTimeout(()=>{child.kill('SIGKILL');resolve();},3000);child.once('exit',()=>{clearTimeout(timer);resolve();});})));fs.writeFileSync(path.join(root,'server-errors.txt'),stderr);fs.writeFileSync(path.join(root,'interception-errors.json'),JSON.stringify(interceptionErrors,null,2));}

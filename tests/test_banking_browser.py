@@ -37,8 +37,21 @@ def test_two_member_banking_browser_journey():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads(result.stdout.splitlines()[-1])
-    assert receipt['passed'] == len(receipt['cases']) == 9
+    assert receipt['passed'] == len(receipt['cases']) == 16
     assert any('Plaid facts, missing evidence, no preselection' in case for case in receipt['cases'])
+    for scenario in ('Link redraw', 'A hourly, B manual', 'lost receipt', 'server off',
+                     'isolated cards', 'failed sync retains success time', 'new browser cannot edit'):
+        assert any(scenario in case for case in receipt['cases']), scenario
+    artifacts = Path(receipt['artifacts'])
+    captures = json.loads((artifacts / 'schedule-evidence.json').read_text())
+    expected = {f'schedule-{mode}-{width}-{theme}'
+                for mode in ('hourly', 'manual', 'disabled', 'server-off', 'failed', 'enlarged')
+                for width in ((320, 390) if mode == 'enlarged' else (320, 390, 768, 1440))
+                for theme in ('light', 'dark')}
+    expected.update(('schedule-repair-320-light', 'schedule-consent-390-dark', 'schedule-unauthorized-390-light'))
+    assert {capture['name'] for capture in captures} == expected
+    for name in expected | {'schedule-link-1', 'schedule-link-2', 'schedule-before-mapping', 'schedule-read-failed'}:
+        assert (artifacts / f'{name}.png').stat().st_size > 0
 
 
 def _held(tab, method, url):

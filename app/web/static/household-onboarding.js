@@ -26,6 +26,19 @@
       new_name:creating ? String(values.new_name) : null, new_kind:creating ? String(values.new_kind) : null
     };
   }
+  function schedulePayload(data, values) {
+    const pins = [data.connectionId, data.memberId, data.revision, data.accessRevision];
+    if (data.consentId !== '') pins.push(data.consentId);
+    if (pins.some(pin => !/^(0|[1-9]\d*)$/.test(pin) || !Number.isSafeInteger(Number(pin)))) {
+      throw new Error('Cannot verify this schedule. Reload Connections before editing.');
+    }
+    return {
+      connection_id:Number(data.connectionId), member_id:Number(data.memberId),
+      enabled:values.enabled, interval_seconds:Number(values.interval_seconds),
+      expected_revision:Number(data.revision), expected_access_revision:Number(data.accessRevision),
+      expected_consent_id:data.consentId ? Number(data.consentId) : null
+    };
+  }
   // Both POST and authoritative GET belong to the same admission. A failed GET
   // leaves mutations fenced; recovery reads state without replaying the POST.
   function createOperationOwner(hooks) {
@@ -93,7 +106,12 @@
       member_name_control_characters:'Enter a name without control characters or line breaks.',
       member_name_too_long:'Use a name of 100 characters or fewer.',
       household_member_name_required:'Name this household member before connecting a bank.',
-      current_member_consent_required:'Give current consent for this member before connecting.',
+      current_member_consent_required:'Current consent is required for this member.',
+      stale_schedule:'Schedule changed elsewhere. Review the current settings.',
+      stale_consent:'Consent changed. Review the current settings.',
+      schedule_access_required:'Schedule access changed. Use the currently paired browser or client, or ask the household operator about pairing.',
+      connection_not_active:'This connection is no longer active.',
+      invalid_interval:'Choose an available interval.',
       member_link_unresolved_check_existing_session:'A connection for this member is unresolved. Check it in the browser that started it. Do not connect again until its outcome is resolved.',
       egress_blocked:'Bank access is unavailable. Ask the operator to check connection settings.',
       sync_in_progress:'This connection is already syncing. Wait for it to finish.',
@@ -120,9 +138,20 @@
       return Object.fromEntries(fields(form).map(el => [el.name, el.type === 'checkbox' ? el.checked : el.value]));
     }
     const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+    function scheduleFence(form) {
+      const data = form.dataset;
+      if (data.form === 'auto-sync') return [data.memberId, data.revision, data.consentId,
+        data.accessRevision, data.canEdit, data.canEnable, form.elements.enabled.disabled].join(':');
+    }
     function initialize() {
+      for (const time of all('time[datetime]')) {
+        const date = new Date(time.dateTime);
+        if (Number.isFinite(date.getTime())) time.textContent = date.toLocaleString(undefined, {
+          year:'numeric', month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit', timeZoneName:'short'
+        });
+      }
       // Native selects own focus and input, but their closed labels cannot wrap.
-      for (const select of all('.household-binding select')) {
+      for (const select of all('.household-binding select, .household-schedule select')) {
         const label = doc.createElement('span');
         label.className = 'form-select household-selection';
         label.setAttribute('aria-hidden', 'true');
@@ -135,10 +164,28 @@
         updateForm(form);
       }
     }
+    function showUnsaved(form, dirty) {
+      const status = form.querySelector('[data-unsaved]');
+      const message = dirty ? 'Unsaved changes. The current schedule still applies.' : '';
+      if (status.textContent === message) return;
+      status.classList.toggle('visually-hidden', !dirty);
+      status.textContent = message;
+    }
     function updateForm(form) {
-      if (form.dataset.form !== 'binding') return;
+      if (!['binding','auto-sync'].includes(form.dataset.form)) return;
       for (const label of all('.household-selection', form)) {
         label.textContent = label.previousElementSibling.selectedOptions[0]?.label ?? '';
+      }
+      if (form.dataset.form === 'auto-sync') {
+        const enabled = form.elements.enabled;
+        const locked = form.dataset.canEdit !== 'true' || owner.busy || owner.blocked;
+        const canEnable = form.dataset.canEnable === 'true';
+        const dirty = !same(values(form), baselines.get(form));
+        form.elements.interval_seconds.disabled = locked || !enabled.checked || !canEnable;
+        form.querySelector('[data-save]').disabled = locked || (enabled.checked && !canEnable)
+          || (!dirty && form.dataset.revision !== '0');
+        showUnsaved(form, dirty);
+        return;
       }
       const creating = form.elements.account_id.value === 'new';
       const group = form.querySelector('[data-new-account]');
@@ -172,7 +219,7 @@
       }
       if (target && !target.disabled) {
         target.focus({preventScroll:true});
-        if (outcome?.focus) target.scrollIntoView?.({block:'nearest'});
+        if (outcome?.focus) target.scrollIntoView?.({block:saved.block || 'nearest'});
         if (saved.start !== null && target.setSelectionRange) {
           try { target.setSelectionRange(saved.start, saved.end); } catch (_) { /* native select */ }
         }
@@ -181,7 +228,7 @@
     function snapshot() {
       return {
         drafts:all('form[data-draft-key]').filter(form => !same(values(form), baselines.get(form)))
-          .map(form => ({key:form.dataset.draftKey, revision:form.dataset.revision, values:values(form)})),
+          .map(form => ({key:form.dataset.draftKey, revision:form.dataset.revision, fence:scheduleFence(form), values:values(form)})),
         disclosures:all('details[data-disclosure-key]').map(el => [el.dataset.disclosureKey, el.open]),
         focus:rememberFocus()
       };
@@ -195,7 +242,7 @@
     }
     function feedback(scope, text, kind = 'error') {
       const host = findScope(scope) || findScope('member-' + context?.memberId);
-      const region = host?.querySelector('[data-feedback]');
+      const region = host?.querySelector(':scope > [data-feedback]');
       if (!region) return;
       if (kind === 'error') region.classList?.remove('visually-hidden', 'invisible');
       region.textContent = text;
@@ -265,6 +312,10 @@
       for (const draft of retainedDrafts(capture?.drafts || [], outcome?.clearDraft)) {
         const form = all('form[data-draft-key]').find(el => el.dataset.draftKey === draft.key);
         if (!form) continue;
+        if (draft.fence !== scheduleFence(form)) {
+          feedback(draft.key, 'Schedule or access changed. Review the current settings.');
+          continue;
+        }
         // A draft must not silently acquire a newer revision after another tab
         // changed its binding. Preserve the original optimistic write fence.
         if (draft.revision !== undefined) form.dataset.revision = draft.revision;
@@ -283,7 +334,21 @@
         if (detail) detail.open = true;
       }
       renderActiveLink();
-      for (const form of all('form[data-form="binding"]')) updateForm(form);
+      for (const form of all('form[data-form="binding"], form[data-form="auto-sync"]')) updateForm(form);
+      if (outcome?.schedule) {
+        const form = findScope(context.scope);
+        const {revision, submitted} = outcome.schedule;
+        if (!form || Number(form.dataset.revision) !== revision || !same(values(form), submitted)) {
+          outcome = {error:true, message:messages.stale_schedule, focus:outcome.focus};
+        }
+      }
+      if (context?.action === 'sync' && (outcome?.result === 'pending' || outcome?.attemptFailed)) {
+        const attempt = findScope(context.scope)?.querySelector('[data-attempt]');
+        if (attempt) {
+          outcome.message = null;
+          outcome.focus = {id:attempt.id};
+        }
+      }
       if (outcome?.message) feedback(outcome.scope || context?.scope, outcome.message, outcome.error ? 'error' : 'info');
       capture.focus = focus?.external ? focus : outcome?.focus || focus;
       csrf = null;
@@ -321,11 +386,28 @@
             const retry = panel.querySelector('button'); retry.disabled = false;
             root.removeAttribute('aria-busy');
             root.dataset.lastOperation = 'read-failed';
-            feedback(context?.scope, 'The result is not confirmed. Check current state; do not repeat this action.');
-            restoreFocus(capture?.focus);
+            if (context?.schedule) {
+              const form = findScope(context.scope);
+              form.querySelector('[data-schedule-state]').hidden = true;
+              showUnsaved(form, false);
+              form.querySelector('[data-feedback]').hidden = true;
+              form.append(panel);
+              panel.querySelector('[data-refresh-message]').textContent = 'Schedule unavailable. Check current state before making changes.';
+              retry.focus();
+            } else {
+              feedback(context?.scope, 'The result is not confirmed. Check current state; do not repeat this action.');
+              restoreFocus(capture?.focus);
+            }
           });
+        } else if (context?.schedule) {
+          // Never replay or rebase a refused or unconfirmed schedule. The next
+          // successful read shows the saved preference, not the submitted draft.
+          outcome = {error:true, clearDraft:context.scope, focus:{id:context.scope + '-feedback'},
+            result:error.uncertain ? 'uncertain' : 'refused',
+            message:messages[error.code] || 'Save not confirmed. Review the current settings.'};
         } else {
-          outcome = {message:error.message || 'The result is not confirmed. Check current state before trying again.', error:true, uncertain:error.uncertain === true};
+          outcome = {message:error.message || 'The result is not confirmed. Check current state before trying again.', error:true, uncertain:error.uncertain === true,
+            attemptFailed:['RATE_LIMIT_EXCEEDED','provider_request_failed','ITEM_LOGIN_REQUIRED','PRODUCT_NOT_READY'].includes(error.code)};
         }
       }
     });
@@ -360,12 +442,12 @@
     }
     function begin(el, operation, control = el) {
       if (owner.busy || owner.blocked || el.disabled || root.dataset.readOnly === 'true') return;
-      context = {scope:el.closest('[data-scope]')?.dataset.scope,
+      context = {scope:el.closest('[data-scope]')?.dataset.scope, action:el.dataset.action, schedule:el.dataset.form === 'auto-sync',
         memberId:el.dataset.memberId || el.closest('[data-member]')?.dataset.member};
       outcome = null;
       root.dataset.lastOperation = 'pending';
       const motion = win.fnMotion?.begin(control, root);
-      const region = findScope(context.scope)?.querySelector('[data-feedback]');
+      const region = findScope(context.scope)?.querySelector(':scope > [data-feedback]');
       if (region?.hidden) {
         region.classList?.add('visually-hidden');
         feedback(context.scope, 'Working…', 'info');
@@ -377,7 +459,7 @@
         const result = owner.blocked || outcome?.uncertain ? 'uncertain' : outcome?.result || 'refused';
         const focus = outcome?.focus;
         const target = focus?.id ? doc.getElementById(focus.id) : all('[data-focus-key]').find(el => el.dataset.focusKey === focus?.key);
-        motion?.finish(result, target || findScope(context.scope)?.querySelector('[data-feedback]'));
+        motion?.finish(result, target || findScope(context.scope)?.querySelector(':scope > [data-feedback]'));
       });
     }
     // Returning from Plaid needs no click: check open sessions quietly on load,
@@ -387,7 +469,7 @@
     const TERMINAL_LINK_ERRORS = new Set(['link_session_expired', 'link_session_not_found',
       'connection_not_repairable', 'link_already_consumed']);
     function linkStatusMessage(status) {
-      if (status === 'connected') return 'Bank connected. Load accounts from this connection.';
+      if (status === 'connected') return 'Bank connected.';
       if (status === 'exited') return 'Plaid closed before a bank was connected. Connect again when ready.';
       return 'This connection changed. Showing its current state.';
     }
@@ -420,6 +502,9 @@
           }
           if (result.status === 'pending') continue;
           settled = {scope:session.scope, message:linkStatusMessage(result.status)};
+          if (result.status === 'connected' && result.connection_id && !doc.activeElement?.form) {
+            settled.focus = {key:'connection-' + result.connection_id + '-title', block:'start'};
+          }
           if (activeLink?.sessionId === session.id) activeLink = null;
         }
       } finally { autoChecking = false; }
@@ -432,6 +517,7 @@
     root.addEventListener('input', event => {
       const form = event.target.closest('form[data-form]');
       if (!form) return;
+      if (form.dataset.form === 'auto-sync') form.querySelector('[data-feedback]').hidden = true;
       if (event.target.tagName === 'SELECT') change(form, () => updateForm(form));
       else updateForm(form);
     });
@@ -461,6 +547,19 @@
       event.preventDefault();
       if (owner.busy || owner.blocked || root.dataset.readOnly === 'true' || form.querySelector('[type="submit"]')?.disabled || !form.reportValidity()) return;
       const submitted = values(form);
+      if (form.dataset.form === 'auto-sync') {
+        const key = form.dataset.draftKey;
+        let payload;
+        try { payload = schedulePayload(form.dataset, submitted); }
+        catch (error) { change(root, () => feedback(key, error.message)); return; }
+        begin(form, async () => {
+          const result = await post('auto-sync', payload);
+          if (result?.status !== 'saved' || result.revision !== payload.expected_revision + 1) throw uncertainError();
+          outcome = {result:'accepted', clearDraft:key, message:'Schedule saved.', focus:{id:key + '-feedback'},
+            schedule:{revision:result.revision, submitted}};
+        }, event.submitter || form.querySelector('[data-save]'));
+        return;
+      }
       let payload;
       try { payload = form.dataset.form === 'binding' ? bindingPayload(form.dataset, submitted) : {name:submitted.name}; }
       catch (error) { change(root, () => feedback(form.closest('[data-scope]').dataset.scope, error.message)); return; }
@@ -530,7 +629,8 @@
           if (result.status !== 'pending') {
             activeLink = null;
             outcome = {result:result.status === 'connected' ? 'accepted' : 'cancelled',
-              scope:'member-' + context.memberId, message:linkStatusMessage(result.status), focus:{id:'member-' + context.memberId + '-title'}};
+              scope:'member-' + context.memberId, message:linkStatusMessage(result.status),
+              focus:result.status === 'connected' ? {key:'connection-' + result.connection_id + '-title', block:'start'} : {id:'member-' + context.memberId + '-title'}};
           } else outcome = {result:'pending', scope:activeLink?.sessionId === sessionId ? 'active-link' : context.scope,
             message:'Plaid has not finished yet. This page connects the bank as soon as it does.', focus:{key:button.dataset.focusKey}};
         } else if (['accounts','sync','disconnect'].includes(action)) {
@@ -554,7 +654,7 @@
     }
     return owner;
   }
-  const api = {hostedLink, bindingPayload, createOperationOwner, uncertainError, retainedDrafts, mount};
+  const api = {hostedLink, bindingPayload, schedulePayload, createOperationOwner, uncertainError, retainedDrafts, mount};
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) {
     global.HouseholdOnboarding = api;

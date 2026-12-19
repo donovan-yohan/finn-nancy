@@ -23,6 +23,10 @@ credential without replacing `API_TOKEN` or disrupting other credentials.
 - A provider Link session remains bound to the initiating credential. Another
   valid key, including a replacement under the same name, cannot continue it.
   Adding named clients preserves existing legacy Link bindings.
+- To edit an automatic staging schedule, use the exact client authorized for
+  that connection. A label or member ID is not enough. Rotating a key does
+  not move its schedule access. The member and local operator can
+  [pair a replacement](PLAID_SETUP.md) without reconnecting the bank.
 
 ## Credential lifecycle
 

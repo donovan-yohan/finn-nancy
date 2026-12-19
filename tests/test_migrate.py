@@ -62,6 +62,10 @@ def test_migrations_apply_and_are_idempotent(tmp_path):
         "structured_statement_import_rows",
         "structured_statement_import_audit",
         "positive_flow_decision_events",
+        "bank_sync_schedules",
+        "bank_sync_attempts",
+        "bank_link_schedule_clients",
+        "bank_sync_grants",
     } <= tables
     assert {"subscription_watchlist_decisions"} <= tables
     assert {
@@ -346,6 +350,7 @@ def test_flow_backfill_migrates_legacy_rows_without_guessing_and_is_repeatable(t
         "050_activity_review.sql",
         "051_goal_revisions.sql",
         "052_card_roles.sql",
+        "053_bank_sync_schedules.sql",
     ]
     with engine.read_conn(path) as conn:
         observed = {
@@ -411,7 +416,7 @@ def test_goal_revision_upgrade_preserves_existing_plans_and_funding(tmp_path, mo
         conn.backup(copy)
         expected = [conn.execute(f'SELECT * FROM {table} ORDER BY id').fetchall()
                     for table in ('goals', 'goal_ledger')]
-    assert migrate.init_db(proof) == ['051_goal_revisions.sql', '052_card_roles.sql']
+    assert migrate.init_db(proof) == ['051_goal_revisions.sql', '052_card_roles.sql', '053_bank_sync_schedules.sql']
 
     def revisions(conn):
         return dict(conn.execute('SELECT goal_id, revision FROM goal_revisions'))
@@ -461,12 +466,60 @@ def test_card_role_upgrade_keeps_unclassified_cards_and_accounts_intact(tmp_path
     with engine.read_conn(source) as conn, sqlite3.connect(proof) as copy:
         conn.backup(copy)
         expected = originals(conn)
-    assert migrate.init_db(proof) == ['052_card_roles.sql']
+    assert migrate.init_db(proof) == ['052_card_roles.sql', '053_bank_sync_schedules.sql']
     assert migrate.init_db(proof) == []
     assert _database_identity(proof) == _database_identity(source)
     with engine.read_conn(proof) as conn:
         assert originals(conn) == expected
         assert not conn.execute('SELECT * FROM card_roles').fetchall()
+        assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+        assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+
+
+def test_schedule_upgrade_preserves_old_connections_without_assigning_clients(tmp_path, monkeypatch):
+    source, proof = tmp_path / 'before.sqlite', tmp_path / 'copy.sqlite'
+    old = tmp_path / 'migrations'
+    old.mkdir()
+    for migration in migrate.MIGRATIONS_DIR.glob('*.sql'):
+        if migration.name < '053_':
+            shutil.copy2(migration, old / migration.name)
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, 'MIGRATIONS_DIR', old)
+        assert migrate.init_db(source)[-1] == '052_card_roles.sql'
+    with engine.write_tx(source) as conn:
+        conn.execute("INSERT INTO accounts(id, name, kind) VALUES (1, 'Shared', 'credit')")
+        conn.execute("""INSERT INTO card_holders(id, account_id, card_last4, display_name)
+                        VALUES (1, 1, '0012', 'Primary'), (2, 1, '0045', 'Other')""")
+        conn.execute("""INSERT INTO card_roles(cardholder_id, account_id, role)
+                        VALUES (1, 1, 'primary'), (2, 1, 'supplementary')""")
+        member = conn.execute("""INSERT INTO household_members(name, slug, source, is_active, name_required)
+                                 VALUES ('Fixture', 'fixture', 'manual', 1, 0)""").lastrowid
+        conn.execute("INSERT INTO bank_consents(id, member_id, version, granted) VALUES (1, ?, 'fixture', 1)", (member,))
+        conn.execute("""INSERT INTO bank_connections(id, member_id, item_id, token_ref, consent_version, state, cursor, generation)
+                        VALUES (1, ?, 'first', 'fixture', 'fixture', 'active', 'previous', 1),
+                               (2, ?, 'second', 'fixture', 'fixture', 'needs_repair', '', 0)""", (member, member))
+        conn.execute("""INSERT INTO bank_windows(connection_id, generation, from_cursor, to_cursor)
+                        VALUES (1, 1, '', 'previous')""")
+        conn.execute("""INSERT INTO bank_link_sessions(id, browser_hash, member_id, token_ref, consent_id, connection_id,
+                                                       state, expires_at)
+                        VALUES ('before', 'fixture', ?, 'fixture', 1, 1, 'complete', 1),
+                               ('pending', 'fixture', ?, 'fixture', 1, NULL, 'pending', 2)""", (member, member))
+
+    def originals(conn):
+        return [conn.execute(f'SELECT * FROM {table} ORDER BY 1').fetchall() for table in (
+            'bank_connections', 'bank_consents', 'bank_link_sessions', 'bank_windows', 'card_roles', 'card_holders',
+        )]
+
+    with engine.read_conn(source) as conn, sqlite3.connect(proof) as copy:
+        conn.backup(copy)
+        expected = originals(conn)
+    assert migrate.init_db(proof) == ['053_bank_sync_schedules.sql']
+    assert migrate.init_db(proof) == []
+    assert _database_identity(proof) == _database_identity(source)
+    with engine.read_conn(proof) as conn:
+        assert originals(conn) == expected
+        for table in ('bank_sync_schedules', 'bank_sync_attempts', 'bank_link_schedule_clients', 'bank_sync_grants'):
+            assert not conn.execute(f'SELECT * FROM {table}').fetchall()
         assert not conn.execute('PRAGMA foreign_key_check').fetchall()
         assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 

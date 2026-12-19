@@ -3,13 +3,32 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from app.banking.client import BankingError
 from app.db import engine
-from tests.test_banking_feed import banking, row  # noqa: F401
+from tests.test_banking_feed import banking as feed_banking, row  # noqa: F401
+
+
+@pytest.fixture
+def banking(feed_banking):
+    service = feed_banking[0]
+    service.auto_sync_enabled = lambda: True
+    service.sync_interval_seconds = 900
+    return feed_banking
+
+
+def restart(service):
+    from app.banking.service import BankingService
+
+    return BankingService(db_path=service.db_path, private_dir=service.private_dir,
+        credentials_file=service.credentials_file, origin=service.origin, completion_uri=service.completion_uri,
+        enabled=service.enabled, strict_local=service.strict_local, read_only=service.read_only,
+        auto_sync_enabled=service.auto_sync_enabled, sync_interval_seconds=service.sync_interval_seconds,
+        sync_clock=service.sync_clock, transport=service.transport)
 
 
 def test_operator_opt_in_uses_existing_member_grant_and_stages_only(banking, monkeypatch):
@@ -58,20 +77,33 @@ def test_operator_opt_in_uses_existing_member_grant_and_stages_only(banking, mon
                     assert time.monotonic() < deadline
                     time.sleep(.01)
                 assert client.get('/connections/data/feed').json()['rows'][0]['amount_cents'] == -1234
+            status = client.get('/connections/data/overview').json()['connections'][0]['auto_sync']
+            assert status['interval_seconds'] == 900 and status['inherited']
+            assert status['enabled'] is enabled
+            assert status['blocker'] == (None if enabled else 'server_off')
+            assert bool(status['next_attempt_at']) is enabled
     assert calls == ['/transactions/sync']
+    assert not rows(service, 'bank_sync_schedules')
     assert rows(service, 'bank_consents') == existing_consent  # no re-consent or extra grant on opt-in
     assert rows(service, 'account_statement_policies') == statement_policy
     assert_staging_only(service)
 
 
-@pytest.mark.parametrize('gate', ['opt-in', 'Plaid', 'strict-local', 'read-only', 'credentials',
-                                  'consent', 'member', 'excluded', 'unmapped', 'inactive-account', 'repair'])
-def test_auto_sync_refuses_before_provider(banking, gate):
+@pytest.mark.parametrize('gate,blocker', [
+    ('opt-in', 'server_off'), ('Plaid', 'network'), ('strict-local', 'network'), ('read-only', 'read_only'),
+    ('credentials', 'configuration'), ('private-directory', 'configuration'), ('consent', 'consent'),
+    ('old-consent', 'consent'), ('member', 'member'), ('name-required', 'member'),
+    ('excluded', 'mapping'), ('unmapped', 'mapping'),
+    ('inactive-account', 'mapping'), ('repair', 'repair'), ('disconnected', 'disconnected'),
+])
+def test_auto_sync_refuses_before_provider(banking, gate, blocker):
     from app.banking.auto_sync import AutoSync, SyncSchedule
     from app.banking.service import CONSENT_VERSION
 
     service, connection, account, _, calls = banking
-    if gate == 'Plaid':
+    if gate == 'opt-in':
+        service.auto_sync_enabled = lambda: False
+    elif gate == 'Plaid':
         service.enabled = lambda: False
     elif gate == 'strict-local':
         service.strict_local = lambda: True
@@ -79,6 +111,8 @@ def test_auto_sync_refuses_before_provider(banking, gate):
         service.read_only = lambda: True
     elif gate == 'credentials':
         service.credentials_file = None
+    elif gate == 'private-directory':
+        service.private_dir = None
     elif gate == 'consent':
         service.consent(1, granted=False, version=CONSENT_VERSION)
     elif gate == 'excluded':
@@ -91,13 +125,24 @@ def test_auto_sync_refuses_before_provider(banking, gate):
             conn.execute("INSERT INTO bank_accounts(connection_id,provider_account_id,name,currency,kind) "
                          "VALUES (2,'generated-unmapped','Generated unmapped','CAD','chequing')")
             conn.execute("UPDATE bank_connections SET state='needs_repair' WHERE id=1")
-    elif gate in {'member', 'inactive-account', 'repair'}:
+    elif gate in {'member', 'name-required', 'inactive-account', 'repair', 'disconnected', 'old-consent'}:
         with engine.write_tx(service.db_path) as conn:
             conn.execute({'member': 'UPDATE household_members SET is_active=0 WHERE id=1',
+                          'name-required': 'UPDATE household_members SET name_required=1 WHERE id=1',
                           'inactive-account': 'UPDATE accounts SET is_active=0',
+                          'old-consent': "INSERT INTO bank_consents(member_id,version,granted) VALUES (1,'prior',1)",
+                          'disconnected': "UPDATE bank_connections SET state='remove_uncertain'",
                           'repair': "UPDATE bank_connections SET state='needs_repair'"}[gate])
-    AutoSync(service, SyncSchedule(900, lambda: gate != 'opt-in')).poll()
+    target = service.overview()['connections'][-1]
+    status = target['auto_sync']
+    assert (status['state'], status['blocker'], status['next_attempt_at']) == ('blocked', blocker, None)
+    assert not service.due_sync_connections()
+    schedule = SyncSchedule(900, lambda: True)
+    AutoSync(service, schedule).poll()
+    with pytest.raises(BankingError):
+        service.sync(target['id'], schedule=schedule)
     assert calls == []
+    assert not rows(service, 'bank_sync_attempts')
     assert service.overview()['connections'][0]['last_staged_at'] is None
     assert_staging_only(service)
 
@@ -129,6 +174,7 @@ def test_auto_sync_revalidates_before_next_page_and_commit(banking, gate, more):
     assert calls == ['/transactions/sync']
     assert service.overview()['connections'][0]['last_staged_at'] is None
     assert service.feed() == []
+    assert not rows(service, 'bank_sync_attempts')
     assert_staging_only(service)
 
 
@@ -205,13 +251,17 @@ def test_initial_not_ready_paces_next_attempt_without_recording_failure(banking,
 
     service, connection, _, pages, calls = banking
     pages[:] = [page(cursor=''), page()]
-    now = [1000]
-    poller = AutoSync(service, SyncSchedule(900, lambda: True), clock=lambda: now[0])
+    now = [datetime(2026, 6, 12, tzinfo=UTC).timestamp()]
+    service.sync_clock = lambda: now[0]
+    poller = AutoSync(service, SyncSchedule(900, lambda: True))
     poller.poll()
     assert calls == ['/transactions/sync']
     assert not rows(service, 'bank_windows')
     assert service.overview()['connections'][0]['last_staged_at'] is None
     assert 'bank_auto_sync_failed' not in caplog.text
+    service = restart(service)
+    poller = AutoSync(service, poller.schedule)
+    assert rows(service, 'bank_sync_attempts') == [(connection, 'not_ready', now[0], now[0] + RETRY_SECONDS)]
     now[0] += RETRY_SECONDS - 1
     poller.poll()
     assert calls == ['/transactions/sync']
@@ -219,6 +269,7 @@ def test_initial_not_ready_paces_next_attempt_without_recording_failure(banking,
     poller.poll()
     assert calls == ['/transactions/sync', '/transactions/sync']
     assert len(rows(service, 'bank_windows')) == 1
+    assert not rows(service, 'bank_sync_attempts')
     assert service.overview()['connections'][0]['last_staged_at'] is not None
     assert not service.feed()
 
@@ -227,7 +278,8 @@ def test_retry_is_paced_and_successful_empty_window_retires_due_work(banking, ca
     from app.banking.auto_sync import AutoSync, RETRY_SECONDS, SyncSchedule
 
     service, connection, _, _, calls = banking
-    now = [1000]
+    now = [datetime(2026, 6, 12, tzinfo=UTC).timestamp()]
+    service.sync_clock = lambda: now[0]
 
     def provider(req):
         calls.append(req.url.path)
@@ -236,11 +288,14 @@ def test_retry_is_paced_and_successful_empty_window_retires_due_work(banking, ca
         return httpx.Response(200, json=page())
 
     service.transport = httpx.MockTransport(provider)
-    poller = AutoSync(service, SyncSchedule(900, lambda: True), clock=lambda: now[0])
+    poller = AutoSync(service, SyncSchedule(900, lambda: True))
     poller.poll()
     assert service.overview()['connections'][0]['last_staged_at'] is None
     assert 'bank_auto_sync_failed' in caplog.text
     assert 'PRIVATE_RETRY_CANARY' not in caplog.text
+    service = restart(service)
+    poller = AutoSync(service, poller.schedule)
+    assert rows(service, 'bank_sync_attempts') == [(connection, 'failed', now[0], now[0] + RETRY_SECONDS)]
     now[0] += RETRY_SECONDS - 1
     poller.poll()
     assert len(calls) == 1
@@ -248,13 +303,15 @@ def test_retry_is_paced_and_successful_empty_window_retires_due_work(banking, ca
     poller.poll()
     assert len(calls) == 2
     assert service.overview()['connections'][0]['last_staged_at'] is not None
-    now[0] += RETRY_SECONDS
-    # Retry uses monotonic time; normal cadence uses committed wall-clock windows.
+    now[0] += service.sync_interval_seconds - 1
+    # Success retires the retry; only the new committed window determines cadence.
     poller.poll()
     assert len(calls) == 2
-    assert not poller.retry_at and not service.due_sync_connections(900)
+    assert not rows(service, 'bank_sync_attempts') and not service.due_sync_connections(900)
     with pytest.raises(BankingError, match='auto_sync_not_due'):
         service.sync(connection, schedule=poller.schedule)  # a stale selected candidate cannot resend
+    now[0] += 1
+    assert service.due_sync_connections(900) == [connection]
     assert service.feed() == []
     assert_staging_only(service)
 
