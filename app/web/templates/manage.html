@@ -226,7 +226,8 @@
             <form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="fn-actions align-items-end manage-cardholder">
               <input type="hidden" name="cardholder_id" value="{{ card.id }}">
               <input type="hidden" name="account_id" value="{{ '' if card.account_id is none else card.account_id }}">
-              <input type="hidden" name="expected_name" value="{{ card.display_name }}">
+              <input type="hidden" name="name_encoding" value="hex">
+              <input type="hidden" name="expected_name" value="{{ card.display_name.encode('utf-8').hex() }}">
               {% set card_label %}Name · ••{{ card.card_last4 }} · {{ 'Household default' if card.account_id is none else 'Ledger #' ~ card.account_id }}{% endset %}
               {% call field('card-name-' ~ card.id, card_label) %}
                 <input class="form-control" id="card-name-{{ card.id }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card">
