@@ -1,11 +1,29 @@
 """Cash-only bank evidence through real intake and keyed month reads."""
 import pytest
 
+from app.db import engine
 from tests.month_case import JAN, banking, reader
 from tests.test_banking_schedules import second_connection
 from tests.test_intake_integrity import statement
 from tests.test_intake_links import ingest, observation
 from tests.test_month_household import report
+
+
+def test_inactive_account_retains_its_proven_historical_debit(banking, reader):
+    ingest(banking, observation('loan', 'LOAN PAYMENT', -11_000, day='2026-01-10'))
+    with reader() as client:
+        before = report(client, JAN, metric='unallocated')
+        [debit] = before['rows']
+        assert debit['account_id'] == banking[2] and debit['amount_cents'] == -11_000
+        with engine.write_tx(banking[0].db_path) as conn:
+            conn.execute('UPDATE accounts SET is_active=0 WHERE id=?', (banking[2],))
+        after = report(client, JAN, metric='cash_change')
+        assert after['cash_accounts'] == [banking[2]]
+        assert after['figures']['cash_change']['cents'] == -11_000
+        assert after['cash']['bridge']['unexplained_cents'] == -11_000
+        assert after['figures']['net_spending']['cents'] is None
+        scoped = report(client, JAN, metric='unallocated', cash_account=banking[2])
+        assert scoped['rows'] == [debit]
 
 
 @pytest.mark.parametrize('sale_day', ['2026-01-15', '2026-01-10'])

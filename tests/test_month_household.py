@@ -111,6 +111,39 @@ def test_changed_report_does_not_mix_pages(seed, reader):
         assert client.get(REPORT).status_code == 401
 
 
+def test_reimbursement_rejects_stale_split_details_even_when_totals_match(seed, reader, monkeypatch):
+    from app.api import finance
+    from tests.test_automatic_intake import detail
+
+    # The two-cent offset allocates one cent to each of January's two splits.
+    monkeypatch.setitem(LINES, 'reimb', LINES['reimb']._replace(cents=2))
+    seed.january_sources()
+    seed.finish_january()
+    seed.feed('reimb', cursor='reimbursement')
+    with reader() as client:
+        before = report(client, FEB, metric='reimbursements')
+        [row] = before['rows']
+        first, second = seed.split_ids
+        assert [(p['original_split_id'], p['category'], p['cents']) for p in row['parts']] == [
+            (first, 'Groceries', 1), (second, 'Household', 1)]
+        with engine.read_conn(seed.db) as conn:
+            categories = dict(conn.execute('SELECT name, id FROM categories'))
+        for split_id, label in ((first, 'Household'), (second, 'Groceries')):
+            prior = detail(client, {'id': seed.card_txn})
+            proposal = finance.propose_category(
+                operation_key=f'generated:swap:{split_id}', transaction_id=seed.card_txn, split_id=split_id,
+                to_category_id=categories[label], expected_state_digest=prior['state_digest'],
+                rationale='Correct the allocation', evidence_refs=[f'document:{seed.receipt}'])
+            response = client.post(f"/actions/{proposal['id']}/approve", follow_redirects=False)
+            assert response.status_code == 303 and finance.proposal_detail(proposal['id'])['status'] == 'approved'
+        after = report(client, FEB, metric='reimbursements')
+        assert after['figures'] == before['figures']
+        assert [(p['original_split_id'], p['category'], p['cents']) for p in after['rows'][0]['parts']] == [
+            (first, 'Household', 1), (second, 'Groceries', 1)]
+        params = {'month': FEB, 'metric': 'reimbursements', 'revision': before['revision']}
+        assert client.get(REPORT, params=params).status_code == 409
+
+
 def test_broken_feed_retains_proof_without_hiding_later_corroboration(seed, reader):
     seed.january_sources()
     with reader() as client:
