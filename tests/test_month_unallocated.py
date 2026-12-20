@@ -39,7 +39,10 @@ def test_historical_debit_survives_intake_holds(banking, reader, hold):
         scoped = report(client, JAN, metric='unallocated', cash_account=banking[2])
         assert scoped['rows'] == [debit]
         html = client.get('/month', params={'month': JAN}).text
-        assert 'Not counted as household activity' in html and 'data-figure="cash_change"' in html
+        reason = (hold or 'unsupported_breakdown').replace('_', ' ').capitalize()
+        assert f'{reason} · 1 row · Not counted as income or spending · -$110.00 CAD known' in html
+        cash = html.split('data-figure="cash_change"', 1)[1].split('</a>', 1)[0]
+        assert 'Cash change' in cash and '-$110.00' in cash
 
 
 def test_coverage_keeps_the_verified_installment_not_its_replacement(banking, reader):
@@ -55,11 +58,15 @@ def test_coverage_keeps_the_verified_installment_not_its_replacement(banking, re
         assert january['figures']['cash_change']['cents'] == accepted['amount_cents'] == -11_000
         assert accepted['reason'] == 'source_changed' and accepted['blocking'] and accepted['included']
         assert client.get('/api/finance/coverage', params={'month': JAN}).json()['rows'] == [accepted]
+        html = client.get('/month', params={'month': JAN}).text
+        assert 'Source changed · 1 row · Counts as household activity · -$110.00 CAD known' in html
 
         february = report(client, FEB)
         [replacement] = february['coverage']['rows']
         assert replacement['reason'] == 'source_changed' and replacement['amount_cents'] == -12_000
         assert replacement['blocking'] and not replacement['included'] and not february['rows']
+        html = client.get('/month', params={'month': FEB}).text
+        assert 'Source changed · 1 row · Not counted as income or spending · -$120.00 CAD known' in html
 
 
 def test_inactive_account_cannot_reuse_proof_from_a_prior_observation(banking, reader):
@@ -178,7 +185,7 @@ def test_superseded_purchase_cannot_establish_a_distinct_current_posting(banking
         assert {r['reason'] for r in data['coverage']['rows']} == {'unsupported_breakdown', 'source_changed'}
         html = client.get('/month', params={'month': JAN}).text
         assert 'Source changed · 1 row · Counts as household activity' in html
-        assert 'Unsupported breakdown · 1 row · Not counted as household activity' in html
+        assert 'Unsupported breakdown · 1 row · Not counted as income or spending' in html
 
 
 def test_secondary_confirmation_of_a_statement_is_not_primary_identity(banking, reader):
