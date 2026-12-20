@@ -173,12 +173,13 @@ def _stage_transaction_first_plaid(root: Path) -> None:
     from app.banking.service import BankingService, CONSENT_VERSION
     from app.db import engine
 
+    # A provisional Activity marker, not the verified POS PURCHASE used by intake.
     def provider(request):
         assert request.url.path == '/transactions/sync'
         return httpx.Response(200, json={'added': [{
             'transaction_id': 'generated-browser-purchase', 'account_id': 'generated-browser-account',
             'date': '2026-08-12', 'amount': '17.25', 'iso_currency_code': 'CAD', 'pending': False,
-            'merchant_name': 'Generated cafe', 'name': 'POS PURCHASE Generated private merchant descriptor',
+            'merchant_name': 'Generated cafe', 'name': 'POINT OF SALE Generated private merchant descriptor',
         }], 'modified': [], 'removed': [], 'next_cursor': 'generated-browser-cursor', 'has_more': False})
 
     # macOS's /var alias is not an admissible ancestor for the private store.

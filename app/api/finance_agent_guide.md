@@ -18,7 +18,7 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 
 Run `fn api GET /api/help` or the same keyed HTTP request **from the chosen
 client**, with redirects off. Expect 200, `caller=api` (HTTP `X-FN-Caller: api`),
-guide version 13 and `workflows.setup`. This tests access without reading the
+guide version 14 and `workflows.setup`. This tests access without reading the
 ledger. It does not verify another client, identify a person, grant consent,
 or prove setup is complete. If disabled (503), ask the operator to provision
 access. On 401, have the operator check that client's private configuration.

@@ -6,12 +6,10 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.db import engine, repo_close
-from tests.test_budget_phone_browser import _browser
 from tests.test_design_capture import Elements
 from tests.test_preview_recovery import RECOVER, _fields, _lookup, _preview
 from tests.test_structured_import_api import CSV, PREVIEW, ROOT, _id, _json, _snapshot, _upload, client
 from tests.test_structured_imports import _ofx
-from tests.test_upload_ack_browser import legacy_assets, uploads
 
 
 @pytest.fixture
@@ -74,25 +72,6 @@ def test_native_import_is_explicit_and_preview_is_the_first_submitter(browser, c
     receipt = _json(client.get(f'{ROOT}/{import_id}'))
     assert receipt['status'] == 'confirmed' and receipt['staged_count'] == 2
     assert browser.get(f"/review/doc/{receipt['source_document_id']}/file").content == CSV
-
-
-def test_browser_import_click_stages_without_a_confirmation_page(uploads, tmp_path):
-    origin, _ = uploads
-    statement = tmp_path / 'Generated.csv'
-    statement.write_bytes(CSV)
-    with _browser(tmp_path) as tab:
-        tab.call('Page.navigate', url=origin + '/review/import')
-        tab.until('document.readyState === "complete" && !!document.querySelector("button[value=import]")')
-        root = tab.call('DOM.getDocument')['root']['nodeId']
-        field = tab.call('DOM.querySelector', nodeId=root, selector='main [name=file]')['nodeId']
-        tab.call('DOM.setFileInputFiles', nodeId=field, files=[str(statement)])
-        tab.evaluate('''const form = document.querySelector("main [name=file]").form;
-          Object.entries({account_id:'3', currency_column:'currency', pending_column:'pending'})
-            .forEach(([key,value]) => form.elements[key].value = value)''')
-        tab.click('document.querySelector("button[value=import]")')
-        tab.until('document.querySelector("#workspace-content .fn-status")?.innerText.trim() === "confirmed"')
-        assert '2 staged' in tab.evaluate('document.querySelector("main").innerText')
-        assert not tab.evaluate('!!document.querySelector("[name=expected_revision]")')
 
 
 def test_native_import_shows_why_a_file_was_not_staged(browser, empty_db):

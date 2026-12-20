@@ -760,6 +760,27 @@ def test_retry_refreshes_the_entire_run_and_resumes_one_poller(uploads, app_env,
         tab.sample('run-settled')
 
 
+def test_browser_import_click_stages_without_a_confirmation_page(uploads, tmp_path):
+    from tests.test_structured_import_api import CSV
+
+    origin, _ = uploads
+    statement = tmp_path / 'Generated.csv'
+    statement.write_bytes(CSV)
+    with _browser(tmp_path) as tab:
+        tab.call('Page.navigate', url=origin + '/review/import')
+        tab.until('document.readyState === "complete" && !!document.querySelector("button[value=import]")')
+        root = tab.call('DOM.getDocument')['root']['nodeId']
+        field = tab.call('DOM.querySelector', nodeId=root, selector='main [name=file]')['nodeId']
+        tab.call('DOM.setFileInputFiles', nodeId=field, files=[str(statement)])
+        tab.evaluate('''const form = document.querySelector("main [name=file]").form;
+          Object.entries({account_id:'3', currency_column:'currency', pending_column:'pending'})
+            .forEach(([key,value]) => form.elements[key].value = value)''')
+        tab.click('document.querySelector("button[value=import]")')
+        tab.until('document.querySelector("#workspace-content .fn-status")?.innerText.trim() === "confirmed"')
+        assert '2 staged' in tab.evaluate('document.querySelector("main").innerText')
+        assert not tab.evaluate('!!document.querySelector("[name=expected_revision]")')
+
+
 def test_statement_mapping_changes_eligibility_during_motion(uploads, tmp_path):
     origin, _ = uploads
     with _browser(tmp_path) as tab:

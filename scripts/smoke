@@ -137,7 +137,8 @@ FN_API_URL="$BASE_URL" FN_API_KEY="$API_TOKEN" \
 import json, sys
 reply = json.load(sys.stdin)
 assert reply["status_code"] == 200 and reply["caller"] == "api", "API help did not authenticate"
-assert reply["data"]["guide_version"] == 13, "Expected API help guide version 13"
+assert reply["data"]["guide_version"] == 14, "Expected API help guide version 14"
+assert "GET /api/finance/coverage" in reply["data"]["workflows"]["transactions"]["operations"]
 assert reply["data"]["workflows"]["setup"]["start"] == "GET /api/setup"
 for task in ("saved_views", "planning", "account_groups"):
     assert reply["data"]["workflows"][task]["interface"] == "json"
