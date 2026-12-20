@@ -160,19 +160,27 @@ def _reference_conflicts(conn, candidates) -> set[int]:
 def unallocated(conn, coverage, accounts):
     """A verified standalone debit may explain cash without creating an installment or a split."""
     held = {r['source_id']:r for r in coverage['rows']
-            if r['source']=='bank' and r['reason']=='unsupported_breakdown' and r['state']=='held'}
+            if r['source']=='bank' and r['state']=='held'}
     if not held:
         return []
     # The cash report determines historical scope from these debits as well as ledger rows.
     eligible = {a['id']:a for a in accounts if not a['excluded'] and a['kind'] in ('chequing','savings')}
     result = []
     candidates = conn.execute("""SELECT s.id,s.observation_id,o.description,f.reference_hash,
-            b.account_id,b.owner_member_id,b.ownership
+            b.account_id,b.owner_member_id,b.ownership,verified.created_at AS verified_at
         FROM bank_subjects s JOIN bank_observations o ON o.id=s.observation_id
         JOIN bank_posting_facts f ON f.observation_id=o.id
         JOIN bank_accounts a ON a.connection_id=s.connection_id AND a.provider_account_id=o.provider_account_id
         JOIN v_bank_bindings b ON b.bank_account_id=a.id AND b.included=1 AND b.role='primary'
         JOIN activity_subject_incarnations i ON i.bank_subject_id=s.id
+        -- A retry blocked before classification changes coverage, not the last
+        -- assessment of this exact observation. Never carry proof to a revision.
+        JOIN intake_events verified ON verified.id=(
+            SELECT e.id FROM intake_events e
+            WHERE e.incarnation=i.incarnation AND e.revision=o.id AND e.source='bank'
+              AND e.reason NOT IN ('account_out_of_scope','access_interrupted','closed_period')
+            ORDER BY e.id DESC LIMIT 1)
+          AND verified.state='held' AND verified.reason='unsupported_breakdown'
         WHERE s.id IN (SELECT value FROM json_each(?)) AND o.kind!='removed' AND o.pending=0
           AND o.amount_cents<0 AND o.currency=a.currency AND o.currency=?
           AND NOT EXISTS (SELECT 1 FROM bank_associations h WHERE h.subject_id=s.id)
@@ -216,6 +224,6 @@ def unallocated(conn, coverage, accounts):
         result.append({**proof, 'id':-row['id'], 'account_name':account['name'], 'account_kind':account['kind'],
                        'sources':[proof], 'splits':[], 'relationships':[], 'meaning':'unallocated',
                        'semantic_status':'unknown','flow_kind':'unknown','source_changed':False,
-                       'budget_cents':0, 'verified_at':issue['created_at'], 'invalid':'', 'movement':None,
+                       'budget_cents':0, 'verified_at':row['verified_at'], 'invalid':'', 'movement':None,
                        'interest_cents':None,'principal_cents':None, 'frequency':'unknown', 'card':None})
     return result

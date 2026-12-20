@@ -39,7 +39,9 @@ or a card label does not establish joint ownership.
 Cash starts with eligible chequing and savings accounts in the home currency.
 Changing the selection changes the cash comparison, not household spending.
 Check exclusions before comparing totals. No currency conversion is implied.
-Deactivating an account does not remove its earlier movements from the report.
+A verified debit can still appear in cash if the account becomes inactive,
+the feed loses access or the month closes. Check **Accounts and coverage**
+for the current problem. A changed bank row needs its own evidence.
 
 Account activity shows both sides of an internal transfer. Consolidated in
 and out remove matching legs inside the selection and month. A transfer to
