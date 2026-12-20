@@ -5,7 +5,7 @@ import pytest
 
 from app.db import engine
 from app.reconcile import intake
-from tests.month_case import JAN, banking, reader
+from tests.month_case import FEB, JAN, banking, reader
 from tests.test_banking_schedules import second_connection
 from tests.test_intake_integrity import statement
 from tests.test_intake_links import ingest, observation
@@ -40,6 +40,26 @@ def test_historical_debit_survives_intake_holds(banking, reader, hold):
         assert scoped['rows'] == [debit]
         html = client.get('/month', params={'month': JAN}).text
         assert 'Not counted as household activity' in html and 'data-figure="cash_change"' in html
+
+
+def test_coverage_keeps_the_verified_installment_not_its_replacement(banking, reader):
+    payment = observation('loan', 'LOAN PAYMENT PRINCIPAL 100.00 INTEREST 10.00', -11_000)
+    ingest(banking, payment)
+    changed = observation('loan', 'LOAN PAYMENT', -12_000, day='2026-02-01')
+    ingest(banking, changed=[changed], cursor='changed')
+    with closing(reader()) as client:
+        january = report(client, JAN, metric='net_spending')
+        [interest] = january['rows']
+        [accepted] = january['coverage']['rows']
+        assert accepted['transaction_id'] == interest['id'] and interest['contribution_cents'] == 1_000
+        assert january['figures']['cash_change']['cents'] == accepted['amount_cents'] == -11_000
+        assert accepted['reason'] == 'source_changed' and accepted['blocking'] and accepted['included']
+        assert client.get('/api/finance/coverage', params={'month': JAN}).json()['rows'] == [accepted]
+
+        february = report(client, FEB)
+        [replacement] = february['coverage']['rows']
+        assert replacement['reason'] == 'source_changed' and replacement['amount_cents'] == -12_000
+        assert replacement['blocking'] and not replacement['included'] and not february['rows']
 
 
 def test_inactive_account_cannot_reuse_proof_from_a_prior_observation(banking, reader):
