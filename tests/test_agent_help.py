@@ -57,7 +57,8 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 15
+    assert guide['guide_version'] == 16
+    assert f"guide version {guide['guide_version']}" in guide['guide_markdown']
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']
@@ -70,8 +71,6 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
     assert report['start'] == 'GET /api/finance/month'
     assert 'cash_account' in report['operations'][report['start']]
     assert 'revision' in report['verify']
-    metadata = 'POST /api/finance/transactions/{transaction_id}/metadata'
-    assert 'operation_key' in report['operations'][metadata]
     assert 'GET /api/finance/month?month=YYYY-MM' in instructions
     assert 'docs/MONTHLY_REPORT.md' in instructions
     assert 'action=import' in instructions and 'action=import' in guide['workflows']['import_statement']['operations']['POST /review/import/preview']
@@ -123,6 +122,31 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
     assert ('POST', '/actions/{proposal_id}/approve') in route_rows
     for method, path in route_rows:
         assert method.lower() in paths[path], (method, path)
+
+
+def test_agent_help_distinguishes_purchase_annotations_from_exact_offers(help_client):
+    response = help_client.get(HELP_PATH, headers={'Authorization': f'Bearer {NAMED_TOKEN}'})
+    assert response.status_code == 200
+    guide = response.json()
+    report = guide['workflows']['household_month']
+    path = '/api/finance/transactions/{transaction_id}/metadata'
+    sections = re.split(r'^#{2,3} ', guide['guide_markdown'], flags=re.M)
+    instructions = next(section for section in sections if path in section)
+    assert 'metric=metadata' in report['operations'][report['start']]
+    inspect = report['operations'][f'GET {path}']
+    write = report['operations'][f'POST {path}']
+    for section, fields in (
+        (inspect, ('metadata_href', 'offer', 'allowed_fields', 'blocked_by', 'annotation_blockers.merchant',
+                   'annotation_blockers.category_id', 'null', 'expense_categories')),
+        (write, ('operation_key', 'expected_revision', 'split_id', 'action=annotate', 'provenance',
+                 'kind', 'receipt', 'order', 'rule', 'reference', 'reason', 'action=set', 'can_undo', 'action=undo')),
+        (report['verify'], ('actor', 'operation_key', 'history[].provenance', 'metadata_event_id', 'label_sources',
+                            'effective labels', 'contributors', 'no_expense_categories', 'invalid_category',
+                            '401', '403', '409', '422')),
+    ):
+        for field in fields:
+            assert field in section, field
+            assert field in instructions, field
 
 
 def test_agent_guide_source_links_resolve():

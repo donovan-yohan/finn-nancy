@@ -33,6 +33,8 @@ Migration `054_validated_intake.sql` adds empty intake evidence, decision and mo
 
 Migration `055_month_metadata.sql` adds an empty, append-only history of display labels for the [monthly report](MONTHLY_REPORT.md). It does not backfill labels or change transactions, splits, or source evidence. On the backup copy, verify that a second migration applies nothing and the database identity and existing rows match the backup. Check that a closed month blocks label changes on both the posting and its linked transactions. Keep the history with the ledger during recovery.
 
+Migration `056_metadata_split_identity.sql` adds an empty identity table. Only splits that predate the upgrade have no token. New, replaced or moved splits get a fresh token so they cannot inherit an old label, even if the same ID returns. A category edit keeps the identity. On a 055 backup copy, verify the new table is empty, existing rows and label history are unchanged and a second migration applies nothing. Restore the identity table with the ledger rather than regenerating it.
+
 ## Documentation review
 
 Every feature, fix, and maintenance PR gets a documentation review, including internal changes. The author checks the exact diff against the supported workflows; the reviewer independently checks the affected claims and records the disposition in the PR's **Documentation review** section before sign-off. Do not require a documentation edit just to tick a box.

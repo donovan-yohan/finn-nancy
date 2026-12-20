@@ -86,10 +86,43 @@ WORKFLOWS = {
         operations={
             'GET /month': 'Home → View monthly report. For keyed reads use GET /api/finance/month.',
             'GET /api/finance/month': 'Supply month=YYYY-MM. Default cash scope is chequing and savings. Optional cash_account is a comma-separated subset of eligible account IDs. Check coverage before quoting figures. Read figures, cash.accounts, cash.bridge and cash.reconciled. Use metric=<figure key> for the exact contributors or metric=metadata for purchases missing labels. Keep month, cash scope, limit (1–200) and revision while following next_page as page. On 409 restart at page 1.',
-            'GET /api/finance/transactions/{transaction_id}/metadata': 'Open metadata_href on a posted purchase. Compare original facts, examples, splits, offer, allowed_fields, blocked_by and revision. Missing or conflicting evidence needs no classification. Never use a gap to create a transaction.',
-            'POST /api/finance/transactions/{transaction_id}/metadata': 'Keyed JSON only. Supply a unique operation_key, expected_revision from that GET, split_id, action=set and the exact offered merchant and/or category_id. Set replaces the display labels. Omitted labels revert to originals. For can_undo use action=undo without labels. Never send financial fields. No review or new posting.',
+            'GET /api/finance/transactions/{transaction_id}/metadata': (
+                'Open metadata_href on a verified single-split posted purchase (metric=purchases also shows '
+                'labeled purchases). Check originals, splits, '
+                'effective labels, history and revision. For action=set check examples, offer, allowed_fields '
+                'and blocked_by. For action=annotate check annotation_blockers.merchant and '
+                'annotation_blockers.category_id independently. Only null permits that field with evidence. '
+                'No server suggestion, earlier purchase or approval is required. Choose category_id only '
+                'from expense_categories [{id, name}]. Leave unsupported or conflicting labels alone.'
+            ),
+            'POST /api/finance/transactions/{transaction_id}/metadata': (
+                'Keyed JSON. Send a new operation_key, expected_revision from the metadata GET and split_id '
+                'from splits[0].id. Keys and references must match [A-Za-z0-9][A-Za-z0-9:._-]{0,119}. '
+                'Use action=annotate to add or edit merchant, category_id or both. Omitted labels keep their '
+                'values and support. Key provenance by exactly the labels sent. Each entry needs '
+                'kind (receipt, order or rule), a stable opaque reference and a reason tying this purchase to '
+                'the value. Use trimmed printable text for merchant (1–160 characters) and reason (1–320). '
+                'One source can support both fields with separate reasons. '
+                'The client attests to the evidence. Never invent labels, upload evidence or include raw or '
+                'private details in reference or reason. Use action=set only for exact offered values without '
+                'provenance. Omitted offer labels revert to originals. Omitted independent annotations remain. '
+                'When can_undo is true, send action=undo without labels or provenance. Undoing an annotation '
+                'restores prior valid labels and support. Never supply actor or financial fields. No booking or approval.'
+            ),
         },
-        verify='GET metadata again. Check revision, history, actor, evidence and effective labels. If uncertain, read first and retry only identical input with the same operation key and caller. Match the receipt id and operation_key in history. A 404 or missing event means the receipt proves past acceptance only. Do not reapply to a replacement posting. Check metadata_event_id for the event supplying the effective labels, if any. On 409 refresh rather than overwriting. Read the month afresh and compare unchanged posting facts, balances, income, spending and cash bridge.',
+        verify=(
+            'GET metadata again. Match the receipt id and operation_key in history. Check actor against the '
+            'named client and inspect history[].provenance for annotations. Check revision, effective labels '
+            'and label_sources (field to operation key). metadata_event_id is the newest event still supplying '
+            'a label. A receipt proves past acceptance only. After a lost reply, '
+            'read first and retry only the identical request with the same operation_key and caller. '
+            'Stop on 404 or a missing receipt event. Never reapply to a replacement posting. Stop on 401 '
+            '(unkeyed), 403 (read-only) or 422 (invalid body). On 409 recheck stale, conflicting or '
+            'ineligible inputs and period locks. An empty list (no_expense_categories) differs from an '
+            'ineligible selection (invalid_category). '
+            'Reread the month and contributors in the same scope. Check labels and unchanged posting facts, '
+            'balances, income, spending and cash bridge.'
+        ),
     ),
     'transactions': AgentWorkflow(
         start='GET /api/finance/transactions', interface='json',

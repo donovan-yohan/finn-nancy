@@ -34,13 +34,14 @@ The same header also works on frontend endpoints outside `/api`. A validated dir
 
 - `GET /api/finance/transactions`: `q` (literal description/counterparty substring, max 200), positive `account_id`, `category_id`, ISO `date_from`/`date_to` (inclusive), `flow_kind`, `review=needs_review|resolved`, `cursor`, `limit=1..500` (default 50). Returns `rows` and nullable `next_cursor`; rows include signed integer cents, explicit currency and flow resolution. Ordering is descending canonical transaction ID; cursors are bound to the same filters, not a frozen ledger snapshot.
 - `GET /api/finance/transactions/{id}`: canonical transaction, exact splits, evidence rows/IDs (documents, statement lines/anchors/extracted field claims/reviews/import rows/relationships/merchant claims), flow/category resolution, and `state_digest`.
+- `GET /api/finance/month?month=YYYY-MM&metric=metadata`: find posted purchases missing [monthly display labels](MONTHLY_REPORT.md#choose-the-label-action). Follow `metadata_href` to GET and POST `/api/finance/transactions/{transaction_id}/metadata`. Use `action=annotate` with per-field evidence, `action=set` for exact offers only, or `action=undo` when `can_undo` is true. Choose annotation category IDs only from the metadata response's `expense_categories`, not the general category list. These actions never change a ledger split or approve a proposal.
 - `GET /api/finance/categories`: existing categories only.
 - `POST /api/finance/category-proposals`: JSON fields `operation_key`, `transaction_id`, `split_id`, `to_category_id`, `expected_state_digest`, `rationale` (1..2000 chars); optional `confidence` (0..1) and `evidence_refs` (max 20 linked `document:ID`, `statement_line:ID`, `transaction:ID`). Extra keys, arbitrary SQL, caller-supplied actors and authority flags are rejected.
 - `GET /api/finance/proposals/{id}`: current proposal, immutable receipt/provenance, and chronological decision audit snapshots.
 - Existing `GET /api/period-statements/{month}` and `/api/reports/{report}` remain the shared report surfaces.
 - `GET /api/finance/schema` and `POST /api/finance/query`: bounded read-only SQL over four explicit financial projections, with named parameters and positional rows. See [Read-only financial SQL](FINANCIAL_SQL.md) for the accounting interpretation and resource boundary; this is not arbitrary ledger write access.
 
-Missing objects return 404; key/stale submission conflicts return 409; input/policy failures return 422. Human stale apply/revert failures retain the existing HTML route's 400 response.
+Missing objects return 404. Operation key conflicts, stale submissions and ineligible display labels return 409. Invalid bodies and category proposal policy failures return 422. Human stale apply/revert failures retain the existing HTML route's 400 response.
 
 ## Remote CLI
 

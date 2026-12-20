@@ -76,28 +76,75 @@ unless a metadata write is explicitly submitted.
    or signed component. Follow `next_page` as `page` with the same scope,
    `limit` (default 25, maximum 200) and `revision`. On 409, discard old
    pages and read from page 1. Use `original_href` only on this origin.
-3. To improve labels, use `metric=metadata`. GET the purchase's
-   `/api/finance/transactions/{transaction_id}/metadata` via `metadata_href`.
-   Check `examples`, `offer`, `allowed_fields`, `blocked_by`, `splits` and
-   the transaction-specific `revision`. Only eligible verified single-split
-   purchases with supported evidence qualify. Leave unsupported labels broad.
-4. POST JSON to that same path. Send a new `operation_key`, `expected_revision`
-   from step 3, `split_id`, `action` set to `set`, and the exact offered
-   `merchant`, `category_id` or both. This replaces the display labels.
-   Omitted labels revert to the originals. For `can_undo`, use a new key and
-   current revision with `action` set to `undo` and no labels. Never include
-   an actor, override, accounting field or source edit.
-5. GET metadata again. Check the effective labels, revision and `history`
-   for the actor, time, change and evidence. After a lost response, check
-   first. An identical retry by the same caller returns the original receipt.
-   Match the receipt's `id` and `operation_key` in the current posting's
-   `history`. If the posting is gone or the event is absent, the receipt
-   proves only that the earlier request succeeded. Do not reapply the label
-   to a replacement posting. Check `metadata_event_id` and the effective
-   labels to see what applies now.
-   On 409 reread current state. Stop on read-only refusal or a locked period.
-   Refresh the month. Categories can regroup, but the evidence, split amounts,
-   income, net spending, cash movement and balances must be unchanged.
+3. Use `metric=metadata` to find purchases missing labels or `metric=purchases`
+   to revisit an already labeled purchase. Follow `metadata_href`
+   to `GET /api/finance/transactions/{transaction_id}/metadata`. Keep that path
+   for edits and undo, even if the purchase leaves the missing-label list.
+   Check the original facts, `splits`, effective labels, `history` and the
+   purchase's own `revision`. Only verified single-split posted purchases qualify.
+
+### Choose the label action
+
+POST keyed JSON to the same metadata path. Send a unique `operation_key`, the
+current `splits[0].id` as `split_id` and the metadata `revision` as `expected_revision`. Never
+include an actor, override, accounting field or source edit.
+
+- **Add or edit a label.** With `action=annotate`, send `merchant`, `category_id`
+  or both. Check `annotation_blockers.merchant` and `annotation_blockers.category_id`
+  separately. A `null` blocker means the field is eligible with evidence, even
+  without a server suggestion, earlier purchase or approval. Select `category_id`
+  only by matching an `id` and `name` in the returned `expense_categories`.
+  `no_expense_categories` means the list is empty. `invalid_category` means
+  the chosen ID is not eligible. Leave unsupported or disputed fields out.
+  Omitted labels keep their values and evidence.
+- **Accept an exact offer.** `blocked_by` applies to `action=set`, not to
+  `action=annotate`. Check `examples`, `offer` and `allowed_fields`. Send only
+  the exact offered `merchant`, `category_id` or both, without `provenance`.
+  Omitted offer labels revert to the originals. Independent annotations on
+  omitted fields remain. To retain every omitted label, use `action=annotate`.
+- **Undo.** Check `can_undo` on a fresh read. If true, use `action=undo` with
+  a new key and current revision and split ID. Send no labels or `provenance`.
+  Undoing an annotation restores the previous valid labels and their original
+  support. It cannot revive withdrawn claims or override protected fields.
+
+For `action=annotate`, include a `provenance` object with exactly one entry
+per supplied label and no others. Each needs a `kind` (`receipt`, `order` or
+`rule`), a stable opaque `reference` and a `reason` connecting this purchase
+to the label. Keys and references must match `[A-Za-z0-9][A-Za-z0-9:._-]{0,119}`.
+Use trimmed printable text for `merchant` (1–160 characters) and `reason`
+(1–320). The client attests to the evidence. The server
+does not verify the source. Never invent a label, upload the source or put raw
+text, links, account details or other private data in the reference or reason.
+
+One source can support both fields with separate reasons. For example, this
+is the `provenance` value alone when a single receipt supports both labels:
+
+```json
+{
+  "merchant": {"kind": "receipt", "reference": "ref-7bd8d9f761a4", "reason": "The matched receipt names the bakery as the seller."},
+  "category_id": {"kind": "receipt", "reference": "ref-7bd8d9f761a4", "reason": "The itemized purchase was bread for home, so it belongs in Groceries."}
+}
+```
+
+### Verify the result
+
+Keep the operation receipt. GET metadata again and match the receipt's `id`
+and `operation_key` in the current posting's `history`. Check the recorded
+`actor` against the named client, the time, the change and the annotation's
+`history[].provenance`. The receipt proves acceptance, not what applies now.
+Check the new `revision`, `display_merchant` and `splits[0].display_category_id`.
+Use `label_sources` to find the operation key behind each label. The newest
+event still supplying a label is `metadata_event_id`. It can predate an undo.
+Refresh the month and its contributors in the same cash scope. Categories can
+regroup, but the source evidence, split amounts, income, net spending, cash
+movement and balances must be unchanged.
+
+After a lost reply, read first. Only an identical retry with the same caller
+and `operation_key` can recover the original receipt. On 404 or if a receipt's
+event is absent, stop. Never reapply a label to a replacement posting. On 409,
+recheck for a stale revision, key conflict, ineligible field or locked posting
+or linked month. Do not bypass a lock. Stop on 401 (missing or invalid bearer),
+403 (read-only) or 422 (invalid body).
 
 These labels are for the live report. They do not train a rule, impersonate
 household approval, rewrite an original or change the ledger. A later

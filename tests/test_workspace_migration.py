@@ -32,7 +32,8 @@ def test_category_and_banking_upgrade_preserve_copied_ledger(tmp_path, monkeypat
                                      '045_activity_views.sql', '046_activity_reference_incarnations.sql', '047_category_targets.sql',
                                      '048_account_groups.sql', '049_bank_observation_private_evidence.sql',
                                      '050_activity_review.sql', '051_goal_revisions.sql', '052_card_roles.sql',
-                                     '053_bank_sync_schedules.sql', '054_validated_intake.sql', '055_month_metadata.sql']
+                                     '053_bank_sync_schedules.sql', '054_validated_intake.sql', '055_month_metadata.sql',
+                                     '056_metadata_split_identity.sql']
     assert migrate.init_db(proof) == []
     with engine.read_conn(proof) as conn:
         observed = {
