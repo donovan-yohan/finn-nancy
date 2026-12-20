@@ -524,12 +524,15 @@ def test_browser_registers_and_names_cards_from_empty_without_scripts(client, ap
         tab.sample('manage-register-duplicate')
         assert snapshot(app_env) == saved
         tab.call('Emulation.setDeviceMetricsOverride', width=768, height=900, deviceScaleFactor=1, mobile=False)
+        assert tab.evaluate("[...document.querySelectorAll('#cardholders thead th')].map(th => th.innerText)") == [
+            'Card', 'Account', 'Role', 'Name', 'First seen',
+        ]
         assert tab.evaluate('''[...document.querySelectorAll(
-            '#cardholders tr :is([data-label=Card], [data-label=Role], [data-label=Status])')].every(el => {
+            '#cardholders tr :is([data-label=Card], [data-label=Role])')].map(el => {
             const text = document.createRange();
             text.selectNodeContents(el);
-            return text.getClientRects().length === 1;
-        })''')
+            return text.getClientRects().length;
+        })''') == [1, 1] * len(expected)
 
 
 def test_native_card_editor_preserves_exact_legacy_line_breaks(client, app_env, tmp_path):
@@ -548,6 +551,11 @@ def test_native_card_editor_preserves_exact_legacy_line_breaks(client, app_env, 
     with _server() as origin, _browser(tmp_path) as tab:
         tab.call('Network.setBypassServiceWorker', bypass=True)
         tab.call('Emulation.setScriptExecutionDisabled', value=True)
+        legacy_name(' \t\u00a0')
+        tab.call('Page.navigate', url=origin + '/manage?section=cardholders')
+        tab.until("!!document.querySelector('#cardholders [data-card-name]')")
+        assert tab.evaluate("document.querySelector('#cardholders [data-card-name]').innerText") == 'Unnamed card'
+        assert '1 unnamed' in tab.evaluate("document.querySelector('#cardholders summary').innerText")
         editor = f"/manage?section=cardholders&edit_card={card['id']}#cardholder-{card['id']}"
         form = "document.querySelector('#cardholders form.manage-cardholder')"
         for previous, replacement, stale in [('Al\nBo', 'New name', False), ('Al\rBo', '', False),
@@ -562,6 +570,114 @@ def test_native_card_editor_preserves_exact_legacy_line_breaks(client, app_env, 
             tab.until("!!document.querySelector('#cardholders [role=alert], #cardholders tr:target [data-card-name]')")
             assert tab.evaluate("!!document.querySelector('#cardholders [role=alert]')") is stale
             assert inspect(client)['cardholders'][0]['display_name'] == ('Al\r\nBo' if stale else replacement)
+
+
+def test_single_tap_edits_cardholder_name_in_place(client, app_env, tmp_path, monkeypatch):
+    from threading import Event
+
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+    from tests.test_upload_ack_browser import _press
+
+    _colliding_cards(app_env)
+    before = inspect(client)['cardholders']
+    card = one(before, card_last4='0021', account_id=2)
+    row = f"#cardholder-{card['id']}"
+    cell = f'{row} [data-label=Name]'
+    field = f'{cell} input[name=display_name]'
+    with _server() as origin, _browser(tmp_path) as tab:
+        tab.call('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=True)
+        tab.call('Emulation.setTouchEmulationEnabled', enabled=True)
+        tab.call('Network.setBypassServiceWorker', bypass=True)
+        tab.call('Page.navigate', url=origin + '/manage?section=cardholders')
+        tab.until("document.readyState === 'complete' && document.querySelector('#cardholders')?.open")
+        tab.evaluate('window.manageURL = location.href')
+        registration_digits = "document.querySelector('#card-last4')"
+        tab.click(registration_digits)
+        tab.call('Input.insertText', text='008')
+
+        # The stacked label sits beside the tap target, not inside it.
+        assert tab.evaluate(f'''(() => {{
+            const cell = document.querySelector('{cell}'), link = cell.querySelector('a');
+            cell.scrollIntoView({{block:'center', behavior:'instant'}});
+            const box = cell.getBoundingClientRect(), target = link.getBoundingClientRect();
+            return target.height >= 48 && target.width >= 48 && target.left > box.left &&
+                document.elementFromPoint(box.left + 1, target.top + target.height / 2) === cell;
+        }})()''')
+
+        def replace_name(draft):
+            assert tab.evaluate('window.manageURL === location.href')
+            assert tab.evaluate(f"document.activeElement.matches('{field}')"), 'Name input did not receive focus'
+            assert tab.evaluate('document.activeElement.value') == card['display_name']
+            tab.call('Input.insertText', text=draft)
+            assert tab.evaluate('document.activeElement.value') == draft
+
+        for spot in ('value', 'whitespace'):
+            # Measure the text, not the span, which may fill the entire cell.
+            x, y, hit = tab.evaluate(f'''(() => {{
+                const cell = document.querySelector('{cell}'), range = document.createRange();
+                cell.scrollIntoView({{block:'center', behavior:'instant'}});
+                range.selectNodeContents(cell.querySelector('[data-card-name]'));
+                const text = range.getBoundingClientRect();
+                const edge = {"text.left" if spot == "value" else "cell.getBoundingClientRect().right"};
+                const x = (text.right + edge)/2, y = (text.top + text.bottom)/2;
+                window.tapped = false;
+                addEventListener('click', () => window.tapped = true, {{capture:true, once:true}});
+                return [x, y, cell.contains(document.elementFromPoint(x, y))];
+            }})()''')
+            assert hit, spot
+            tab.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[{'x': x, 'y': y}])
+            tab.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+            tab.until('window.tapped || !window.manageURL')
+            replace_name('Discard me')
+            if spot == 'value':
+                tab.key('Escape', 'Escape', 27)
+            else:
+                _press(tab, f'{row} [data-label=Role]', touch=True)
+                tab.until(f"!document.activeElement.matches('{field}')")
+                sibling = one(before, card_last4='0021', account_id=1)
+                sibling_name = f"#cardholder-{sibling['id']} [data-card-name]"
+                tab.evaluate(f"document.querySelector('{sibling_name}').scrollIntoView({{block:'center', behavior:'instant'}})")
+                _press(tab, sibling_name, touch=True)
+                assert tab.evaluate("document.querySelectorAll('#cardholders [name=display_name]').length") == 1
+                assert tab.evaluate(f"document.querySelector('{field}')?.value") == 'Discard me'
+                assert inspect(client)['cardholders'] == before
+                tab.evaluate(f"document.querySelector('{field}').scrollIntoView({{block:'center', behavior:'instant'}})")
+                _press(tab, f'{cell} form :is(a, button[type=button])', touch=True)
+            tab.until(f"document.activeElement.matches('{cell} a')")
+            assert tab.evaluate("document.activeElement.querySelector('[data-card-name]').innerText") == card['display_name']
+            assert tab.evaluate(registration_digits + '.value') == '008'
+            assert inspect(client)['cardholders'] == before
+
+        tab.evaluate(registration_digits + ".value = ''")
+        # Holding the activation key must not also submit the newly focused input.
+        tab.evaluate("window.submits = 0; addEventListener('submit', () => window.submits++, true)")
+        for repeat in (False, True):
+            tab.call('Input.dispatchKeyEvent', type='keyDown', key='Enter', code='Enter', text='\r',
+                     unmodifiedText='\r', windowsVirtualKeyCode=13, autoRepeat=repeat)
+        tab.call('Input.dispatchKeyEvent', type='keyUp', key='Enter', code='Enter', windowsVirtualKeyCode=13)
+        assert tab.evaluate('window.submits') == 0
+        # Hold the real POST after the browser has serialized the submitted value.
+        received, release = Event(), Event()
+        set_name = repo_card_holders.set_name
+
+        def delayed_save(*args, **kwargs):
+            received.set()
+            assert release.wait(15)
+            return set_name(*args, **kwargs)
+
+        monkeypatch.setattr(repo_card_holders, 'set_name', delayed_save)
+        replace_name('Generated Kim')
+        tab.evaluate("document.activeElement.addEventListener('input', () => { sessionStorage.lateEdit = 'yes'; })")
+        try:
+            tab.key('Enter', 'Enter', 13)
+            assert received.wait(10)
+            tab.call('Input.insertText', text=' too late')
+        finally:
+            release.set()
+        tab.until(f"location.hash === '{row}' && document.querySelector('{cell} [data-card-name]')?.innerText === 'Generated Kim'")
+        assert tab.evaluate("sessionStorage.lateEdit !== 'yes'"), 'Name accepted edits after submission'
+        assert_card_change(before, inspect(client)['cardholders'], card, 'Generated Kim')
 
 
 def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, monkeypatch):
@@ -598,20 +714,30 @@ def test_browser_saves_only_the_selected_cardholder(client, app_env, tmp_path, m
         tab.until(f"({row})?.querySelector('[name=display_name]')?.value === 'Generated Jo'")
         assert tab.evaluate("document.querySelector('#cardholders tbody label').control === "
                             "document.querySelector('#cardholders [name=display_name]')")
+        # A second click in the cell can land directly on Save.
+        assert tab.evaluate(row + ".querySelector('button').disabled")
+        tab.call('Input.insertText', text='My draft')
         save(client, '/manage/cardholders/0021', {'cardholder_id': card['id'], 'account_id': 1,
                                                   'expected_name': 'Generated Jo', 'display_name': 'New Jo'})
         tab.click(row + ".querySelector('button')")
         tab.until("document.querySelector('#cardholders [role=alert]')?.innerText.includes('name changed')")
+        assert 'Unsaved name: My draft' in tab.evaluate("document.querySelector('#cardholders [role=alert]').innerText")
         assert tab.evaluate(row + ".querySelector('[data-card-name]').innerText") == 'New Jo'
         assert_card_change(before, inspect(client)['cardholders'], card, 'New Jo')
         tab.click(row + ".querySelector('[data-label=Name] a')")
         tab.until(f"({row})?.querySelector('[name=display_name]')?.value === 'New Jo'")
         monkeypatch.setenv('READ_ONLY', 'true')
         get_settings.cache_clear()
+        tab.call('Input.insertText', text='Not saved')
+        tab.key('Enter', 'Enter', 13)
+        tab.until("document.querySelector('#cardholders [role=alert]')?.innerText.includes('read-only')")
+        assert_card_change(before, inspect(client)['cardholders'], card, 'New Jo')
+        tab.until("location.pathname === '/manage'")
         tab.call('Page.reload', ignoreCache=True)
         tab.until("document.body?.innerText.includes('Manage is read-only.')")
         assert tab.evaluate("document.querySelector('#cardholders').open")
         tab.until("document.querySelector('#cardholders').innerText.includes('New Jo')")
+        assert not tab.evaluate("!!document.querySelector('#cardholders tbody :is(a, template, input)')")
         assert not tab.evaluate("!!document.querySelector('.manage-settings form')")
         tab.evaluate("""new Promise(requestAnimationFrame).then(() => Promise.all(
             document.querySelector('#cardholders').getAnimations().map(animation => animation.finished)))""")
@@ -735,6 +861,16 @@ def test_read_only_refuses_manage_forms_before_opening_a_writer(client, app_env,
         for path, fields in forms.items():
             result = caller.post(path, data=fields)
             assert result.status_code == 403 and result.json()['detail'] == 'read_only', path
+    origin = 'http://127.0.0.1:8080'
+    headers = {'Accept': 'text/html', 'Origin': origin, 'Sec-Fetch-Site': 'same-origin'}
+    browser = TestClient(client.app, base_url=origin, follow_redirects=False)
+    for path in ('/manage/cardholders', '/manage/cardholders/0021'):
+        result = browser.post(path, data=forms[path], headers=headers)
+        assert result.status_code == 403 and result.headers['Cache-Control'] == 'no-store'
+        assert 'read-only' in result.text and 'role="alert"' in result.text and 'Generated Jo' not in result.text
+        for caller, source in ((client, origin), (browser, 'https://untrusted.example.invalid')):
+            refused = caller.post(path, data=forms[path], headers={**headers, 'Origin': source})
+            assert refused.status_code == 403 and refused.json()['detail'] == 'read_only'
     assert snapshot(app_env) == before
 
 

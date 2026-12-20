@@ -105,6 +105,19 @@ regions, and exact money. Keep the native input or table in the caller. Use
 Keep names, dates, and amounts as escaped text. `exact_money` inserts optional
 breaks in long amounts, so use it in text, never inside an attribute.
 
+For an editable value in a table or repeated list, make the value itself
+the control. Use a native link or button with `fn-edit-value` and wrap its
+visible text in `fn-edit-text`. Underline just the text. Include the row
+identity in the accessible name. Leave read-only values plain. Keep links
+that navigate, grouped forms and actions such as approval distinct.
+
+Tap, click or press Enter on a cardholder name (including **Unnamed card**)
+in **Manage** or a member name in **Connections**. Select the text on that
+first gesture so typing replaces it. After a change, **Save** or Enter
+submits the edit. **Cancel** or Escape discards it and returns focus to
+the value. Moving focus away does neither. Without JavaScript, cardholder
+names link to the form on the selected row. Connections requires JavaScript.
+
 `foundation/motion.js` loads before page scripts, including on first offline
 use. Native disclosures keep their keyboard and focus behavior. The shared
 script measures changes to the local container and moves neighboring content

@@ -4,8 +4,10 @@
 @media (max-width:767px) { .household-consent-body { padding:var(--space-4); } .household-consent>summary { width:100%; } }
 .household-add>.fn-muted { margin-block:var(--space-2) var(--space-4); max-width:65ch; }
 .household-member p,.household-member h2,.household-member h3 { overflow-wrap:anywhere; }
-.household-person { margin-bottom:0; }
-.household-person>.household-name[open] { flex-basis:100%; max-width:min(640px,100%); }
+.household-person>h2 { justify-self:start; max-width:100%; }
+.household-person .fn-edit-value { max-width:100%; overflow-wrap:anywhere; text-align:start; }
+/* Keep the confirmation check clear of the last letter after add or rename. */
+.household-person .fn-edit-text { margin-inline-end:var(--space-4); }
 .household-connection { margin-top:var(--space-4); padding-block:var(--space-4); border-top:1px solid var(--line); }
 .household-connection>.fn-actions { margin-block:var(--space-3); }
 .household-connection>.fn-section-head { margin-bottom:var(--space-2); }

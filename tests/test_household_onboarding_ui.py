@@ -92,6 +92,7 @@ class HouseholdTemplateTests(unittest.TestCase):
     def test_empty_household_starts_with_local_name_not_banks(self):
         html = render()
         self.assertIn('Add yourself', html)
+        self.assertRegex(html, r'<form[^>]+data-form="member-add"[^>]+method="post"')
         self.assertIn('Adding a person doesn’t create a private login or grant bank access.', html)
         self.assertIn('data-household-onboarding', html)
         self.assertIn('for="member-name"', html)
@@ -170,10 +171,29 @@ class HouseholdTemplateTests(unittest.TestCase):
                        'needs_name': True, 'consented': True}]})
         self.assertIn('Name required', html)
         self.assertIn('data-member-id="7"', html)
-        self.assertIn('data-form="member-rename"', html)
+        self.assertIn('aria-expanded="true"', html)
+        form = html.split('data-form="member-rename"', 1)[1].split('</form>', 1)[0]
+        self.assertNotIn('hidden', form.split('>', 1)[0])
+        self.assertIn('id="member-name-7" name="name" value=""', form)
         self.assertNotIn('Sample A', html)
         self.assertNotIn('data-action="link"', html)
 
+    def test_member_heading_is_the_only_name_action_and_uses_the_local_form(self):
+        html = render(overview={'members': [{'id': 7, 'name': 'Éloïse <&>', 'needs_name': False}]})
+        title = html.split('id="member-7-title"', 1)[1].split('</h2>', 1)[0]
+        self.assertIn('type="button"', title)
+        self.assertIn('class="fn-edit-value"', title)
+        self.assertIn('aria-label="Edit name for Éloïse &lt;&amp;&gt;"', title)
+        self.assertIn('aria-expanded="false"', title)
+        self.assertIn('<span class="fn-edit-text">Éloïse &lt;&amp;&gt;</span>', title)
+        self.assertNotIn('<summary>Edit name', html)
+        self.assertEqual(html.count('data-form="member-rename"'), 1)
+        form = html.split('data-form="member-rename"', 1)[1].split('</form>', 1)[0]
+        self.assertIn('data-draft-key="member-7"', form)
+        self.assertIn('method="post" action="/connections/data/member/7"', form)
+        self.assertIn('hidden', form.split('>', 1)[0])
+        self.assertIn('data-save disabled', form)
+        self.assertIn('type="reset"', form)
 
     def test_two_member_account_editor_uses_explicit_choices_and_escaped_data(self):
         members = [{'id': 1, 'name': 'Synthetic Avery', 'needs_name': False, 'consented': True},
@@ -243,11 +263,15 @@ class HouseholdTemplateTests(unittest.TestCase):
                        'consented': True, 'is_active': False}], 'network_allowed': True})
         self.assertNotIn('data-action="link"', html)
         self.assertIn('data-form="member-rename"', html)
+        self.assertIn('data-action="edit-name"', html)
+        self.assertIn('aria-expanded="true"', html)
         html = render(overview={'members': [], 'network_allowed': True,
                       'connections': [{'id': 88, 'member_id': 9, 'member_name': 'Synthetic corrected',
                                        'state': 'active', 'accounts': []}]})
         self.assertIn('Connection 1 · Synthetic corrected', html)
         self.assertIn('Inactive member', html)
+        self.assertNotIn('data-action="edit-name"', html)
+        self.assertNotIn('data-form="member-rename"', html)
         self.assertNotIn('data-action="link"', html)
         self.assertNotIn('data-action="accounts"', html)
 
@@ -289,7 +313,13 @@ class HouseholdTemplateTests(unittest.TestCase):
                     self.controls.append(dict(attrs))
 
         html = render(overview={'read_only': True, 'members': [
-            {'id': 1, 'name': 'Synthetic Avery', 'needs_name': False, 'consented': True}]})
+            {'id': 1, 'name': 'Synthetic Avery', 'needs_name': False, 'consented': True},
+            {'id': 2, 'name': 'Sample A', 'needs_name': True, 'is_active': False}]})
+        self.assertIn('Synthetic Avery', html)
+        self.assertIn('Name required', html)
+        self.assertNotIn('Sample A', html)
+        self.assertNotIn('data-action="edit-name"', html)
+        self.assertNotIn('data-form="member-rename"', html)
         parser = Controls()
         parser.feed(html)
         for control in parser.controls:
@@ -356,7 +386,7 @@ def test_real_backend_router_renders_empty_then_named_household_without_provider
         for id_, name in zip(ids, ['Synthetic Avery', 'Synthetic Rowan']):
             assert f'data-member="{id_}"' in page.text
             assert f'Add bank for {name}' in page.text
-            assert f'No banks connected for {name}' in page.text
+        assert page.text.count('No banks connected.') == len(ids)
         response = client.post(f'/connections/data/member/{ids[0]}',
                                json={'name': 'Éloïse <&>'}, headers=headers)
         assert response.status_code == 200

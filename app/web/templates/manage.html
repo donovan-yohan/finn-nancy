@@ -1,7 +1,28 @@
 {% extends "foundation_base.html" %}
 {% from "foundation_macros.html" import page_header, policy_account_label, policy_date, role_link, exact_money, table_region, field %}
 {% block title %}Manage · Finn Nancy{% endblock %}
-{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css">{% endblock %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css{{ asset_version }}">{% endblock %}
+{% block scripts %}
+{% if card_error or (can_edit_cards and card_holders and not edit_card) %}<script src="/static/cardholder-name.js{{ asset_version }}"></script>{% endif %}
+{% endblock %}
+
+{% macro card_name_form(card, scope) %}
+<form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="fn-actions manage-cardholder">
+  <input type="hidden" name="cardholder_id" value="{{ card.id }}">
+  <input type="hidden" name="account_id" value="{{ '' if card.account_id is none else card.account_id }}">
+  <input type="hidden" name="name_encoding" value="hex">
+  <input type="hidden" name="expected_name" value="{{ card.display_name.encode('utf-8').hex() }}">
+  {% set card_label %}Name · ••{{ card.card_last4 }} · {{ 'Household default' if card.account_id is none else 'Ledger #' ~ card.account_id }}{% endset %}
+  {% call field('card-name-' ~ card.id, card_label) %}
+    <input class="form-control" id="card-name-{{ card.id }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card">
+  {% endcall %}
+  <div class="fn-actions">
+    <button class="btn btn-outline-secondary" type="submit">Save<span class="visually-hidden"> name for card ending {{ card.card_last4 }} ({{ scope }})</span></button>
+    <a class="btn btn-link" href="/manage?section=cardholders#cardholder-{{ card.id }}">Cancel</a>
+  </div>
+</form>
+{% endmacro %}
+
 {% block content %}
 {% call page_header('Manage') %}
   <nav class="fn-actions" aria-label="Related work">
@@ -215,46 +236,37 @@
       {% endif %}
       {% call table_region('Cardholders', mode='stack') %}
       <table class="table">
-        <thead><tr><th scope="col">Card</th><th scope="col">Account</th><th scope="col">Role</th><th scope="col">Name</th><th scope="col">First seen</th><th scope="col">Status</th></tr></thead>
+        <thead><tr><th scope="col">Card</th><th scope="col">Account</th><th scope="col">Role</th><th scope="col">Name</th><th scope="col">First seen</th></tr></thead>
         <tbody>{% for card in card_holders %}<tr id="cardholder-{{ card.id }}">
           <th scope="row" data-label="Card" class="text-nowrap">••{{ card.card_last4 }}</th>
           {% set scope = 'Household default' if card.account_id is none else card.account_name ~ ' · Ledger #' ~ card.account_id %}
           <td data-label="Account">{{ scope }}</td>
           <td data-label="Role" class="text-nowrap">{{ card.role | capitalize if card.role else 'Not set' }}</td>
           <td data-label="Name">
+            {% set name = card.display_name if card.is_named else 'Unnamed card' %}
             {% if edit_card == card.id %}
-            <form method="post" action="/manage/cardholders/{{ card.card_last4 }}" class="fn-actions align-items-end manage-cardholder">
-              <input type="hidden" name="cardholder_id" value="{{ card.id }}">
-              <input type="hidden" name="account_id" value="{{ '' if card.account_id is none else card.account_id }}">
-              <input type="hidden" name="name_encoding" value="hex">
-              <input type="hidden" name="expected_name" value="{{ card.display_name.encode('utf-8').hex() }}">
-              {% set card_label %}Name · ••{{ card.card_last4 }} · {{ 'Household default' if card.account_id is none else 'Ledger #' ~ card.account_id }}{% endset %}
-              {% call field('card-name-' ~ card.id, card_label) %}
-                <input class="form-control" id="card-name-{{ card.id }}" type="text" name="display_name" maxlength="120" value="{{ card.display_name }}" placeholder="Unnamed card">
-              {% endcall %}
-              <button class="btn btn-outline-secondary" type="submit">Save name<span class="visually-hidden"> for card ending {{ card.card_last4 }} ({{ scope }})</span></button>
-              <a class="btn btn-link" href="/manage?section=cardholders#cardholder-{{ card.id }}">Cancel</a>
-            </form>
+            {{ card_name_form(card, scope) }}
+            {% elif can_edit_cards and not edit_card and existing_card != card.id %}
+            <a class="fn-edit-value manage-name-link" href="/manage?section=cardholders&amp;edit_card={{ card.id }}#cardholder-{{ card.id }}">
+              <span class="fn-edit-text" data-card-name>{{ name }}</span>
+              <span class="visually-hidden">{{ 'Edit' if card.is_named else 'Add' }} name for ••{{ card.card_last4 }} ({{ scope }})</span>
+            </a>
+            <template>{{ card_name_form(card, scope) }}</template>
             {% else %}
+            <span data-card-name>{{ name }}</span>
+            {% if can_edit_cards and existing_card == card.id %}
             <div class="fn-actions">
-              <span data-card-name>{{ card.display_name or 'Unnamed card' }}</span>
-              {% if can_edit_cards and not edit_card %}
-              {% if existing_card == card.id %}
               <span class="fn-feedback fn-prose" role="status">This card is already registered. If another card on this account ends in the same digits, do not rename this one.</span>
               <a class="btn btn-link" href="/manage?section=cardholders#cardholder-{{ card.id }}">Back to cards</a>
-              {% else %}
-              <a class="btn btn-outline-secondary" href="/manage?section=cardholders&amp;edit_card={{ card.id }}#cardholder-{{ card.id }}">{{ 'Edit' if card.is_named else 'Add' }} name<span class="visually-hidden"> for ••{{ card.card_last4 }} ({{ scope }})</span></a>
-              {% endif %}
-              {% endif %}
             </div>
+            {% endif %}
             {% endif %}
           </td>
           <td data-label="First seen"><span class="text-nowrap">{{ card.first_seen_at[:10] }}</span>{{ card.first_seen_at[10:] }}</td>
-          <td data-label="Status" class="text-nowrap">{{ 'Unnamed' if not card.is_named else 'Named' }}</td>
         </tr>{% endfor %}</tbody>
       </table>
       {% endcall %}
-      {% if unnamed_card_count %}<p class="fn-muted fn-prose">{{ unnamed_card_count }} card{{ '' if unnamed_card_count == 1 else 's' }} without a name. Statement sections for unnamed cards use placeholders.</p>{% endif %}
+      {% if unnamed_card_count %}<p class="fn-muted fn-prose">Statement sections for unnamed cards use placeholders.</p>{% endif %}
       {% else %}<p class="fn-state fn-muted">No cards seen yet.{% if can_edit_cards and card_accounts %} Register a card above, then save the cardholder’s name.{% endif %}</p>{% endif %}
     </div>
   </details>

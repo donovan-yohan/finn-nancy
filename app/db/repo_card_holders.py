@@ -177,12 +177,5 @@ def listing(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-def unnamed_count(conn: sqlite3.Connection) -> int:
-    row = conn.execute(
-        "SELECT COUNT(*) AS n FROM card_holders WHERE trim(display_name)=''"
-    ).fetchone()
-    return int(row["n"] or 0)
-
-
 def _valid(card_last4: str) -> bool:
     return isinstance(card_last4, str) and re.fullmatch(r"[0-9]{4}", card_last4) is not None
