@@ -28,7 +28,7 @@
 {% if r.last_verified_at %}<p>Last verified entry: {{ when(r.last_verified_at) }}</p>{% endif %}
 {% for g in r.coverage.groups if g.reason != 'broad_purchase' %}
 <details class="fn-disclosure month-item">
-  <summary><span>{{ g.reason|replace('_', ' ')|capitalize }} · {{ g.count }} {{ 'row' if g.count == 1 else 'rows' }} · {{ 'Counts as household activity' if g.included else 'Not counted as household activity' }}{% if g.known_count %} · {{ exact_money(g.amount_cents, g.currency) }} known{% endif %}</span></summary>
+  <summary><span>{{ g.reason|replace('_', ' ')|capitalize }} · {{ g.count }} {{ 'row' if g.count == 1 else 'rows' }} · {{ 'Counts as household activity' if g.included else 'Not counted as income or spending' }}{% if g.known_count %} · {{ exact_money(g.amount_cents, g.currency) }} known{% endif %}</span></summary>
   {% for item in r.coverage.rows if item.reason == g.reason and item.currency == g.currency and item.included == g.included and item.blocking == g.blocking %}
   <p>{{ item.posted_on or 'Date unknown' }} · {{ account_name(item.account_id) }} · {{ item.source|capitalize }} #{{ item.source_id }} · {{ exact_money(item.amount_cents, item.currency) }}</p>
   {% endfor %}
