@@ -20,10 +20,32 @@ from ...db import (
 )
 from ..forms import dollars_to_cents, local_origin
 from ..templating import templates
+from .pwa import STATIC_DIR, static_assets_version
+
+
+class ReadOnlyCardForm(HTTPException):
+    """A previously opened card form lost write access before submission."""
+
+
+def read_only_card_response(request: Request, exc: Exception):
+    return templates.TemplateResponse(request, "manage.html", {
+        **_context(request), "cards_open": True,
+        "card_error": "Manage is now read-only. Your change was not saved.",
+    }, status_code=403, headers={"Cache-Control": "no-store"})
+
+
+def _trusted_card_origin(request: Request) -> bool:
+    origin = local_origin(request)
+    return bool(origin and request.headers.getlist("origin") == [origin]
+                and request.headers.getlist("sec-fetch-site") in ([], ["same-origin"]))
 
 
 def _require_writable(request: Request) -> None:
     if request.method == "POST" and get_settings().read_only:
+        if (request.scope.get("endpoint") in (register_cardholder, name_cardholder)
+                and not is_api_request(request) and "text/html" in request.headers.get("accept", "")
+                and _trusted_card_origin(request)):
+            raise ReadOnlyCardForm(403, "read_only")
         raise HTTPException(403, "read_only")
 
 
@@ -118,7 +140,6 @@ def _context(request: Request) -> dict:
     with engine.read_conn(settings.db_path) as conn:
         conn.execute("BEGIN")
         editor = editor_context(conn, date.today().strftime("%Y-%m"))
-        unnamed_cards = repo_card_holders.unnamed_count(conn)
         capture_transports = repo_captures.transport_settings(
             conn,
             strict_local_mode=settings.strict_local_mode,
@@ -133,6 +154,7 @@ def _context(request: Request) -> dict:
     eligible = {row["account_id"] for row in editor["card_accounts"]}
     return {
         **editor,
+        "asset_version": f"?v={static_assets_version(STATIC_DIR)}",
         "brand": "finn",
         "active": "more",
         "read_only": settings.read_only,
@@ -143,7 +165,7 @@ def _context(request: Request) -> dict:
         "strict_local_mode": settings.strict_local_mode,
         "capture_transports": capture_transports,
         "capture_metrics": capture_metrics,
-        "unnamed_card_count": unnamed_cards,
+        "unnamed_card_count": sum(not card["is_named"] for card in editor["card_holders"]),
     }
 
 
@@ -431,11 +453,8 @@ def set_opening_balance(account_id: int, amount: str = Form(...), posted_on: str
 
 
 async def _check_cardholder_form(request: Request) -> str | None:
-    if not is_api_request(request):
-        origin = local_origin(request)
-        if (not origin or request.headers.getlist("origin") != [origin]
-                or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"])):
-            raise HTTPException(403, "Trusted origin required.")
+    if not is_api_request(request) and not _trusted_card_origin(request):
+        raise HTTPException(403, "Trusted origin required.")
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
         raise HTTPException(415, "Submit a cardholder form.")
     form = await request.form()

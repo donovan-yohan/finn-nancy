@@ -37,8 +37,8 @@ def test_observing_a_card_is_idempotent(empty_db):
         repo.observe(conn, "9002")
         repo.observe(conn, "9002")
     with engine.read_conn(empty_db) as conn:
-        assert len(repo.listing(conn)) == 1
-        assert repo.unnamed_count(conn) == 1
+        card, = repo.listing(conn)
+        assert card["is_named"] is False
 
 
 def test_register_classifies_only_the_scoped_observation_and_preserves_its_name(sample_db):
@@ -124,7 +124,8 @@ def test_naming_a_card_changes_its_label(empty_db):
         repo.set_name(conn, "9001", "Sample Member A")
     with engine.read_conn(empty_db) as conn:
         assert repo.label_for(conn, "9001") == "Sample Member A"
-        assert repo.unnamed_count(conn) == 0
+        card, = repo.listing(conn)
+        assert card["is_named"] is True
 
 
 def test_renaming_replaces_rather_than_duplicates(empty_db):

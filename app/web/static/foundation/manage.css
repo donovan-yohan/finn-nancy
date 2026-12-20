@@ -3,8 +3,39 @@
 .manage-record > .fn-stack { padding-block-end:var(--space-4); }
 .manage-wide { grid-column:1/-1; }
 .manage-color { width:1rem; height:1rem; border:1px solid var(--control-line); flex:none; }
-.manage-cardholder > .fn-field { flex:1 1 14rem; }
+.manage-cardholder > .fn-field { flex:1 1 100%; }
+.manage-cardholder .form-control { font-size:1rem; }
+.manage-name-link:not([href]) .visually-hidden { display:none; }
+#cardholders .fn-editor[inert] { opacity:.6; }
+#cardholders .fn-table-wrap { container-type:inline-size; }
+@media (max-width:767px) {
+  /* Keep the label above its value when enlarged text needs the whole line. */
+  @container (width >= 18rem) {
+    #cardholders .table>tbody>tr>[data-label] { position:relative; padding-inline-start:5rem; }
+    #cardholders [data-label]::before { position:absolute; inset-inline-start:0; }
+    #cardholders td:has(>.manage-name-link) { padding-block:0; }
+    #cardholders td:has(>.manage-name-link)::before { inset-block-start:var(--space-3); }
+    #cardholders td:has(>.manage-cardholder .fn-field .visually-hidden)::before { margin-block-start:var(--space-3); }
+  }
+}
 @media (min-width:768px) {
+  #cardholders [data-label="Account"] { min-width:6.5rem; }
+  #cardholders [data-label="Name"] { position:relative; width:27%; min-width:10rem; }
+  #cardholders td:has(>.manage-name-link) { padding:0; }
+  #cardholders td:has(>.manage-cardholder) { padding-block:var(--space-2); }
+  .manage-cardholder > .fn-field:has(.visually-hidden) { flex-basis:8rem; }
+  .manage-name-link { padding-inline:var(--space-3); }
+  .manage-name-link:focus-visible { outline-offset:-3px; }
+  .manage-name-link[href]::after { content:""; position:absolute; inset:0; }
+  /* Keep the card and account in view when enlarged text won't fit the columns. */
+  @container (width < 38rem) {
+    #cardholders :is(.table,tbody,tr) { display:block; }
+    #cardholders thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+    #cardholders tbody tr { border-top:1px solid var(--line); padding-block:var(--space-3); }
+    #cardholders .table>tbody>tr>[data-label] { display:block; position:relative; min-width:0; width:auto; padding:var(--space-2); padding-inline-start:5rem; border:0; }
+    #cardholders [data-label]::before { content:attr(data-label); position:absolute; inset-inline-start:0; font-size:var(--small); color:var(--muted); }
+    .manage-name-link { position:relative; padding-inline:0; }
+  }
   .manage-backlog-table .manage-transaction { min-width:15rem; max-width:24rem; }
   .manage-backlog-table .manage-evidence { min-width:12rem; max-width:24rem; }
   .manage-backlog-table .manage-confirm { min-width:9rem; }

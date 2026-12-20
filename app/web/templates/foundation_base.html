@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="/static/icon-192.png">
   <link rel="stylesheet" href="/static/foundation/vendor/bootstrap.min.css">
   <link rel="stylesheet" href="/static/foundation/tokens.css">
-  <link rel="stylesheet" href="/static/foundation/components.css">
+  <link rel="stylesheet" href="/static/foundation/components.css{{ asset_version|default('') }}">
   {% block styles %}{% endblock %}
   <script src="/static/foundation/motion.js"></script>
   <script src="/static/htmx.min.js"></script>

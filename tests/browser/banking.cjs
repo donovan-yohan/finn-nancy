@@ -31,12 +31,16 @@ async function main(){
   await c.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
   async function visit(route){await settleInterceptions();await c.call('Page.navigate',{url:base+route});await c.until(`location.pathname===${JSON.stringify(route.split('?')[0])}&&document.readyState==='complete'&&!!document.querySelector('h1')`);}
   async function click(selector){
+   const box=await point(selector);
+   await c.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...box});
+   await c.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...box});
+   return box;
+  }
+  async function point(selector){
    await c.eval(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
    await c.eval(`Promise.allSettled(document.getAnimations().filter(a=>a.id==='fn-presence').map(a=>a.finished))`);
    await c.eval(`new Promise(resolve=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing control');e.scrollIntoView({block:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(resolve));})`);
-   const box=await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const r=e.getBoundingClientRect();if(r.width===0||r.height===0)throw Error('Hidden control');const x=r.x+r.width/2,y=r.y+r.height/2;const hit=document.elementFromPoint(x,y);if(!e.contains(hit))throw Error('Control covered');return{x,y};})()`);
-   await c.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...box});
-   await c.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...box});
+   return c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const r=e.getBoundingClientRect();if(r.width===0||r.height===0)throw Error('Hidden control');const x=r.x+r.width/2,y=r.y+r.height/2;const hit=document.elementFromPoint(x,y);if(!e.contains(hit))throw Error('Control covered');return{x,y};})()`);
   }
   async function set(selector,value){await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);}
   await fetch(base+'/__banking_fixture/setup/local_only',{method:'POST'});
@@ -53,14 +57,175 @@ async function main(){
    const geometry=await c.eval('({scroll:document.documentElement.scrollWidth,width:innerWidth})');assert.ok(geometry.scroll<=width+1,JSON.stringify(geometry));await capture(`empty-${width}-${theme}`);
   }
   for(const name of ['Generated Alex','Generated Blair']){await set('#member-name',name);await click('form[data-form="member-add"] button');await c.until(`document.readyState==='complete'&&!!document.querySelector('[data-onboarding-ready="true"]')&&document.querySelector('#member-name')?.value===''&&document.body.innerText.includes(${JSON.stringify(name)})&&document.querySelector('[data-household-onboarding]').dataset.lastOperation==='settled'`);}
-  const household=await(await fetch(base+'/__banking_fixture')).json();assert.equal(household.members,2);assert.deepEqual(household.dispatched,[]);cases.push('default local-only household with no Plaid origin → two named members without provider dispatch');
+  const household=await(await fetch(base+'/__banking_fixture')).json();assert.equal(household.members,2);assert.deepEqual(household.dispatched,[]);
+  const manifest=async()=> (await fetch(base+'/__banking_fixture')).json();
+  async function heldRead(){
+   for(let attempt=0;attempt<120;attempt++){
+    const state=await manifest();
+    if(state.failures.read_waiting)return state;
+    await pause(25);
+   }
+   throw Error('Held read boundary not reached');
+  }
+  async function editNames([a,b]){
+   const writes=[];
+   c.listeners.push(({method,params})=>{
+    if(method!=='Network.requestWillBeSent')return;
+    const request=params.request;
+    if(request.url.startsWith(base+'/connections/data/member/'))writes.push([request.method,request.url,request.postData]);
+   });
+   const write=(person,name)=>['POST',base+'/connections/data/member/'+person.id,JSON.stringify({name})];
+   const trigger=person=>`#edit-member-${person.id}`;
+   const editor=person=>`#member-editor-${person.id}`;
+   const type=text=>c.call('Input.insertText',{text});
+   async function tap(selector,screen){
+    const box=await point(selector);
+    if(screen)await capture(screen);
+    await c.call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[box]});
+    await c.call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   }
+   async function press(key,windowsVirtualKeyCode,modifiers=0){
+    const event={key,code:key,windowsVirtualKeyCode,modifiers};
+    const down=key==='Enter'?{type:'keyDown',text:'\r',unmodifiedText:'\r',nativeVirtualKeyCode:36,...event}:{type:'rawKeyDown',...event};
+    await c.call('Input.dispatchKeyEvent',down);
+    if(key==='Enter')await c.call('Input.dispatchKeyEvent',{...down,autoRepeat:true});
+    await c.call('Input.dispatchKeyEvent',{type:'keyUp',...event});
+   }
+   async function closed(person){
+    assert.deepEqual(await c.eval(`(() => {
+     const button=document.querySelector('${trigger(person)}'),form=document.querySelector('${editor(person)}');
+     return [button===document.activeElement,button.innerText,button.getAttribute('aria-expanded'),form.checkVisibility(),form.elements.name.value,form.querySelector('[data-save]').disabled];
+    })()`),[true,person.name,'false',false,person.name,true]);
+   }
+   await schedules.viewport(320);
+   await c.call('Emulation.setTouchEmulationEnabled',{enabled:true});
+   assert.equal(await c.eval(`document.querySelector('${trigger(b)}').getAttribute('aria-label')`),'Edit name for '+b.name);
+   await tap(`#member-${b.id}-title`,'member-before-tap');
+   assert.deepEqual(await c.eval(`[document.activeElement.id,document.activeElement.selectionStart,document.activeElement.selectionEnd]`),
+    [`member-name-${b.id}`,0,b.name.length],'one tap on the displayed name selects its whole field');
+   assert.ok(await c.eval(`document.querySelector('${editor(b)} [data-save]').disabled`));
+   assert.equal(await c.eval(`getComputedStyle(document.querySelector('${trigger(b)} .fn-edit-text')).textDecorationLine`),'none');
+   await press('Enter',13);
+   await type('   ');
+   assert.ok(await c.eval(`document.querySelector('${editor(b)} [data-save]').disabled`));
+   await tap(trigger(b));await type(b.name);
+   assert.ok(await c.eval(`document.querySelector('${editor(b)} [data-save]').disabled`));
+   await tap(trigger(b));
+   await type('Generated draft');
+   await press('Tab',9);
+   assert.ok(await c.eval(`document.activeElement.matches('${editor(b)} [data-save]:enabled')`));
+   await press('Escape',27);
+   await closed(b);
+   assert.deepEqual(writes,[],'opening, holding Enter, blur and Escape do not submit');
+   assert.deepEqual((await manifest()).people,[a,b]);
+   const renamedB={...b,name:'Generated Blake'};
+   await tap(trigger(b));
+   await type(renamedB.name);
+   await tap(editor(b)+' [data-save]','member-edit-320');await settled();
+   await closed(renamedB);
+   assert.deepEqual((await manifest()).people,[a,renamedB]);
+   await c.call('Emulation.setTouchEmulationEnabled',{enabled:false});
+   await schedules.viewport(1440);
+   await press('Enter',13);
+   await type('Neighbor draft');
+   await press('Tab',9,8); // Shift+Tab back to the name with a dirty field.
+   assert.ok(await c.eval(`document.activeElement.matches('${trigger(b)}:focus-visible') && getComputedStyle(document.activeElement).outlineStyle!=='none'`));
+   await press('Enter',13);
+   assert.equal(await c.eval('document.activeElement.value'),'Neighbor draft');
+   const box=await click(trigger(a));
+   assert.deepEqual(await c.eval(`[document.activeElement.id,document.activeElement.selectionStart,document.activeElement.selectionEnd]`),[`member-name-${a.id}`,0,a.name.length]);
+   for(const type of ['mousePressed','mouseReleased'])await c.call('Input.dispatchMouseEvent',{type,button:'left',clickCount:2,...box});
+   assert.ok(await c.eval(`document.activeElement.id==='member-name-${a.id}' && document.querySelector('${editor(a)} [data-save]').disabled`));
+   assert.deepEqual(writes,[write(b,renamedB.name)],'repeat activation and double click do not save');
+   await type(renamedB.name);
+   await click(editor(a)+' [data-save]');await settled();
+   assert.match(await c.eval(`document.querySelector('#member-${a.id}-feedback').innerText`),/already used/);
+   assert.deepEqual(await c.eval('[document.activeElement.id,document.activeElement.value]'),[`member-name-${a.id}`,renamedB.name]);
+   assert.deepEqual((await manifest()).people,[a,renamedB]);
+   await capture('member-duplicate');
+   const renamedA={...a,name:'Generated Ann'};
+   await click(trigger(a));await type(renamedA.name);
+   await press('Tab',9);
+   await fetch(base+'/__banking_fixture/failure/hold_read',{method:'POST'});
+   try{
+    await press('Enter',13);
+    assert.deepEqual((await heldRead()).people,[renamedA,renamedB]);
+    assert.ok(await c.eval(`document.querySelector('${trigger(a)}').disabled && !document.querySelector('.household-person :is(button,input):enabled')`));
+   }finally{await fetch(base+'/__banking_fixture/failure/release_read',{method:'POST'});}
+   await settled();await closed(renamedA);
+   assert.ok(await c.eval(`document.querySelector('${editor(b)}').checkVisibility() && document.querySelector('#member-name-${b.id}').value==='Neighbor draft' && !document.querySelector('${editor(b)} [data-save]').disabled`));
+   await click(editor(b)+' [type=reset]');await closed(renamedB);
+   assert.deepEqual(writes,[write(b,renamedB.name),write(a,renamedB.name),write(a,renamedA.name)]);
+   const after=await manifest();
+   assert.deepEqual(after.people,[renamedA,renamedB]);assert.deepEqual(after.dispatched,[]);
+   assert.equal(await c.eval('location.search'),'');
+   // A second save wins before readback. A's success mark must not land on a
+   // different name, nor may losing edit access silently discard B's draft.
+   const unsaved='Draft <b>only</b>';
+   await click(trigger(b));await type(unsaved);
+   await click(trigger(a));await type('Intermediate');
+   await fetch(base+'/__banking_fixture/failure/hold_read',{method:'POST'});
+   try{
+    await click(editor(a)+' [data-save]');
+    assert.equal((await heldRead()).people.find(person=>person.id===a.id).name,'Intermediate');
+    assert.ok(await c.eval(`(async()=>{
+     const {csrf}=await (await fetch('/connections/data/overview')).json();
+     return (await fetch('/connections/data/member/${a.id}', {method:'POST',
+      headers:{'Content-Type':'application/json','X-Banking-CSRF':csrf},body:JSON.stringify({name:${JSON.stringify(renamedA.name)}})})).ok;
+    })()`));
+   }finally{await fetch(base+'/__banking_fixture/failure/release_read',{method:'POST'});}
+   await settled();
+   assert.match(await c.eval(`document.querySelector('#member-${a.id}-feedback').innerText`),/changed again/);
+   assert.deepEqual((await manifest()).people,[renamedA,renamedB]);
+
+   // Lose the next acknowledgement after the real commit. Both the first
+   // read-only response and Check current state must retain B's draft.
+   await c.eval(`(() => {
+    const send=window.fetch;
+    window.fetch=async (url,options)=>{
+     const response=await send(url,options);
+     if(url==='/connections/data/member/${a.id}' && options?.method==='POST'){
+      window.fetch=send;
+      if(response.ok)throw new Error('Lost response');
+     }
+     return response;
+    };
+   })()`);
+   await click(trigger(a));await type('Generated Arlo');
+   await fetch(base+'/__banking_fixture/failure/hold_read',{method:'POST'});
+   try{
+    await click(editor(a)+' [data-save]');
+    assert.equal((await heldRead()).people.find(person=>person.id===a.id).name,'Generated Arlo');
+    await fetch(base+'/__banking_fixture/setup/read_only',{method:'POST'});
+   }finally{await fetch(base+'/__banking_fixture/failure/release_read',{method:'POST'});}
+   await settled();
+   async function retainedName(){
+    assert.equal(await c.eval(`document.querySelectorAll('[data-form=member-rename], [data-action=edit-name]').length`),0);
+    assert.ok(await c.eval(`document.querySelector('[data-member="${b.id}"]').innerText.includes(${JSON.stringify(unsaved)})`));
+   }
+   await retainedName();
+   const writeCount=writes.length;
+   await click('[data-action="refresh"]');
+   await c.until(`document.querySelector('[data-refresh-panel]').hidden`);
+   await settled();await retainedName();
+   assert.equal(writes.length,writeCount,'checking the saved name must not replay it');
+   assert.deepEqual((await manifest()).people,[{...a,name:'Generated Arlo'},renamedB]);
+   const refused=httpErrors.filter(e=>e.url.includes('/connections/data/'));
+   assert.deepEqual(refused.map(e=>[e.status,e.url]),[[409,base+'/connections/data/member/'+a.id]]);
+   return refused[0];
+  }
+  const nameRefusal=await editNames(household.people);
+  cases.push('default local-only household with no Plaid origin → two named members; direct rename, rejection and cancel without provider dispatch');
   await fetch(base+'/__banking_fixture/setup/ready',{method:'POST'});await visit('/connections');
   for(const [index,person] of household.people.entries()){
    const member=person.id,ordinal=index+1;
    await schedules.viewport(index===0?320:390);
    await click(`[data-disclosure-key="consent-${member}"] > summary`);await click(`[data-action="consent"][data-member-id="${member}"]`);await settled();
    assert.equal((await(await fetch(base+'/__banking_fixture')).json()).dispatched.length,index*5);
-   await click(`[data-action="link"][data-member-id="${member}"]`);await settled();for(const failure of httpErrors.filter(x=>x.url.includes('/connections/data/'))){const body=await c.call('Network.getResponseBody',{requestId:failure.requestId});console.log('generated request failure',failure.status,new URL(failure.url).pathname,body.body);}assert.equal(httpErrors.filter(x=>x.url.includes('/connections/data/')).length,0);await c.until("!!document.querySelector('a[data-focus-key=\"hosted-link\"]')");
+   await click(`[data-action="link"][data-member-id="${member}"]`);await settled();
+   const unexpected=httpErrors.filter(x=>x.url.includes('/connections/data/')&&x!==nameRefusal);
+   for(const failure of unexpected){const body=await c.call('Network.getResponseBody',{requestId:failure.requestId});console.log('generated request failure',failure.status,new URL(failure.url).pathname,body.body);}
+   assert.equal(unexpected.length,0);await c.until("!!document.querySelector('a[data-focus-key=\"hosted-link\"]')");
    assert.equal(await c.eval("document.querySelector('[data-fn-motion=accepted]')"),null,'Hosted Link is not connected');
    const hosted=await c.eval("document.querySelector('a[data-focus-key=\"hosted-link\"]').href");assert.equal(hosted,`https://secure.plaid.com/hl/generated-${ordinal}`);
    // Navigate the generated, intercepted Hosted UI then return without tokens.
@@ -167,7 +332,7 @@ async function main(){
   await fetch(base+'/__banking_fixture/failure/read',{method:'POST'});
   await fetch(base+'/__banking_fixture/failure/hold_read',{method:'POST'});
   await click(first+' [type=submit]');
-  for(let attempt=0;attempt<120;attempt++){if((await(await fetch(base+'/__banking_fixture')).json()).failures.read_waiting)break;if(attempt===119)throw Error('Held read boundary not reached');await pause(25);}
+  await heldRead();
   assert.ok(await c.eval(`[...document.querySelectorAll('[data-household-onboarding] input,[data-household-onboarding] select,[data-household-onboarding] button:not([data-action="refresh"])')].every(e=>e.disabled)`));
   assert.ok(await c.eval(`document.querySelector('${first} [type=submit]').matches('[data-fn-motion=pending][aria-busy=true]')`));
   assert.equal(await c.eval(`document.querySelector('${first}').closest('[data-scope]').querySelector('[data-feedback]').checkVisibility({checkVisibilityCSS:true})`),false,'the previous refusal is not the pending attempt');
@@ -192,6 +357,11 @@ async function main(){
    await fetch(base+'/__banking_fixture/setup/'+state,{method:'POST'});await visit('/connections');
    assert.ok(await c.eval(`[...document.querySelectorAll('[data-action="link"],[data-action="accounts"],[data-action="sync"],[data-action="disconnect"]')].every(e=>e.disabled)`));
    assert.equal(await c.eval('document.querySelector("#member-name").disabled'),state==='read_only');
+   assert.equal(await c.eval(`document.querySelectorAll('[data-member] h2 .fn-edit-value').length`),state==='read_only'?0:2);
+   if(state==='read_only'){
+    assert.equal(await c.eval(`document.querySelectorAll('[data-form="member-rename"]').length`),0);
+    assert.deepEqual(await c.eval(`[...document.querySelectorAll('[data-member] h2')].map(el=>el.innerText.trim())`),['Generated Arlo','Generated Blake']);
+   }
    await capture(`setup-${state}-390`);
    await schedules.blocked(state);
   }

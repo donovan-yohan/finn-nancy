@@ -179,7 +179,15 @@ def test_real_route_families_ship_shared_foundation_and_accessible_shell(app_env
     assert response.status_code == 200, route
     parsed = Markup(response.text).elements
     styles = [attrs["href"] for tag, attrs in parsed if tag == "link" and attrs.get("rel") == "stylesheet"]
-    assert styles[:3] == SHEETS
+    if route in {"/manage", "/connections"}:
+        from app.web.routes.pwa import static_assets_version
+
+        # The previous app's cache-first worker can still own the first navigation.
+        version = f"?v={static_assets_version(STATIC)}"
+        page_css = "manage.css" if route == "/manage" else "household-onboarding.css"
+        assert styles == [*SHEETS[:2], SHEETS[2] + version, f"/static/foundation/{page_css}{version}"]
+    else:
+        assert styles[:3] == SHEETS
     assert len(styles) == len(set(styles))
     assert len([tag for tag, _ in parsed if tag == "h1"]) == 1
     assert any(tag == "main" and attrs.get("id") == "workspace-content" and attrs.get("tabindex") == "-1"

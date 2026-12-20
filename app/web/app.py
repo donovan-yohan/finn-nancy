@@ -49,7 +49,7 @@ from .routes.dashboard import router as dashboard_router
 from .routes.documents import router as documents_router
 from .routes.goals import router as goals_router
 from .routes.ledger import router as ledger_router
-from .routes.manage import router as manage_router
+from .routes.manage import ReadOnlyCardForm, read_only_card_response, router as manage_router
 from .routes.pwa import router as pwa_router
 from .routes.recon import router as recon_router
 from .routes.review import router as review_router
@@ -165,6 +165,7 @@ def create_app() -> FastAPI:
     app.add_middleware(ApiGuardMiddleware)
     app.add_middleware(RequestAuthorityMiddleware)
     app.add_exception_handler(MatchReviewRequired, match_review_response)
+    app.add_exception_handler(ReadOnlyCardForm, read_only_card_response)
     app.add_exception_handler(Exception, unhandled_error_response)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     app.include_router(account_groups_router)

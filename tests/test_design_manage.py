@@ -48,7 +48,7 @@ def assert_foundation(text):
     page = Page(text)
     styles = [node.get("href") for node in page.tags("link")]
     assert "/static/foundation/vendor/bootstrap.min.css" in styles
-    assert "/static/foundation/manage.css" in styles
+    assert "/static/foundation/manage.css" in {url.partition("?")[0] for url in styles if url}
     assert "/static/app.css" not in styles
     assert text.count("<h1") == 1
     return page

@@ -94,6 +94,7 @@
     const change = win.fnMotion?.change || ((region, mutate) => mutate());
     let csrf = null;
     let capture = null;
+    const readOnlyDrafts = new Map();
     let context = null;
     let outcome = null;
     let activeLink = null;
@@ -143,6 +144,32 @@
       if (data.form === 'auto-sync') return [data.memberId, data.revision, data.consentId,
         data.accessRevision, data.canEdit, data.canEnable, form.elements.enabled.disabled].join(':');
     }
+    // Readback replaces markup, not the controller in an open tab. Keep a
+    // usable disclosure on the wire and enhance both heading layouts here.
+    function enableName(form) {
+      const detail = form.closest('details');
+      const title = doc.getElementById(form.dataset.draftKey + '-title');
+      if (form.elements.name.disabled) {
+        detail.replaceWith(title);
+        return;
+      }
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'fn-edit-value';
+      button.id = 'edit-' + form.dataset.draftKey;
+      button.dataset.action = 'edit-name';
+      form.id = 'member-editor-' + form.dataset.memberId;
+      button.setAttribute('aria-controls', form.id);
+      button.setAttribute('aria-label', detail.querySelector('summary').getAttribute('aria-label') || 'Edit name for ' + title.textContent);
+      title.setAttribute('aria-label', title.textContent);
+      const name = doc.createElement('span');
+      name.className = 'fn-edit-text';
+      name.textContent = title.textContent;
+      button.append(name);
+      title.replaceChildren(button);
+      detail.replaceWith(title, form);
+      setNameOpen(form, detail.open);
+    }
     function initialize() {
       for (const time of all('time[datetime]')) {
         const date = new Date(time.dateTime);
@@ -159,6 +186,7 @@
         select.after(label);
       }
       for (const form of all('form[data-form]')) {
+        if (form.dataset.form === 'member-rename') enableName(form);
         baselines.set(form, values(form));
         if (form.dataset.revision !== undefined) form.dataset.baselineRevision = form.dataset.revision;
         updateForm(form);
@@ -171,7 +199,18 @@
       status.classList.toggle('visually-hidden', !dirty);
       status.textContent = message;
     }
+    function setNameOpen(form, open) {
+      const button = doc.getElementById('edit-' + form.dataset.draftKey);
+      form.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
+      return button;
+    }
     function updateForm(form) {
+      if (form.dataset.form === 'member-rename') {
+        const input = form.elements.name;
+        form.querySelector('[type=submit]').disabled = input.disabled || !input.value.trim() || input.value === baselines.get(form).name;
+        return;
+      }
       if (!['binding','auto-sync'].includes(form.dataset.form)) return;
       for (const label of all('.household-selection', form)) {
         label.textContent = label.previousElementSibling.selectedOptions[0]?.label ?? '';
@@ -226,10 +265,13 @@
       }
     }
     function snapshot() {
+      const drafts = all('form[data-draft-key]').filter(form => !same(values(form), baselines.get(form)))
+        .map(form => ({key:form.dataset.draftKey, revision:form.dataset.revision, fence:scheduleFence(form), values:values(form)}));
+      const editing = all('[data-form="member-rename"]:not([hidden])').map(form => form.dataset.draftKey);
       return {
-        drafts:all('form[data-draft-key]').filter(form => !same(values(form), baselines.get(form)))
-          .map(form => ({key:form.dataset.draftKey, revision:form.dataset.revision, fence:scheduleFence(form), values:values(form)})),
+        drafts:[...drafts, ...readOnlyDrafts.values()],
         disclosures:all('details[data-disclosure-key]').map(el => [el.dataset.disclosureKey, el.open]),
+        openNames:new Set([...editing, ...readOnlyDrafts.keys()]),
         focus:rememberFocus()
       };
     }
@@ -309,9 +351,22 @@
       root.dataset.readOnly = next.dataset.readOnly;
       root.dataset.networkAllowed = next.dataset.networkAllowed;
       initialize();
+      readOnlyDrafts.clear();
       for (const draft of retainedDrafts(capture?.drafts || [], outcome?.clearDraft)) {
         const form = all('form[data-draft-key]').find(el => el.dataset.draftKey === draft.key);
-        if (!form) continue;
+        if (!form) {
+          // Read-only members no longer render a form. Keep the local draft
+          // with its owner without restoring any write controls.
+          const member = findScope(draft.key);
+          if (member?.hasAttribute('data-member') && capture.openNames.has(draft.key)) {
+            readOnlyDrafts.set(draft.key, draft);
+            const note = doc.createElement('p');
+            note.className = 'fn-feedback';
+            note.textContent = 'Unsaved name: ' + draft.values.name;
+            member.querySelector('.household-person').append(note);
+          }
+          continue;
+        }
         if (draft.fence !== scheduleFence(form)) {
           feedback(draft.key, 'Schedule or access changed. Review the current settings.');
           continue;
@@ -334,7 +389,18 @@
         if (detail) detail.open = true;
       }
       renderActiveLink();
-      for (const form of all('form[data-form="binding"], form[data-form="auto-sync"]')) updateForm(form);
+      for (const form of all('form[data-form]')) {
+        const key = form.dataset.draftKey;
+        if (form.dataset.form === 'member-rename' && capture?.openNames.has(key) && key !== outcome?.clearDraft) setNameOpen(form, true);
+        updateForm(form);
+      }
+      if (outcome?.rename) {
+        const member = findScope(outcome.clearDraft);
+        // A corrected inactive member may no longer be listed.
+        if (member && member.dataset.memberName !== outcome.rename) {
+          outcome = {error:true, message:'The name changed again. Showing the current name.', focus:outcome.focus};
+        }
+      }
       if (outcome?.schedule) {
         const form = findScope(context.scope);
         const {revision, submitted} = outcome.schedule;
@@ -525,6 +591,16 @@
       const form = event.target.closest('form[data-form]');
       if (form) updateForm(form);
     });
+    root.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const form = event.target.closest('form[data-form="member-rename"]');
+      if (event.key === 'Escape' && form) {
+        event.preventDefault();
+        form.reset();
+      } else if (event.key === 'Enter' && event.repeat && (form || event.target.matches('[data-action="edit-name"]'))) {
+        event.preventDefault();
+      }
+    });
     root.addEventListener('reset', event => {
       const form = event.target.closest('form[data-form]');
       if (!form) return;
@@ -536,6 +612,7 @@
         if (el.type === 'checkbox') el.checked = initial[el.name]; else el.value = initial[el.name];
       }
       updateForm(form);
+      if (form.dataset.form === 'member-rename') setNameOpen(form, false).focus();
       const detail = form.closest('details');
       if (detail) { change(detail, () => { detail.open = false; }); detail.querySelector('summary')?.focus(); }
       const region = form.closest('[data-scope]')?.querySelector('[data-feedback]');
@@ -580,7 +657,10 @@
           outcome.focus = {id:'member-' + result.member_id + '-title'};
         } else if (mode === 'binding') {
           outcome.focus = {key:'edit-' + form.closest('[data-account-key]').dataset.accountKey};
-        } else outcome.focus = {id:'member-' + memberId + '-title'};
+        } else {
+          outcome.rename = payload.name;
+          outcome.focus = {id:'edit-' + key};
+        }
       }, event.submitter || form.querySelector('[type=submit]'));
     });
     root.addEventListener('click', event => {
@@ -604,6 +684,13 @@
         return;
       }
       if (owner.busy || owner.blocked || root.dataset.readOnly === 'true') return;
+      if (action === 'edit-name') {
+        const form = doc.getElementById(button.getAttribute('aria-controls'));
+        setNameOpen(form, true);
+        form.elements.name.focus();
+        form.elements.name.select();
+        return;
+      }
       const memberId = Number(button.dataset.memberId);
       const connectionId = Number(button.dataset.connectionId);
       const sessionId = button.dataset.sessionId;
