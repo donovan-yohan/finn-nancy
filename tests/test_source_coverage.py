@@ -8,6 +8,7 @@ import pytest
 from app.banking.client import BankingError
 from app.banking.service import CONSENT_VERSION
 from app.db import engine, repo_close, repo_statement_expectations as expectations
+from app.reporting.intake_coverage import coverage
 from app.reporting.source_coverage import source_coverage
 from tests.test_banking_feed import banking, row  # noqa: F401
 from tests.test_statement_expectations import _account, _prepare, _required_policy, _statement_document
@@ -71,6 +72,32 @@ def test_virtual_and_frozen_expectations_count_active_documents_once(empty_db):
     [reopened] = _read(empty_db)
     assert reopened["status"] == "reviewed" and not reopened["complete"]
     assert reopened["last_success_at"] == reconciled["last_success_at"]
+
+
+@pytest.mark.parametrize('start, end, full', [
+    ('2026-06-01', '2026-06-30', True),
+    ('2026-06-15', '2026-06-30', False),
+    ('2026-05-18', '2026-06-17', False),
+    (None, None, False),
+])
+def test_statement_lifecycle_alone_does_not_prove_calendar_coverage(empty_db, start, end, full):
+    with engine.write_tx(empty_db) as conn:
+        account = _account(conn, name='Generated card', kind='credit')
+        _required_policy(conn, account)
+        saved = _prepare(conn, account, '2026-06')
+        doc, _ = _statement_document(conn, account_id=account, period='2026-06', ref='test', match_status='ignored')
+        conn.execute("""INSERT INTO statement_reviews
+            (account_id,source_document_id,period_month,period_start_on,period_end_on)
+            VALUES (?,?,'2026-06',?,?)""", (account, doc, start, end))
+        expectations.attach_document(conn, saved['id'], doc, **AUDIT)
+        expectations.mark_reviewed(conn, saved['id'], **AUDIT)
+        expectations.mark_reconciled(conn, saved['id'], **AUDIT)
+    with engine.read_conn(empty_db, read_only=True) as conn:
+        report = coverage(conn, '2026-06', 'CAD', now=NOW)
+    [source] = report['sources']
+    assert source['status'] == 'reconciled' and source['complete']
+    assert report['complete'] is full and source['blocking'] is not full
+    assert source['reason'] == ('requirement_met' if full else 'partial_period')
 
 
 def _page(cursor, *added):

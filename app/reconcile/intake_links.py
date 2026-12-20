@@ -27,7 +27,7 @@ class Leg:
     eligible: bool
 
 
-def _legs(conn: Connection, home_currency: str):
+def _legs(conn: Connection, home_currency: str, *, pairs_only: bool = False):
     # Multiple accepted sources support a single leg. Do not pair from a stale
     # revision, a new guess about a historical entry, or contradictory evidence.
     rows = conn.execute("""SELECT s.*,t.flow_kind,t.account_id bound,t.amount_cents cents,
@@ -37,7 +37,8 @@ def _legs(conn: Connection, home_currency: str):
         FROM v_posting_sources s JOIN transactions t ON t.id=s.transaction_id
         JOIN accounts a ON a.id=t.account_id JOIN activity_subject_incarnations i ON i.transaction_id=t.id
         WHERE t.flow_kind IN ('internal_transfer','card_payment','refund','reimbursement','reversal','purchase','fee')
-        ORDER BY s.transaction_id""")
+          AND (NOT ? OR t.flow_kind IN ('internal_transfer','card_payment'))
+        ORDER BY s.transaction_id""", (pairs_only,))
     for txn, group in groupby(rows, key=lambda r: r['transaction_id']):
         records = list(group)
         head = records[0]
@@ -87,6 +88,38 @@ def has_unsettled(conn: Connection) -> bool:
         LIMIT 1""").fetchone() is not None
 
 
+def _unique_pairs(pairs):
+    for legs in pairs.values():
+        if len(legs) != 2 or not all(leg.eligible for leg in legs):
+            continue
+        debit, credit = sorted(legs, key=lambda leg: leg.amount)
+        if debit.amount != -credit.amount or debit.account == credit.account:
+            continue
+        if debit.flow == 'card_payment' and (credit.kind != 'credit' or debit.kind == 'credit'):
+            continue
+        yield debit, credit
+
+
+def disputed_pairs(conn: Connection, currency: str) -> dict[int, int]:
+    """Return endpoint -> recorded pair when current evidence no longer proves it.
+
+    Re-evaluate across months, including frozen ones. Do not revoke a recorded
+    decision, choose between competing legs, or reinterpret an operator's pair.
+    """
+    active = {(row[0], row[1]): row[2] for row in conn.execute("""
+        SELECT source_transaction_id,target_transaction_id,id FROM transaction_relationships
+        WHERE relationship_kind='transfer_pair' AND created_by='system:intake' AND status='active'""")}
+    if not active:
+        return {}
+    pairs = defaultdict(list)
+    for leg in _legs(conn, currency, pairs_only=True):
+        if leg.related or leg.reference:
+            pairs[leg.flow, leg.related or leg.reference].append(leg)
+    for debit, credit in _unique_pairs(pairs):
+        active.pop((debit.id, credit.id), None)
+    return {txn: edge for endpoints, edge in active.items() for txn in endpoints}
+
+
 def settle(conn: Connection, currency: str) -> None:
     reserved = set()
     applied = defaultdict(int)
@@ -105,15 +138,9 @@ def settle(conn: Connection, currency: str) -> None:
             offsets[leg.related].append(leg)
         elif leg.reference and leg.flow in {'purchase', 'fee'}:
             originals[leg.reference].append(leg)
-    for legs in pairs.values():
-        if len(legs) != 2 or any(leg.id in reserved for leg in legs):
-            continue
-        debit, credit = sorted(legs, key=lambda leg: leg.amount)
-        if debit.amount != -credit.amount or debit.account == credit.account:
-            continue
-        if debit.flow == 'card_payment' and (credit.kind != 'credit' or debit.kind == 'credit'):
-            continue
-        _link(conn, 'transfer_pair', debit, credit)
+    for debit, credit in _unique_pairs(pairs):
+        if debit.id not in reserved and credit.id not in reserved:
+            _link(conn, 'transfer_pair', debit, credit)
     for ref, credits in offsets.items():
         if len(originals[ref]) != 1:
             continue

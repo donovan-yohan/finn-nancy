@@ -4,14 +4,14 @@ import sqlite3
 
 import pytest
 
-from app.db import engine, repo_ledger, repo_statement_expectations
+from app.db import engine, repo_ledger, repo_period_policy, repo_statement_expectations
 from app.ingest.structured.service import confirm_import, preview_import
 from app.reconcile import intake
 from app.reconcile.engine import reconcile_document
-from tests.test_automatic_intake import reader
+from tests.test_automatic_intake import detail, reader
 from tests.test_banking_feed import banking
 from tests.test_intake_coverage import coverage
-from tests.test_intake_links import ingest, observation
+from tests.test_intake_links import bind_account, edges, ingest, observation
 from tests.test_intake_recovery import rows
 from tests.test_structured_imports import CSV_MAPPING, _csv, _metadata
 
@@ -62,6 +62,72 @@ def test_a_reference_cannot_clear_contradictory_terms(banking, source_first, fir
     assert rows(banking, 'SELECT id,amount_cents FROM transaction_splits') == before
     assert rows(banking, 'SELECT source FROM v_posting_sources') == [('bank' if source_first else 'statement',)]
     assert rows(banking, 'SELECT state FROM intake_events ORDER BY id') == [('posted',),('held',)]
+
+
+@pytest.mark.parametrize('edit', ['date', 'amount', 'none'])
+def test_original_statement_still_blocks_duplicate_after_edit(banking, reader, edit):
+    name = 'POS PURCHASE NORTH'
+    statement(banking, name, -1234)
+    [(txn, category)] = rows(banking, 'SELECT transaction_id,category_id FROM transaction_splits')
+    if edit != 'none':
+        data = {'posted_on': '2026-06-20' if edit == 'date' else '2026-06-10', 'description': name}
+        if edit == 'amount':
+            data.update(amount='-18.50', category_id=category)
+        with reader() as client:
+            response = client.post(f'/txn/{txn}/edit', data=data, follow_redirects=False)
+            assert response.status_code == 303
+    before = rows(banking, 'SELECT id,posted_on,amount_cents FROM transactions')
+    assert before == [(txn, '2026-06-20' if edit == 'date' else '2026-06-10',
+                       -1850 if edit == 'amount' else -1234)]
+    purchase = observation('sale', name, -1234, day='2026-06-10')
+    ingest(banking, purchase)
+    ingest(banking, purchase, cursor='again')
+    assert intake.recover(banking[0])
+    assert rows(banking, 'SELECT id,posted_on,amount_cents FROM transactions') == before
+    assert rows(banking, 'SELECT transaction_id,amount_cents FROM transaction_splits') == [(txn, before[0][2])]
+    assert rows(banking, 'SELECT source FROM v_posting_sources ORDER BY source') == (
+        [('bank',), ('statement',)] if edit == 'none' else [('statement',)])
+    if edit != 'none':
+        assert rows(banking, "SELECT state,reason FROM intake_events WHERE source='bank'") == [
+            ('held', 'ambiguous_overlap')]
+
+
+@pytest.mark.parametrize(('flow','kind'), [('TRANSFER','savings'), ('CARD PAYMENT','credit')])
+@pytest.mark.parametrize('late', [True, False])
+def test_reused_pair_reference_blocks_both_months_without_retargeting(banking, reader, flow, kind, late):
+    bind_account(banking, kind, 'other')
+    bind_account(banking, kind, 'another')
+    name = flow + ' REF:PAY0001'
+    paid = observation('pay', name, -42000)
+    first = observation('received', name, 42000, 'other', '2026-02-01')
+    second = observation('also', name, 42000, 'another', '2026-02-02')
+    if late:
+        ingest(banking, paid, first)
+        assert not coverage(reader, '2026-01')['rows']
+        with engine.write_tx(banking[0].db_path) as conn:
+            repo_period_policy.close_period(conn, '2026-01', snapshot={'generated':True}, exceptions=[],
+                                            actor='test', reason='Generated snapshot', operation_key='close')
+        ingest(banking, second, cursor='more')
+    else:
+        ingest(banking, paid, first, second)
+    accepted = edges(banking)
+    assert accepted == ([('transfer_pair', -42000, 42000, 'system:intake', 'active')] if late else [])
+    ingest(banking, paid, first, second, cursor='again')
+    assert intake.recover(banking[0])
+    [jan] = coverage(reader, '2026-01')['rows']
+    feb = coverage(reader, '2026-02')['rows']
+    assert len(feb) == 2 and all(row['blocking'] for row in [jan, *feb])
+    assert jan['reason'] == ('disputed_relationship' if late else 'missing_relationship')
+    assert sorted(r['reason'] for r in feb) == [jan['reason'], 'missing_relationship']
+    with reader() as client:
+        for item in [jan, *feb]:
+            txn = detail(client, {'id': item['transaction_id']})
+            assert not txn['flow_resolution']['report_eligible']
+            if item['reason'] == 'disputed_relationship':
+                [pair] = txn['posting']['relationships']
+                assert pair['status'] == 'disputed' and pair['recorded_status'] == 'active'
+    assert rows(banking, 'SELECT COUNT(*) FROM transactions') == [(3,)]
+    assert edges(banking) == accepted
 
 
 def test_disputed_replacement_blocks_its_new_month_without_a_second_booking(banking, reader):

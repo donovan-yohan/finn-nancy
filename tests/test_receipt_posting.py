@@ -1,4 +1,6 @@
 """Generated purchase evidence through capture, bank intake and statement approval."""
+import json
+
 import pytest
 
 from app.banking.receipts import receipt_comparison, receipt_selection
@@ -12,7 +14,9 @@ from app.ingest.schemas import ExtractedReceipt
 from app.ingest.storage import capture
 from app.ingest.structured.service import confirm_import
 from app.reconcile import apply, intake, intake_sources, receipt_posting
+from tests.test_automatic_intake import reader
 from tests.test_banking_feed import banking, row
+from tests.test_review_api import _get, _path
 from tests.test_structured_imports import _csv, _preview_csv
 
 
@@ -273,6 +277,71 @@ def test_second_photo_cannot_duplicate_an_already_cleared_receipt(card, fake_llm
     with engine.read_conn(service.db_path) as conn:
         assert [r[0] for r in conn.execute('SELECT amount_cents FROM transaction_splits')] == [-2000]
         assert not conn.execute('SELECT 1 FROM bank_receipt_evidence').fetchone()
+
+
+def test_statement_cleared_receipt_requires_current_separate_purchase_review(card, reader, fake_llm, make_jpeg):
+    service, _, account, _ = card
+    _, first = _capture(service.db_path, fake_llm, make_jpeg, _receipt())
+    _statement(account)
+    with engine.read_conn(service.db_path) as conn:
+        [line] = conn.execute('SELECT * FROM statement_lines')
+        assert line['matched_transaction_id'] == first['transaction_id']
+        assert not conn.execute('SELECT 1 FROM bank_associations').fetchone()
+
+    other = _receipt(merchant='Generated Kiosk', purchased_on='2026-06-19')
+    doc, pending = _capture(service.db_path, fake_llm, lambda: make_jpeg(color=(20, 60, 40)), other)
+    assert pending['status'] == 'needs_review'
+    client = reader()
+    client.follow_redirects = False
+    workflow = client.get('/api/help').json()['workflows']['review_documents']
+    href = _path(workflow, 'GET /api/review/documents/{doc_id}', doc_id=doc)
+    detail = _get(client, href)
+    [choice] = detail['candidates']
+    assert (choice['id'], choice['source'], choice['recon_status']) == (first['transaction_id'], 'receipt', 'cleared')
+    assert not choice['can_attach'] and not choice['period_locked']
+    review = client.get('/review')
+    assert review.status_code == 200 and 'Already has a receipt' in review.text
+    assert 'Closed period' not in review.text
+    assert detail['candidate_revision']
+    extraction = pending['extraction_id']
+    attach = _path(workflow, 'POST /review/{extraction_id}/attach', extraction_id=extraction)
+    refused = client.post(attach, data={'receipt_token': detail['receipt_token'], 'transaction_id': choice['id'],
+                                        'reason': 'Generated attachment attempt'})
+    assert refused.status_code == 409 and 'invalid_receipt_target' in refused.text
+    approve = _path(workflow, 'POST /review/{extraction_id}/approve', extraction_id=extraction)
+    form = {'receipt_token': detail['receipt_token'], 'merchant': other.merchant, 'total': '20.00',
+            'purchased_on': other.purchased_on, 'category_name': 'Uncategorized', 'account_id': account}
+    assert client.post(approve, data=form).status_code == 409
+    decision = dict(form, acknowledge_separate_purchase='true', separate_purchase_reason='Verified another purchase')
+    assert client.post(approve, data=decision).status_code == 409
+
+    # Restoring the same match leaves the displayed transaction unchanged, but invalidates the review.
+    with engine.write_tx(service.db_path) as conn:
+        apply.unreconcile_document(conn, line['source_document_id'])
+        apply.confirm_match(conn, line['id'], first['transaction_id'])
+    current = _get(client, href)
+    assert current['candidates'] == detail['candidates'] and current['receipt_token'] == detail['receipt_token']
+    assert current['candidate_revision'] != detail['candidate_revision']
+    assert client.post(approve, data=dict(decision, candidate_revision=detail['candidate_revision'])).status_code == 409
+    with engine.read_conn(service.db_path) as conn:
+        assert [r[0] for r in conn.execute('SELECT amount_cents FROM transaction_splits')] == [-2000]
+        assert not conn.execute('SELECT 1 FROM bank_receipt_decisions').fetchone()
+
+    reviewed = dict(decision, candidate_revision=current['candidate_revision'])
+    assert client.post(approve, data=reviewed).status_code == 303
+    assert client.post(approve, data=reviewed).status_code == 303
+    saved = _get(client, href)
+    new_id = saved['extraction']['transaction_id']
+    assert new_id and new_id != first['transaction_id']
+    assert saved['separate_purchase'] == {'transaction_id': new_id, 'reason': decision['separate_purchase_reason']}
+    with engine.read_conn(service.db_path) as conn:
+        assert conn.execute('SELECT matched_transaction_id FROM statement_lines').fetchone()[0] == first['transaction_id']
+        assert not conn.execute('SELECT 1 FROM bank_receipt_evidence').fetchone()
+        [audit] = conn.execute('SELECT * FROM bank_receipt_decisions')
+        assert audit['transaction_id'] == new_id and json.loads(audit['candidate_transaction_ids_json']) == [choice['id']]
+        assert [tuple(r) for r in conn.execute('''SELECT t.id, t.amount_cents, SUM(s.amount_cents)
+            FROM transactions t LEFT JOIN transaction_splits s ON s.transaction_id=t.id GROUP BY t.id ORDER BY t.id''')] == [
+            (first['transaction_id'], -2000, -2000), (new_id, -2000, -2000)]
 
 
 @pytest.mark.parametrize('changes', [{'card_last4': '9876'}, {'unreadable_fields': ['card_last4']}])

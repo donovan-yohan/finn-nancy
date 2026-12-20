@@ -126,9 +126,13 @@ source document, `revision` and `evaluated_at` with the preview.
   Repeated amounts alone do not establish identity. A complete corrected CSV
   with explicit posted statuses can replace an otherwise identical, untouched
   export whose rows all lacked status. Both originals are retained. Conflicting
-  IDs, mixed statuses or prior decisions cannot use this correction path.
+  IDs, mixed statuses or prior decisions cannot use this correction path. Row
+  order can change, but each ID must still identify the same transaction.
 - `needs_review` has no staged rows. Inspect `review_reasons` and `diagnostics`.
   A populated `evaluated_at` means the writer already evaluated this attempt.
+  For OFX/QFX, check the statement's source account, not a transfer destination.
+  `ofx_correction` holds the whole file for inspection. Replacing or deleting a
+  previous posting is not an ordinary import.
 
 A repeated confirmation can return `303` for an already evaluated attempt.
 On `409`, check the current revision, period and evidence before deciding what

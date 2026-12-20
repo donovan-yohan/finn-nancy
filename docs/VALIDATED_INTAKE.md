@@ -17,14 +17,21 @@ fn api GET /api/finance/transactions/7
 Use the actual month and returned transaction ID. Check the response caller,
 currency, inclusive dates and `as_of` first. On the coverage response:
 
-- `sources` lists statement requirements and bank coverage separately. Compare
-  actual dates, status, `last_success_at`, failure and retry information. A local
-  staging timestamp is not the bank's freshness guarantee. A short feed can be
-  covered by a complete statement spanning the month, never the reverse.
+- `sources` lists configured statement requirements and eligible bank feeds.
+  Check actual dates, `last_success_at`, failures and retry timing. A local sync
+  time is not the bank's freshness guarantee. A full statement can cover a short
+  feed. A feed cannot satisfy a missing statement requirement.
+- Check `blocking` separately from source `complete`. A reconciled statement
+  can cover only part of the month (`partial_period`). Without a full feed for
+  that account, calendar coverage remains incomplete. Overall `complete` does
+  not certify unconfigured accounts or replace Close's policy checks.
 - `rows` identifies exceptions and broad purchases. A row can count and still
   need investigation: check `included` and `blocking` separately. Pending rows
   do not count. `broad_purchase` already counts. `source_changed` keeps the last
-  accepted evidence visible while its replacement is in dispute.
+  accepted evidence visible while its replacement is in dispute. If a later leg
+  makes an automatic pairing ambiguous, `disputed_relationship` blocks both
+  months. Detail shows `status=disputed` and the original `recorded_status`.
+  No link is deleted or silently reassigned.
 - `groups` summarizes the same rows by reason, currency, inclusion and impact.
   `amount_cents` sums known amounts only; check `known_count` against `count`.
   Do not add these subtotals to a report. `complete=false` does not mean zero.
@@ -51,8 +58,10 @@ items. Formal Close still has its own evidence requirements and frozen history.
 - **Receipt.** A receipt alone does not establish the bank posting date. Match one
   supported purchase with consistent amount, account and merchant or reference
   evidence. A default account or inferred date cannot prove identity. Uncertain
-  overlap retains the evidence instead of creating another expense. An email
-  authorization cannot establish a posting or a match.
+  overlap retains the evidence instead of creating another expense. A receipt
+  already matched to a statement can appear for comparison without accepting
+  another attachment. To record a distinct purchase, use the current comparison
+  and explain why it is separate. Email authorizations do not prove posting.
 
 The rule set is in `app/reconcile/posting_rules.py`. It accepts specific source
 codes (for example OFX `POS`) and narrowly defined transaction descriptions

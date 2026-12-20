@@ -53,7 +53,7 @@ For a new real workspace, follow [getting started](GETTING_STARTED.md); do not l
 In `household-v1`, go straight to **More → Reconcile** for June 2026 and review the staged Cedar Market candidate. Do not import it again.
 
 1. For a new statement, set up the account and its policy in **Manage → Account statement policies**. Use **Upload** for a PDF, then select **Review statement** in **Processing** when available. For structured files, use **Review inbox → Import CSV or OFX/QFX**.
-2. For CSV or OFX/QFX, choose the ledger account and source details and select **Create deterministic preview**. Check the mapping, dates, signed amounts, currency, and balances before **Confirm and stage all rows** or **Record evidence for review**, whichever is offered.
+2. For CSV or OFX/QFX, choose the ledger account and source details and select **Preview**. Check the mapping, dates, signed amounts, currency, and balances before **Confirm and stage all rows** or **Record evidence for review**, whichever is offered.
 3. In statement review, check the original, metadata and rows before **Approve statement** where required. Continue to **Reconcile** for that month. Check which rows have already been matched or recorded.
 4. Select **Confirm match** only if the statement line and existing transaction agree. Use **Create transaction** only for genuinely new activity. Leave ambiguity in review rather than inferring a purchase, transfer, refund, or income from the sign.
 5. In **Activity**, expand the matched transaction and check both originals.

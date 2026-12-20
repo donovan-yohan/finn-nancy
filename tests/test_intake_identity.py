@@ -317,6 +317,31 @@ def test_verified_csv_status_correction_preserves_original_and_books_once(client
                                            "WHERE review_disposition='active'")] == [corrected['source_document_id']]
 
 
+@pytest.mark.parametrize('changed_id', [False, True])
+def test_status_correction_matches_all_rows_independent_of_export_order(client, empty_db, changed_id):
+    _require_statement(empty_db)
+    row = ('2026-06-10', 'POS PURCHASE GENERATED SHOP', '-10.00', 'CAD')
+    blank = _csv((*row, '', 'a'), (*row, '', 'b'))
+    verified = _csv((*row, 'posted', 'b'), (*row, 'posted', 'c' if changed_id else 'a'))
+
+    def submit(raw):
+        upload = _id(_upload(client, raw, closing_balance='80', action='import'))
+        return _json(client.get(f'{ROOT}/{upload}'))
+
+    original = submit(blank)
+    corrected = submit(verified)
+    assert original['staged_count'] == 2
+    assert corrected['status'] == ('needs_review' if changed_id else 'confirmed')
+    assert corrected['staged_count'] == (0 if changed_id else 2)
+    assert submit(verified) == corrected
+    assert client.get(f"/review/doc/{original['source_document_id']}/file").content == blank
+    with engine.read_conn(empty_db) as conn:
+        prior = _status(conn, original['source_document_id'])
+        assert (prior == 'archived') is (not changed_id)
+        assert [r[0] for r in conn.execute('SELECT amount_cents FROM transaction_splits')] == (
+            [] if changed_id else [-1000, -1000])
+
+
 def test_changed_identifier_is_not_a_status_correction(client, empty_db):
     _require_statement(empty_db)
     blank = SALE.replace(b'posted', b'')

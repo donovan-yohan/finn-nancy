@@ -139,8 +139,13 @@ def _existing(conn: Connection, event: Event, peers) -> tuple[int | None, str]:
                (SELECT SUM(amount_cents) FROM transaction_splits WHERE transaction_id=t.id) split_total
         FROM transactions t JOIN activity_subject_incarnations i ON i.transaction_id=t.id
         LEFT JOIN movement_details m ON m.incarnation=i.incarnation
-        WHERE t.account_id=? AND t.amount_cents=? AND t.posted_on BETWEEN date(?,'-7 days') AND date(?,'+7 days')""",
-        (event.account_id, event.amount_cents, event.posted_on, event.posted_on))
+        WHERE t.id IN (
+            SELECT id FROM transactions WHERE account_id=:account AND amount_cents=:amount
+              AND posted_on BETWEEN date(:day,'-7 days') AND date(:day,'+7 days')
+            UNION
+            SELECT transaction_id FROM v_posting_sources WHERE account_id=:account AND amount_cents=:amount
+              AND posted_on BETWEEN date(:day,'-7 days') AND date(:day,'+7 days')
+        )""", {'account': event.account_id, 'amount': event.amount_cents, 'day': event.posted_on})
     matches = []
     booked_sibling = False
     by_reference = False
@@ -160,7 +165,12 @@ def _existing(conn: Connection, event: Event, peers) -> tuple[int | None, str]:
                     and evidence[0]['description'] == event.description):
                 booked_sibling = True
             continue
+        # Ledger edits cannot erase the overlap or rewrite the date on the original.
+        # Receipts, in contrast, may legitimately have a different purchase date.
         if (not evidence or 'conflict' in checks or row['meaning'] != event.meaning.flow
+                or row['account_id'] != event.account_id or row['amount_cents'] != event.amount_cents
+                or (row['source'] in {'statement', 'bank_feed'}
+                    and any(r['posted_on'] != row['posted_on'] for r in evidence))
                 or row['split_total'] != event.amount_cents
                 or any(r['account_id'] != event.account_id or r['currency'] != event.currency
                        or r['amount_cents'] != event.amount_cents for r in evidence)):

@@ -685,17 +685,23 @@ def _status_correction(
         return False
     if candidate["review_revision"] != (2 if candidate["review_state"] == "approved" else 1):
         return False
-    return all(
-        item.row.anchor.get("posted") is True and not item.row.is_pending
-        and old["posted"] == "false" and not old["is_pending"]
+    if not all(item.row.anchor.get("posted") is True and not item.row.is_pending for item in prepared):
+        return False
+    if not all(
+        old["posted"] == "false" and not old["is_pending"]
         and old["line_revision"] == 1 and old["flow_kind"] == "unknown"
         and old["match_status"] in {"unmatched", "needs_review"}
         and old["matched_transaction_id"] is None
-        and old["weak_key_hash"] == _sha256("structured-unverified-row-v1", item.weak_key_hash)
-        and old["fitid_hash"] == item.fitid_hash
-        and old["raw_description"] == item.row.description
-        and old["balance_cents"] == item.row.balance_cents
-        for item, old in zip(prepared, rows, strict=True)
+        for old in rows
+    ):
+        return False
+    return Counter(
+        (item.fitid_hash, _sha256("structured-unverified-row-v1", item.weak_key_hash),
+         item.row.description, item.row.balance_cents)
+        for item in prepared
+    ) == Counter(
+        (old["fitid_hash"], old["weak_key_hash"], old["raw_description"], old["balance_cents"])
+        for old in rows
     )
 
 
