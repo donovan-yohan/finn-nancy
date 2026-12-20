@@ -17,11 +17,15 @@ class Support:
     offer: dict = field(default_factory=dict)
     examples: list[dict] = field(default_factory=list)
     protected: set[str] = field(default_factory=set)
+    conflicts: set[str] = field(default_factory=set)
     decisions: dict[str, int] = field(default_factory=dict)
     constraints: dict = field(default_factory=dict)
 
     def blocker(self, key: str) -> str | None:
-        if self.blocked_by not in (None, 'uncertain_merchant', 'insufficient_evidence', 'confirmed'):
+        if self.blocked_by == 'conflicting_evidence':
+            if key in self.conflicts:
+                return 'conflicting_evidence'
+        elif self.blocked_by not in (None, 'uncertain_merchant', 'insufficient_evidence', 'confirmed'):
             return self.blocked_by
         return 'confirmed' if key in self.protected else None
 
@@ -142,7 +146,8 @@ def support(conn: Connection, entry: dict) -> Support:
         # still disqualifies a category inferred from another purchase.
         targets = {(c['merchant_entity_id'], c['category_id']) for c in claims}
         if resolution.status != 'resolved' or len(targets) != 1 or any(c['event_kind'] == 'rejected' for c in claims):
-            return Support('conflicting_evidence')
+            result.conflicts.add(key)
+            continue
         if key in result.protected:
             continue
         # An ambiguous descriptor never generates an offer. Applicable human
@@ -160,12 +165,13 @@ def support(conn: Connection, entry: dict) -> Support:
                 break
             result.examples.append(example)
         result.offer[key] = result.constraints[key]
-    if not exact:
-        result.blocked_by = 'uncertain_merchant'
-    elif incomplete:
+    if result.conflicts or incomplete:
+        # Withhold the whole inferred offer, not an independently cited field.
         result.offer.clear()
         result.examples.clear()
-        result.blocked_by = 'insufficient_evidence'
+        result.blocked_by = 'conflicting_evidence' if result.conflicts else 'insufficient_evidence'
+    elif not exact:
+        result.blocked_by = 'uncertain_merchant'
     elif not result.offer:
         result.blocked_by = 'confirmed' if result.protected else 'insufficient_evidence'
     return result

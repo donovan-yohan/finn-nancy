@@ -224,10 +224,10 @@ def test_undo_does_not_restore_a_superseded_category_after_replacement(purchase,
     assert report(reader(), JAN)['rows'][0]['splits'][0]['display_category_id'] is None
 
 
-def test_proposal_is_not_a_decision_but_rejection_protects_the_field(purchase, reader, household_db):
+def test_proposal_is_not_a_decision_but_rejection_protects_the_field(purchase, choices, reader, household_db):
     client, path = reader(), _path(purchase)
     initial = _inspect(client, purchase)
-    body = _command(initial, 'seller', merchant='Generated Bakery')
+    body = _command(initial, 'order', merchant='Generated Bakery', category_id=choices['Groceries'])
     saved = client.post(path, json=body).raise_for_status().json()
     with engine.write_tx(household_db) as conn:
         claim = knowledge.propose_merchant(conn, descriptor=initial['description'], canonical_name='Generated Bakery',
@@ -238,10 +238,40 @@ def test_proposal_is_not_a_decision_but_rejection_protects_the_field(purchase, r
     with engine.write_tx(household_db) as conn:
         knowledge.reject_claim(conn, claim_id=claim, operation_key='reject', actor='operator:test', reason='Wrong shop')
     rejected = _inspect(reader(), purchase)
-    assert rejected['annotation_blockers']['merchant'] and not rejected['label_sources']
+    assert rejected['blocked_by'] == 'conflicting_evidence' and not rejected['offer']
+    assert rejected['annotation_blockers']['merchant'] and not rejected['annotation_blockers']['category_id']
+    assert rejected['label_sources'] == {'category_id': 'order'}
+    for row in (rejected, report(reader(), JAN)['rows'][0]):
+        assert row['display_merchant'] is None and row['splits'][0]['display_category_id'] == choices['Groceries']
     for state in (proposed, rejected):
         assert client.post(path, json=_command(state, 'repeat', merchant='Generated Bakery')).status_code == 409
     assert _inspect(reader(), purchase)['history'] == [saved]
+    dining = _command(rejected, 'meal', category_id=choices['Dining'])
+    dining['provenance']['category_id'].update(reference='generated:meals', reason='The order was a prepared meal.')
+    client.post(path, json=dining).raise_for_status()
+    updated = _inspect(reader(), purchase)
+    assert updated['label_sources'] == {'category_id': 'meal'}
+    assert report(reader(), JAN)['rows'][0]['splits'][0]['display_category_id'] == choices['Dining']
+    client.post(path, json=_undo(updated, 'undo')).raise_for_status()
+    assert _inspect(reader(), purchase)['label_sources'] == {'category_id': 'order'}
+
+
+def test_category_conflict_does_not_invalidate_an_independent_merchant(purchase, choices, reader, household_db):
+    client, path = reader(), _path(purchase)
+    initial = _inspect(client, purchase)
+    body = _command(initial, 'order', merchant='Generated Bakery', category_id=choices['Groceries'])
+    client.post(path, json=body).raise_for_status()
+    with engine.write_tx(household_db) as conn:
+        claim = knowledge.propose_category(conn, descriptor=initial['description'], category_id=choices['Groceries'],
+            scope=knowledge.scope_for_transaction(conn, purchase), operation_key='proposal', actor='test',
+            actor_kind='system', reason='Generated example')
+        knowledge.reject_claim(conn, claim_id=claim, operation_key='reject', actor='operator:test', reason='Wrong rule')
+    current = _inspect(reader(), purchase)
+    assert current['annotation_blockers'] == {'merchant': None, 'category_id': 'conflicting_evidence'}
+    assert current['label_sources'] == {'merchant': 'order'}
+    assert report(reader(), JAN)['rows'][0]['display_merchant'] == 'Generated Bakery'
+    assert client.post(path, json=_command(current, 'repeat', category_id=choices['Groceries'])).status_code == 409
+    assert _inspect(reader(), purchase) == current
 
 
 @pytest.mark.parametrize('retry', [True, False])
