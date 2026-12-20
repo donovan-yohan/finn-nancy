@@ -18,7 +18,7 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 
 Run `fn api GET /api/help` or the same keyed HTTP request **from the chosen
 client**, with redirects off. Expect 200, `caller=api` (HTTP `X-FN-Caller: api`),
-guide version 15 and `workflows.setup`. This tests access without reading the
+guide version 16 and `workflows.setup`. This tests access without reading the
 ledger. It does not verify another client, identify a person, grant consent,
 or prove setup is complete. If disabled (503), ask the operator to provision
 access. On 401, have the operator check that client's private configuration.
@@ -143,12 +143,64 @@ and the opening and closing evidence in `cash.accounts`. A zero difference does
 not prove the balances. Check `cash.reconciled`.
 
 Pass a figure key as `metric` to see its signed contributors. Keep `revision`
-and the same scope across pages. For supported display labels, use
-`metric=metadata`, then GET the row’s `metadata_href`. Follow
-`workflows.household_month` and the [monthly report](../../docs/MONTHLY_REPORT.md)
-for examples, replacement and undo. Compare confirmed examples before accepting
-an offer. Leave weak labels broad. Never use this path for a financial edit,
-approval or transfer. Posting and the report do not wait for you.
+and the same scope across pages.
+
+### Label a posted purchase
+
+Use `workflows.household_month` for [monthly report](../../docs/MONTHLY_REPORT.md)
+display labels only. A label never books a purchase, changes a split or approves
+a category. Use `metric=metadata` to find missing labels or `metric=purchases`
+to revisit a purchase that already has both labels. GET the purchase's
+`metadata_href` (`/api/finance/transactions/{transaction_id}/metadata`). Check
+the original facts, `splits`, effective labels and `history`. Work only on a
+verified single-split posted purchase. Never invent a label or resolve a conflict
+by guessing.
+
+POST keyed JSON to the same path (`fn api POST "$metadata_href" --data -` with
+JSON on stdin). Send a unique `operation_key` and use `splits[0].id` as
+`split_id`. Copy the metadata `revision`, not the month's revision, into
+`expected_revision`. Never send an actor or financial fields.
+
+- **Add or edit with evidence.** Use `action=annotate` for `merchant`,
+  `category_id` or both. No server suggestion, earlier purchase or approval is
+  required. Check `annotation_blockers.merchant` and `annotation_blockers.category_id`
+  separately. Send a field only if its blocker is `null` and you have evidence.
+  Choose `category_id` only from this response's `expense_categories` entries
+  (`id`, `name`). Omitted labels keep their values and supporting evidence.
+- **Accept an exact offer.** Check `blocked_by`, `allowed_fields`, `examples`
+  and `offer` for `action=set`. Send only exact offered values, without
+  `provenance`. Omitted offer labels revert to the originals. Omitted independent
+  annotations remain. Use `action=annotate` to keep all omitted labels.
+- **Undo.** If `can_undo` is true, send `action=undo` without labels or
+  `provenance`. Undoing an annotation restores the prior valid labels and their
+  support, not a withdrawn claim or a change to a protected field.
+
+For `action=annotate`, key `provenance` by exactly the labels you send. Each
+entry needs a `kind` (`receipt`, `order` or `rule`), a stable opaque `reference`
+and a `reason` linking the source to that label on this purchase. For the key
+and reference, start with an ASCII letter or digit and use only ASCII letters,
+digits, `:`, `.`, `_` or `-` (120 characters max). Use trimmed, printable text
+for `merchant` (1–160 characters) and `reason` (1–320). One source can
+support both fields with separate reasons. The client attests to this
+evidence. The server does not verify it. Never upload the source or include raw
+or private details in either the reference or the reason.
+
+Keep the operation receipt. GET metadata again and match the receipt's `id`
+and `operation_key` in `history`. Check the server-recorded `actor` against
+the named client (`X-FN-API-Client`) and inspect `history[].provenance` for
+annotations. Check the new `revision`, `display_merchant` and the split's
+`display_category_id`. `label_sources` maps each active label to its original
+operation key. `metadata_event_id` is the newest event still supplying a label,
+not necessarily the last history entry. The receipt proves only past
+acceptance. After a lost reply, read first. Retry only the identical request
+with the same caller and key. Stop on 404 or a missing receipt event. Never
+apply it to a replacement posting. Reread the month and its contributors in
+the same scope. Check the labels and unchanged amounts and balances.
+
+On 409, reread before deciding again. Check for stale inputs, a key conflict,
+ineligible fields or locked periods. `no_expense_categories` means the list is
+empty. `invalid_category` means the selection is invalid. Stop on 401 (missing
+or invalid bearer), 403 (read-only) or 422 (invalid body).
 
 ## Daily routine
 

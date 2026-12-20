@@ -99,6 +99,7 @@ def test_exact_seeds_retire_without_losing_history(tmp_path, monkeypatch, copied
         "046_activity_reference_incarnations.sql", "047_category_targets.sql", "048_account_groups.sql",
         "049_bank_observation_private_evidence.sql", "050_activity_review.sql", "051_goal_revisions.sql",
         "052_card_roles.sql", "053_bank_sync_schedules.sql", "054_validated_intake.sql", "055_month_metadata.sql",
+        "056_metadata_split_identity.sql",
     ]
     with engine.read_conn(path) as conn:
         member = dict(conn.execute("SELECT * FROM household_members WHERE id=1").fetchone())
@@ -387,6 +388,7 @@ def test_copied_migration_preserves_booked_bank_associations(tmp_path, monkeypat
         "046_activity_reference_incarnations.sql", "047_category_targets.sql", "048_account_groups.sql",
         "049_bank_observation_private_evidence.sql", "050_activity_review.sql", "051_goal_revisions.sql",
         "052_card_roles.sql", "053_bank_sync_schedules.sql", "054_validated_intake.sql", "055_month_metadata.sql",
+        "056_metadata_split_identity.sql",
     ]
     assert migrate.init_db(copy) == []
     with engine.read_conn(copy) as conn:

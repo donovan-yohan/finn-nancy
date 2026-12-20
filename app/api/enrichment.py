@@ -1,8 +1,8 @@
 """Keyed display labels. Neither operator authority nor ledger edits."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from ..config import get_settings
 from ..db import engine, repo_period_policy
@@ -15,20 +15,46 @@ from .private_json import PrivateJSONRoute
 router = APIRouter(tags=['finance'], dependencies=[Depends(require_api_token)], route_class=PrivateJSONRoute)
 
 
+def _trimmed_printable(value: str) -> str:
+    if value != value.strip() or not value.isprintable():
+        raise ValueError('Use printable text without surrounding whitespace.')
+    return value
+
+
+OperationKey = Annotated[str, Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9:._-]{0,119}$')]
+LabelText = Annotated[str, Field(min_length=1), AfterValidator(_trimmed_printable)]
+
+
+class LabelProvenance(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    kind: Literal['receipt', 'order', 'rule']
+    reference: OperationKey
+    reason: LabelText = Field(max_length=320)
+
+
 class MetadataCommand(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    operation_key: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9:._-]{0,119}$')
+    operation_key: OperationKey
     expected_revision: str = Field(pattern=r'^[0-9a-f]{64}$')
     split_id: PositiveId
-    action: Literal['set', 'undo']
-    merchant: str | None = Field(None, min_length=1, max_length=160)
+    action: Literal['set', 'annotate', 'undo']
+    merchant: LabelText | None = Field(None, max_length=160)
     category_id: PositiveId | None = None
+    provenance: dict[Literal['merchant', 'category_id'], LabelProvenance] | None = None
 
     @model_validator(mode='after')
     def check_labels(self):
         labels = self.model_fields_set & {'merchant', 'category_id'}
-        if (self.action == 'set') != bool(labels) or any(getattr(self, key) is None for key in labels):
-            raise ValueError('Set requires labels. Undo accepts none.')
+        if self.action == 'undo':
+            if labels:
+                raise ValueError('Undo accepts no labels.')
+        elif not labels or any(getattr(self, key) is None for key in labels):
+            raise ValueError('Set and annotate require non-null labels.')
+        if self.action == 'annotate':
+            if self.provenance is None or self.provenance.keys() != labels:
+                raise ValueError('Provenance must match the supplied labels.')
+        elif 'provenance' in self.model_fields_set:
+            raise ValueError('Only annotate accepts provenance.')
         return self
 
 

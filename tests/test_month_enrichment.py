@@ -58,7 +58,11 @@ def _command(state, key='generated:labels'):
 
 
 def _facts(seed):
-    with engine.read_conn(seed.db) as conn:
+    return _ledger(seed.db)
+
+
+def _ledger(db):
+    with engine.read_conn(db) as conn:
         return hashlib.sha256('\n'.join(line for line in conn.iterdump()
             if not line.startswith('INSERT INTO "metadata_events"')).encode()).hexdigest()
 
@@ -210,6 +214,54 @@ def _check_month_label(txn, state):
     assert f"Split #{split['id']} · {category}" in entry
     assert LINES['repeat1'].description in entry
     return month
+
+
+@pytest.mark.parametrize('first_field', ['merchant', 'category_id'])
+@pytest.mark.parametrize('annotation_first', [True, False])
+def test_annotation_and_exact_offer_preserve_each_other(seed, pair, first_field, annotation_first):
+    txn, category, _ = pair
+    client = _client()
+    original = _facts(seed)
+    for field in (first_field, 'category_id' if first_field == 'merchant' else 'merchant'):
+        state = _inspect(client, txn)
+        body = _command(state, field)
+        del body['category_id' if field == 'merchant' else 'merchant']
+        if (field == first_field) == annotation_first:
+            reason = 'The shop name matches the order.' if field == 'merchant' else 'This order itemizes groceries.'
+            body.update(action='annotate', provenance={field: dict(kind='order', reference='market', reason=reason)})
+        receipt = client.post(_path(txn), json=body).raise_for_status().json()
+    active = _inspect(_client(), txn)
+    assert receipt['after'] == {'merchant': 'Generated Market', 'category_id': category, 'category': 'Groceries'}
+    assert active['display_merchant'] == 'Generated Market'
+    assert active['splits'][0]['display_category_id'] == category
+    _check_month_label(txn, active)
+    assert _facts(seed) == original
+
+
+def test_client_annotation_cannot_contradict_an_applicable_decision(seed, pair):
+    txn, _, _ = pair
+    client = _client()
+    state = _inspect(client, txn)
+    assert state['offer']['merchant'] == 'Generated Market'
+    body = _command(state)
+    body.update(action='annotate', merchant='Other shop', provenance={
+        'merchant': dict(kind='receipt', reference='r1', reason='This receipt names another shop.'),
+        'category_id': dict(kind='receipt', reference='r1', reason='The items are groceries.')})
+    refusal = client.post(_path(txn), json=body)
+    assert refusal.status_code == 409 and refusal.json()['detail'] == 'conflicting_evidence'
+    assert _inspect(_client(), txn) == state
+
+
+def test_legacy_set_still_replaces_the_exact_offer(seed, pair):
+    txn, category, _ = pair
+    client = _client()
+    client.post(_path(txn), json=_command(_inspect(client, txn))).raise_for_status()
+    partial = _command(_inspect(client, txn), 'exact-category-only')
+    del partial['merchant']
+    client.post(_path(txn), json=partial).raise_for_status()
+    active = _inspect(_client(), txn)
+    assert active['splits'][0]['display_category_id'] == category
+    assert active['display_merchant'] is None
 
 
 def test_correction_undo_and_replay_preserve_ledger(seed, pair):

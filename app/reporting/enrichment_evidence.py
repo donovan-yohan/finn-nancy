@@ -1,4 +1,4 @@
-"""Resolve a display offer from confirmed examples, not provider suggestions."""
+"""Verify the posting separately from any offer based on confirmed examples."""
 from dataclasses import dataclass, field
 from sqlite3 import Connection
 
@@ -8,14 +8,28 @@ from ..reconcile.merchant_resolution import _resolve_claim_kind
 from ..reconcile.posting_rules import classify
 
 
+FIELDS: dict[knowledge.ClaimKind, str] = {'canonical_merchant': 'merchant', 'expense_category': 'category_id'}
+
+
 @dataclass
 class Support:
     blocked_by: str | None = None
     offer: dict = field(default_factory=dict)
     examples: list[dict] = field(default_factory=list)
+    protected: set[str] = field(default_factory=set)
+    decisions: dict[str, int] = field(default_factory=dict)
+    constraints: dict = field(default_factory=dict)
+
+    def blocker(self, key: str) -> str | None:
+        if self.blocked_by not in (None, 'uncertain_merchant', 'insufficient_evidence', 'confirmed'):
+            return self.blocked_by
+        return 'confirmed' if key in self.protected else None
+
+    def accepts(self, key: str, value: str | int) -> bool:
+        return not self.blocker(key) and self.constraints.get(key, value) == value
 
 
-def _descriptors(conn: Connection, entry: dict) -> set[str]:
+def _descriptors(conn: Connection, entry: dict) -> tuple[set[str], bool] | None:
     # Use the same whole-marker parser that posted the purchase. Never strip
     # store numbers or infer a merchant from equal amounts or nearby rows.
     proofs = conn.execute('''SELECT p.source,p.description,p.source_code,o.merchant,p.is_current,p.amount_cents,
@@ -25,19 +39,33 @@ def _descriptors(conn: Connection, entry: dict) -> set[str]:
         LEFT JOIN bank_observations o ON p.source='bank' AND o.id=p.revision
         WHERE p.transaction_id=?''', (entry['id'],))
     names, originals = set(), set()
+    complete = True
     for p in proofs:
         meaning = classify(p['description'], entry['amount_cents'], code=p['source_code'] or '')
         if (not p['is_current'] or p['disputed'] or p['wrong'] or p['amount_cents'] != entry['amount_cents']
-                or meaning.flow != 'purchase' or not meaning.merchant):
-            return set()
-        names.add(normalize_descriptor_v2(meaning.merchant).value)
-        if p['merchant']:
-            names.add(normalize_descriptor_v2(p['merchant']).value)
+                or meaning.flow != 'purchase'):
+            return None
+        # An unnamed purchase is still a purchase. Check *all* linked sources
+        # even when the first one cannot possibly yield a merchant offer.
+        if not meaning.merchant:
+            complete = False
+        for value in (meaning.merchant, p['merchant']):
+            if value:
+                try:
+                    names.add(normalize_descriptor_v2(value).value)
+                except DescriptorNormalizationError:
+                    complete = False
         if p['source'] == ('bank' if entry['source'] == 'bank_feed' else 'statement'):
             originals.add((p['description'], p['merchant'] or ''))
-    if len(names) != 1 or (entry['description'], entry['counterparty']) not in originals:
-        return set()
-    return names | {normalize_descriptor_v2(description).value for description, _ in originals}
+    if (entry['description'], entry['counterparty']) not in originals:
+        return None
+    exact = complete and len(names) == 1
+    for description, _ in originals:
+        try:
+            names.add(normalize_descriptor_v2(description).value)
+        except DescriptorNormalizationError:
+            exact = False
+    return names, exact
 
 
 def _example(conn: Connection, claim: dict) -> dict | None:
@@ -52,7 +80,10 @@ def _example(conn: Connection, claim: dict) -> dict | None:
         return None
     try:
         if row['source'] in ('bank_feed', 'statement'):
-            names = _descriptors(conn, dict(row))
+            verified = _descriptors(conn, dict(row))
+            if not verified or not verified[1]:
+                return None
+            names = verified[0]
         else:
             names = {row['counterparty'] or row['description']}
         if not any(normalize_descriptor_v2(name).fingerprint == claim['pattern_fingerprint'] for name in names):
@@ -77,26 +108,30 @@ def support(conn: Connection, entry: dict) -> Support:
     if len(entry['splits']) != 1:
         return Support('mixed_splits')
     txn = entry['id']
-    try:
-        descriptors = _descriptors(conn, entry)
-    except DescriptorNormalizationError:
-        descriptors = set()
-    if not descriptors:
-        return Support('uncertain_merchant')
-    protected = {r[0] for r in conn.execute('''SELECT claim_kind FROM v_current_merchant_resolution_claims
-        WHERE event_kind IN ('accepted','corrected','rejected') AND (transaction_id=? OR statement_line_id IN
-        (SELECT id FROM statement_lines WHERE matched_transaction_id=?))
-        UNION SELECT 'expense_category' FROM classification_labels WHERE transaction_id=?''', (txn, txn, txn))}
-    if entry['splits'][0]['category'] != 'Uncategorized':
-        protected.add('expense_category')
-    if {'canonical_merchant', 'expense_category'} <= protected:
-        return Support('confirmed')
-    scope = knowledge.scope_for_transaction(conn, txn)
+    verified = _descriptors(conn, entry)
+    if not verified:
+        return Support('unverified_posting')
+    descriptors, exact = verified
     result = Support()
-    kinds: tuple[tuple[knowledge.ClaimKind, str], ...] = (('canonical_merchant', 'merchant'),
-                                                          ('expense_category', 'category_id'))
-    for kind, key in kinds:
-        if kind == 'expense_category' and kind in protected:
+    for kind, current, protected in conn.execute('''SELECT claim_kind, max(current_event_id),
+        max(event_kind IN ('accepted','corrected','rejected')) FROM v_current_merchant_resolution_claims
+        WHERE event_kind NOT IN ('proposed','legacy_imported')
+          AND (transaction_id=? OR statement_line_id IN (SELECT id FROM statement_lines WHERE matched_transaction_id=?))
+        GROUP BY claim_kind''', (txn, txn)):
+        result.decisions[FIELDS[kind]] = current
+        if protected:
+            result.protected.add(FIELDS[kind])
+    if conn.execute('SELECT 1 FROM classification_labels WHERE transaction_id=?', (txn,)).fetchone():
+        result.protected.add('category_id')
+    if entry['splits'][0]['category'] != 'Uncategorized':
+        result.protected.add('category_id')
+    if len(result.protected) == len(FIELDS):
+        result.blocked_by = 'confirmed'
+        return result
+    scope = knowledge.scope_for_transaction(conn, txn)
+    incomplete = False
+    for kind, key in FIELDS.items():
+        if kind == 'expense_category' and key in result.protected:
             continue
         claims = [claim for descriptor in sorted(descriptors) for claim in knowledge.current_claims_for_descriptor(
             conn, descriptor=descriptor, scope=scope, claim_kind=kind)]
@@ -108,7 +143,12 @@ def support(conn: Connection, entry: dict) -> Support:
         targets = {(c['merchant_entity_id'], c['category_id']) for c in claims}
         if resolution.status != 'resolved' or len(targets) != 1 or any(c['event_kind'] == 'rejected' for c in claims):
             return Support('conflicting_evidence')
-        if kind in protected:
+        if key in result.protected:
+            continue
+        # An ambiguous descriptor never generates an offer. Applicable human
+        # decisions can still veto a contradictory client annotation.
+        result.constraints[key] = resolution.target_name if key == 'merchant' else resolution.target_id
+        if not exact:
             continue
         selected = [c for c in claims if c['claim_id'] in resolution.claim_ids and c['account_id'] == scope.account_id]
         if not selected:
@@ -116,9 +156,16 @@ def support(conn: Connection, entry: dict) -> Support:
         for claim in selected:
             example = _example(conn, claim)
             if not example:
-                return Support('insufficient_evidence')
+                incomplete = True
+                break
             result.examples.append(example)
-        result.offer[key] = resolution.target_name if key == 'merchant' else resolution.target_id
-    if not result.offer:
-        return Support('confirmed' if protected else 'insufficient_evidence')
+        result.offer[key] = result.constraints[key]
+    if not exact:
+        result.blocked_by = 'uncertain_merchant'
+    elif incomplete:
+        result.offer.clear()
+        result.examples.clear()
+        result.blocked_by = 'insufficient_evidence'
+    elif not result.offer:
+        result.blocked_by = 'confirmed' if result.protected else 'insufficient_evidence'
     return result

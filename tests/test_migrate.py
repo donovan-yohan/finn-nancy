@@ -353,6 +353,7 @@ def test_flow_backfill_migrates_legacy_rows_without_guessing_and_is_repeatable(t
         "053_bank_sync_schedules.sql",
         "054_validated_intake.sql",
         "055_month_metadata.sql",
+        "056_metadata_split_identity.sql",
     ]
     with engine.read_conn(path) as conn:
         observed = {
@@ -420,7 +421,7 @@ def test_goal_revision_upgrade_preserves_existing_plans_and_funding(tmp_path, mo
                     for table in ('goals', 'goal_ledger')]
     assert migrate.init_db(proof) == [
         '051_goal_revisions.sql', '052_card_roles.sql', '053_bank_sync_schedules.sql',
-        '054_validated_intake.sql', '055_month_metadata.sql',
+        '054_validated_intake.sql', '055_month_metadata.sql', '056_metadata_split_identity.sql',
     ]
 
     def revisions(conn):
@@ -473,6 +474,7 @@ def test_card_role_upgrade_keeps_unclassified_cards_and_accounts_intact(tmp_path
         expected = originals(conn)
     assert migrate.init_db(proof) == [
         '052_card_roles.sql', '053_bank_sync_schedules.sql', '054_validated_intake.sql', '055_month_metadata.sql',
+        '056_metadata_split_identity.sql',
     ]
     assert migrate.init_db(proof) == []
     assert _database_identity(proof) == _database_identity(source)
@@ -520,7 +522,10 @@ def test_schedule_upgrade_preserves_old_connections_without_assigning_clients(tm
     with engine.read_conn(source) as conn, sqlite3.connect(proof) as copy:
         conn.backup(copy)
         expected = originals(conn)
-    assert migrate.init_db(proof) == ['053_bank_sync_schedules.sql', '054_validated_intake.sql', '055_month_metadata.sql']
+    assert migrate.init_db(proof) == [
+        '053_bank_sync_schedules.sql', '054_validated_intake.sql', '055_month_metadata.sql',
+        '056_metadata_split_identity.sql',
+    ]
     assert migrate.init_db(proof) == []
     assert _database_identity(proof) == _database_identity(source)
     with engine.read_conn(proof) as conn:
@@ -532,8 +537,10 @@ def test_schedule_upgrade_preserves_old_connections_without_assigning_clients(tm
 
 
 @pytest.mark.parametrize(('previous', 'expected'), [
-    ('053_bank_sync_schedules.sql', ['054_validated_intake.sql', '055_month_metadata.sql']),
-    ('054_validated_intake.sql', ['055_month_metadata.sql']),
+    ('053_bank_sync_schedules.sql', [
+        '054_validated_intake.sql', '055_month_metadata.sql', '056_metadata_split_identity.sql',
+    ]),
+    ('054_validated_intake.sql', ['055_month_metadata.sql', '056_metadata_split_identity.sql']),
 ])
 def test_intake_upgrade_does_not_post_or_reclassify_prior_evidence(tmp_path, monkeypatch, previous, expected):
     before, proof = tmp_path / 'before.sqlite', tmp_path / 'copy.sqlite'

@@ -116,7 +116,7 @@ def lose_reply(client, path, **kwargs):
 
 def test_guided_setup_follows_served_workflows_and_recovers_exact_effects(client):
     guide = inspect(client, '/api/help')
-    assert guide['guide_version'] == 15
+    assert guide['guide_version'] == 16
     flows = guide['workflows']
     setup = flows['setup']
     assert setup['start'] == 'GET /api/setup'
@@ -366,7 +366,7 @@ def test_installed_client_resumes_manual_work_without_another_create(client, tmp
     with _server() as origin:
         env.update(FN_API_URL=origin, FN_API_KEY=SECOND)
         guide = call('GET /api/help')
-        assert guide['guide_version'] == 15
+        assert guide['guide_version'] == 16
         setup = guide['workflows']['setup']['start'] + '?month=' + MONTH
         before = call(setup)
         assert before['next_step'] == 'accounts'
