@@ -45,6 +45,45 @@ def test_historical_debit_survives_intake_holds(banking, reader, hold):
         assert 'Cash change' in cash and '-$110.00' in cash
 
 
+def test_interrupted_recheck_preserves_only_verified_cash(banking, reader, monkeypatch):
+    def interrupt(*_):
+        raise RuntimeError('validation interrupted')
+
+    ingest(banking, observation('loan', 'LOAN PAYMENT', -11_000))
+    with closing(reader()) as client:
+        [debit] = report(client, JAN, metric='unallocated')['rows']
+        with monkeypatch.context() as fault:
+            fault.setattr(intake.sources, 'validate', interrupt)
+            assert not intake.recover(banking[0])
+            assert not intake.recover(banking[0])
+        retry = report(client, JAN, metric='unallocated')
+        [issue] = retry['coverage']['rows']
+        assert issue['state'] == 'retry' and issue['reason'] == 'posting_interrupted'
+        assert issue['blocking'] and not issue['included']
+        assert client.get('/api/finance/coverage', params={'month': JAN}).json()['rows'] == [issue]
+        assert retry['figures']['cash_change']['cents'] == -11_000
+        assert retry['cash']['bridge']['unexplained_cents'] == -11_000
+        assert retry['figures']['net_spending']['cents'] is None
+        assert retry['rows'] == [debit]
+
+        assert intake.recover(banking[0])
+        recovered = report(client, JAN, metric='unallocated')
+        [current] = recovered['rows']
+        assert current['sources'] == debit['sources']
+        assert recovered['figures']['cash_change']['cents'] == -11_000
+        assert recovered['coverage']['rows'][0]['reason'] == 'unsupported_breakdown'
+
+        with monkeypatch.context() as fault:
+            fault.setattr(intake.sources, 'validate', interrupt)
+            changed = observation('loan', 'LOAN PAYMENT', -12_000)
+            ingest(banking, changed=[changed], cursor='changed')
+        replacement = report(client, JAN, metric='unallocated')
+        [pending] = replacement['coverage']['rows']
+        assert pending['state'] == 'retry' and pending['revision'] != issue['revision']
+        assert not replacement['rows'] and replacement['figures']['cash_change']['cents'] is None
+        assert replacement['figures']['net_spending']['cents'] is None
+
+
 def test_coverage_keeps_the_verified_installment_not_its_replacement(banking, reader):
     payment = observation('loan', 'LOAN PAYMENT PRINCIPAL 100.00 INTEREST 10.00', -11_000)
     ingest(banking, payment)

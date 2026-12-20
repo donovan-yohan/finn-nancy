@@ -159,9 +159,9 @@ def _reference_conflicts(conn, candidates) -> set[int]:
 
 def unallocated(conn, coverage, accounts):
     """A verified standalone debit may explain cash without creating an installment or a split."""
-    held = {r['source_id']:r for r in coverage['rows']
-            if r['source']=='bank' and r['state']=='held'}
-    if not held:
+    unlinked = {r['source_id']:r for r in coverage['rows']
+                if r['source']=='bank' and r['state'] in ('held','retry')}
+    if not unlinked:
         return []
     # The cash report determines historical scope from these debits as well as ledger rows.
     eligible = {a['id']:a for a in accounts if not a['excluded'] and a['kind'] in ('chequing','savings')}
@@ -178,6 +178,7 @@ def unallocated(conn, coverage, accounts):
         JOIN intake_events verified ON verified.id=(
             SELECT e.id FROM intake_events e
             WHERE e.incarnation=i.incarnation AND e.revision=o.id AND e.source='bank'
+              AND e.state!='retry'
               AND e.reason NOT IN ('account_out_of_scope','access_interrupted','closed_period')
             ORDER BY e.id DESC LIMIT 1)
           AND verified.state='held' AND verified.reason='unsupported_breakdown'
@@ -208,12 +209,12 @@ def unallocated(conn, coverage, accounts):
                    OR other.provider_transaction_id=o.pending_predecessor))
           AND NOT COALESCE((SELECT wrong FROM activity_review_events e WHERE e.incarnation=i.incarnation
               ORDER BY e.id DESC LIMIT 1),0)
-        ORDER BY s.id""", (json.dumps(sorted(held)), coverage['currency'])).fetchall()
+        ORDER BY s.id""", (json.dumps(sorted(unlinked)), coverage['currency'])).fetchall()
     conflicts = _reference_conflicts(conn, candidates)
     for row in candidates:
         if row['id'] in conflicts:
             continue
-        issue = held[row['id']]
+        issue = unlinked[row['id']]
         account = eligible.get(row['account_id'])
         if not account or issue['revision']!=row['observation_id'] or issue['account_id']!=account['id']:
             continue

@@ -30,10 +30,12 @@ currency, inclusive dates and `as_of` first. On the coverage response:
   do not count. `broad_purchase` already counts. For `source_changed`, the last
   verified entry still counts, including a verified principal and interest split.
   Its unaccepted replacement does not. A bank debit with `included=false` can
-  still affect cash without counting as income or spending. If a later leg
-  makes an automatic pairing ambiguous, `disputed_relationship` blocks both
-  months. Detail shows `status=disputed` and the original `recorded_status`.
-  No link is deleted or silently reassigned.
+  still affect cash without counting as income or spending. During a
+  `posting_interrupted` retry, the report keeps a verified cash debit only
+  for the same observation. A new or changed debit needs its own verification.
+  If a later leg makes an automatic pairing ambiguous, `disputed_relationship`
+  blocks both months. Detail shows `status=disputed` and the original
+  `recorded_status`. No link is deleted or silently reassigned.
 - `groups` summarizes the same rows by reason, currency, inclusion and impact.
   `amount_cents` sums known amounts only; check `known_count` against `count`.
   The [monthly report](MONTHLY_REPORT.md) includes these diagnostics.
