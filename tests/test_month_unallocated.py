@@ -1,7 +1,10 @@
 """Cash-only bank evidence through real intake and keyed month reads."""
+from contextlib import closing
+
 import pytest
 
 from app.db import engine
+from app.reconcile import intake
 from tests.month_case import JAN, banking, reader
 from tests.test_banking_schedules import second_connection
 from tests.test_intake_integrity import statement
@@ -9,21 +12,49 @@ from tests.test_intake_links import ingest, observation
 from tests.test_month_household import report
 
 
-def test_inactive_account_retains_its_proven_historical_debit(banking, reader):
+@pytest.mark.parametrize('hold', [None, 'account_out_of_scope', 'access_interrupted', 'closed_period'])
+def test_historical_debit_survives_intake_holds(banking, reader, hold):
     ingest(banking, observation('loan', 'LOAN PAYMENT', -11_000, day='2026-01-10'))
-    with reader() as client:
+    with closing(reader()) as client:
         before = report(client, JAN, metric='unallocated')
         [debit] = before['rows']
         assert debit['account_id'] == banking[2] and debit['amount_cents'] == -11_000
         with engine.write_tx(banking[0].db_path) as conn:
-            conn.execute('UPDATE accounts SET is_active=0 WHERE id=?', (banking[2],))
+            if hold == 'access_interrupted':
+                conn.execute("UPDATE bank_connections SET state='needs_repair' WHERE id=?", (banking[1],))
+            elif hold == 'closed_period':
+                conn.execute("INSERT INTO closed_periods(month, status) VALUES (?, 'closed')", (JAN,))
+            else:
+                conn.execute('UPDATE accounts SET is_active=0 WHERE id=?', (banking[2],))
+        if hold:
+            assert intake.recover(banking[0])
+            assert intake.recover(banking[0])
         after = report(client, JAN, metric='cash_change')
+        [issue] = after['coverage']['rows']
+        assert issue['reason'] == (hold or 'unsupported_breakdown') and issue['blocking']
         assert after['cash_accounts'] == [banking[2]]
         assert after['figures']['cash_change']['cents'] == -11_000
         assert after['cash']['bridge']['unexplained_cents'] == -11_000
         assert after['figures']['net_spending']['cents'] is None
         scoped = report(client, JAN, metric='unallocated', cash_account=banking[2])
         assert scoped['rows'] == [debit]
+
+
+def test_inactive_account_cannot_reuse_proof_from_a_prior_observation(banking, reader):
+    ingest(banking, observation('loan', 'LOAN PAYMENT', -11_000, day='2026-01-10'))
+    with closing(reader()) as client:
+        [original] = report(client, JAN, metric='unallocated')['rows']
+        with engine.write_tx(banking[0].db_path) as conn:
+            conn.execute('UPDATE accounts SET is_active=0 WHERE id=?', (banking[2],))
+        update = observation('loan', 'LOAN PAYMENT', -12_000, day='2026-01-10')
+        ingest(banking, changed=[update], cursor='change')
+        assert intake.recover(banking[0])
+        after = report(client, JAN, metric='unallocated')
+        [issue] = after['coverage']['rows']
+        assert issue['reason'] == 'account_out_of_scope' and issue['amount_cents'] == -12_000
+        assert issue['revision'] != original['sources'][0]['revision']
+        assert not after['rows'] and not after['cash_accounts']
+        assert after['figures']['net_spending']['cents'] is None
 
 
 @pytest.mark.parametrize('sale_day', ['2026-01-15', '2026-01-10'])
