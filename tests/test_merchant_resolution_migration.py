@@ -44,6 +44,7 @@ def test_035_adds_immutable_scoped_merchant_knowledge_schema(tmp_path):
         "052_card_roles.sql",
         "053_bank_sync_schedules.sql",
         "054_validated_intake.sql",
+        "055_month_metadata.sql",
     ]
     assert migrate.init_db(path) == []
     with engine.read_conn(path) as conn:
@@ -128,6 +129,7 @@ def test_035_backfills_legacy_aliases_as_unverified_and_freezes_bypass(
         "052_card_roles.sql",
         "053_bank_sync_schedules.sql",
         "054_validated_intake.sql",
+        "055_month_metadata.sql",
     ]
 
     with engine.write_tx(path) as conn:

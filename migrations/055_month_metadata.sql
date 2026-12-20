@@ -32,18 +32,27 @@ SELECT e.transaction_id,substr(t.posted_on,1,7) AS month FROM endpoints e JOIN t
 UNION ALL
 SELECT e.transaction_id,substr(p.posted_on,1,7) FROM endpoints e JOIN v_posting_sources p ON p.transaction_id=e.endpoint;
 
-CREATE TRIGGER period_policy_guard_metadata_events_insert BEFORE INSERT ON metadata_events
+CREATE TRIGGER metadata_valid_target BEFORE INSERT ON metadata_events
 WHEN NOT EXISTS (
     SELECT 1 FROM activity_subject_incarnations i
     JOIN transaction_splits s ON s.transaction_id=i.transaction_id
     JOIN v_posting_sources p ON p.transaction_id=i.transaction_id
     WHERE i.transaction_id=NEW.transaction_id AND i.incarnation=NEW.incarnation AND s.id=NEW.split_id
           AND p.is_current=1
-) OR EXISTS (
-    SELECT 1 FROM v_metadata_periods m
-    LEFT JOIN v_current_period_close_state c ON c.month=m.month
-    LEFT JOIN closed_periods legacy ON legacy.month=m.month
-    WHERE m.transaction_id=NEW.transaction_id AND
-          coalesce(c.state,legacy.status) IN ('clean_closed','closed_with_exceptions','closed')
 )
-BEGIN SELECT RAISE(ABORT,'invalid or closed metadata target'); END;
+BEGIN SELECT RAISE(ABORT,'invalid metadata target'); END;
+
+CREATE TRIGGER period_policy_guard_metadata_events_insert BEFORE INSERT ON metadata_events
+WHEN EXISTS (
+    SELECT 1 FROM v_metadata_periods m
+    WHERE m.transaction_id=NEW.transaction_id AND m.month IN (
+        SELECT month FROM v_period_policy_locked_months
+        UNION ALL
+        -- As in repo_period_policy, an event supersedes the legacy projection.
+        SELECT legacy.month FROM closed_periods legacy
+        WHERE legacy.status='closed' AND NOT EXISTS (
+            SELECT 1 FROM v_current_period_close_state c WHERE c.month=legacy.month
+        )
+    )
+)
+BEGIN SELECT RAISE(ABORT,'period policy rejects write to closed period'); END;

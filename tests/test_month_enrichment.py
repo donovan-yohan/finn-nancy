@@ -443,6 +443,26 @@ def test_revalidate_the_same_evidence_in_month_and_fresh_get(seed, pair, change)
         assert row['splits'][0]['display_category_id'] is None
 
 
+def test_metadata_requires_the_current_split_and_respects_a_legacy_close(seed, pair):
+    txn, _, _ = pair
+    other = seed.transaction_ids()['repeat2']
+    client = _client()
+    body = _command(_inspect(client, txn))
+    assert client.post(_path(txn), json=body).status_code == 200
+    insert = '''INSERT INTO metadata_events(incarnation,transaction_id,split_id,actor,operation_key,
+        request_json,result_json) SELECT incarnation,transaction_id,?,actor,'new',request_json,result_json
+        FROM metadata_events'''
+    with engine.write_tx(seed.db) as conn:
+        other_split = conn.execute('SELECT id FROM transaction_splits WHERE transaction_id=?', (other,)).fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError, match='invalid metadata target'):
+            conn.execute(insert, (other_split,))
+        conn.execute("INSERT INTO closed_periods(month, status) VALUES (?, 'closed')", (JAN,))
+        with pytest.raises(sqlite3.IntegrityError, match='period policy rejects write to closed period'):
+            conn.execute(insert, (body['split_id'],))
+        assert conn.execute('SELECT count(*) FROM metadata_events').fetchone()[0] == 1
+    assert _inspect(client, txn)['blocked_by'] == 'closed_period'
+
+
 @pytest.mark.parametrize('month', [JAN, FEB])
 def test_own_and_linked_month_lock_even_at_sql_boundary(seed, pair, month):
     txn, _, _ = pair
@@ -461,7 +481,7 @@ def test_own_and_linked_month_lock_even_at_sql_boundary(seed, pair, month):
                 conn.execute(sql)
         periods.close_period(conn, month, snapshot={'generated': True}, exceptions=[], actor='test',
                              reason='Generated close', operation_key='close')
-        with pytest.raises(sqlite3.IntegrityError, match='closed metadata'):
+        with pytest.raises(sqlite3.IntegrityError, match='period policy rejects write to closed period'):
             conn.execute('''INSERT INTO metadata_events(incarnation,transaction_id,split_id,actor,operation_key,
                 request_json,result_json) SELECT incarnation,transaction_id,split_id,actor,'new',request_json,result_json
                 FROM metadata_events''')
@@ -474,5 +494,7 @@ def test_own_and_linked_month_lock_even_at_sql_boundary(seed, pair, month):
     assert _inspect(client, txn)['history'] == [saved] and _facts(seed) == frozen
     with engine.write_tx(seed.db) as conn:
         periods.reopen_period(conn, month, actor='test', reason='Generated reopen', operation_key='reopen')
+        # A stale compatibility row cannot override the newer lifecycle event.
+        conn.execute("UPDATE closed_periods SET status='closed' WHERE month=?", (month,))
     assert client.post(path, json=held).status_code == 409
     assert client.post(path, json={**held, 'expected_revision': _inspect(client, txn)['revision']}).status_code == 200

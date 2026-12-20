@@ -104,7 +104,7 @@ def test_generated_household_restore_preserves_data_evidence_and_token_reference
         assert version['database_identity'] == identity
         assert version['schema_digest'] == receipt['candidate']['schema_digest']
         assert version['migration_sequence_matches'] is True
-        assert version['applied_migration_head'] == '054_validated_intake.sql'
+        assert version['applied_migration_head'] == '055_month_metadata.sql'
         assert version['applied_migration_digest'] == receipt['candidate']['migration_digest']
         headers = {'Authorization': 'Bearer generated-recovery-api-key'}
         assert client.get('/api/finance/transactions/3').status_code == 401
