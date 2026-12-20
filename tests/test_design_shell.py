@@ -12,6 +12,8 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.requests import Request
 
+from tests.month_case import banking, reader, seed
+
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "app/web/static"
 
@@ -299,3 +301,82 @@ def test_activity_detail_belongs_to_its_row_in_chromium(tmp_path):
                     return failures;
                 })()''')
                 assert not issues, (width, theme, issues)
+
+
+def test_household_month_from_home_through_recovery_and_cash_selection(seed, reader, tmp_path):
+    from tests.test_budget_phone_browser import _browser
+    from tests.test_goal_preview_browser import _server
+    from tests.test_upload_ack_browser import _press
+
+    seed.january_sources()
+    seed.finish_january()
+    seed.february_sources()
+    seed.payment_arrives()
+    aid = seed.accounts['A']
+    with _server() as origin, _browser(tmp_path) as tab, reader() as client:
+        tab.call('Network.enable')
+        tab.call('Runtime.enable')
+        tab.call('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=True)
+        tab.call('Emulation.setTouchEmulationEnabled', enabled=True)
+
+        def touch(selector):
+            tab.evaluate(f'document.querySelector({selector!r}).scrollIntoView({{block:"center",behavior:"instant"}})')
+            _press(tab, selector, True)
+
+        def check_rows(month, metric, **scope):
+            data = client.get('/api/finance/month', params={'month':month, 'metric':metric, **scope})
+            assert data.status_code == 200
+            expected = data.json()
+            tab.until(f'location.search.includes({expected["revision"]!r}) && document.readyState==="complete" && '
+                      'document.querySelectorAll("[data-month-row]").length>0')
+            actual = tab.evaluate('Array.from(document.querySelectorAll("[data-month-row]"), n=>Number(n.dataset.monthRow))')
+            assert actual == [row['id'] for row in expected['rows']]
+            assert sum(row['contribution_cents'] for row in expected['rows']) == expected['figures'][metric]['cents']
+            assert tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+        entry = '#spending a[href^="/month?"]'
+        tab.call('Page.navigate', url=origin+'/?month=2026-02')
+        tab.until(f'document.readyState==="complete" && !!document.querySelector({entry!r})')
+        touch(entry)
+        tab.until('document.readyState==="complete" && !!document.querySelector(".month-gap")')
+        assert '$1,292.00' in tab.evaluate('document.body.innerText')
+        seed.finish_february()
+        touch('[data-figure=net_spending]')
+        tab.until('document.querySelector("[role=alert]")?.innerText.includes("changed")')
+        touch('[role=alert] + a')
+        tab.until('document.readyState==="complete" && !!document.querySelector(".month-overview")')
+        assert '$1,232.00' in tab.evaluate('document.body.innerText') and not tab.evaluate('!!document.querySelector(".month-gap")')
+        touch('[data-figure=bridge]')
+        check_rows('2026-02','bridge')
+        touch('.month-entry > summary')
+        tab.until('document.querySelector(".month-entry[open]")?.innerText.includes("Source details")')
+        assert tab.evaluate('!!document.querySelector(".month-entry[open] a[href*=original]")')
+        tab.evaluate('document.getElementById("home-month").focus()')
+        for kind in ('keyDown', 'keyUp'):
+            tab.call('Input.dispatchKeyEvent',type=kind,key='ArrowDown',code='ArrowDown',windowsVirtualKeyCode=40)
+        tab.until('document.getElementById("home-month").value==="2026-01" && !document.querySelector(".home-month button").hidden')
+        touch('.home-month button')
+        tab.until('location.search==="?month=2026-01" && document.readyState==="complete"')
+        touch('#balances > summary')
+        touch(f'#balances input[value="{seed.accounts["S"]}"]')
+        touch('#balances button[type=submit]')
+        tab.until('location.hash==="#balances" && document.readyState==="complete" && document.querySelector("#balances")?.open')
+        assert '$1,715.00' in tab.evaluate('document.body.innerText')
+        selector = f'[data-figure=cash_out_{aid}]'
+        tab.evaluate(f'document.querySelector({selector!r}).focus()')
+        assert tab.evaluate(f'document.activeElement.matches({selector!r})')
+        for kind in ('keyDown', 'keyUp'):
+            tab.call('Input.dispatchKeyEvent',type=kind,key='Enter',code='Enter',windowsVirtualKeyCode=13)
+        check_rows('2026-01', f'cash_out_{aid}', cash_account=aid)
+        tab.evaluate('document.getElementById("home-month").focus()')
+        for kind in ('keyDown', 'keyUp'):
+            tab.call('Input.dispatchKeyEvent', type=kind, key='ArrowUp', code='ArrowUp', windowsVirtualKeyCode=38)
+        tab.until('document.getElementById("home-month").value==="2026-02" && !document.querySelector(".home-month button").hidden')
+        for kind in ('keyDown', 'keyUp'):
+            tab.call('Input.dispatchKeyEvent', type=kind, key='Enter', code='Enter', windowsVirtualKeyCode=13)
+        tab.until('location.search.includes("month=2026-02") && document.readyState==="complete"')
+        assert tab.evaluate('location.search') == f'?month=2026-02&cash_account={aid}'
+        assert '$1,230.00' in tab.evaluate('document.body.innerText')
+        requests = [e['params']['request'] for e in tab.events if e['method']=='Network.requestWillBeSent']
+        assert all(r['method']=='GET' and r['url'].startswith(origin+'/') for r in requests if r['url'].startswith(('http:', 'https:')))
+        assert not any(e['method']=='Runtime.exceptionThrown' for e in tab.events)

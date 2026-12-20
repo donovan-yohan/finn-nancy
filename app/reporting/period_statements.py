@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from ..db import engine, repo_period_statements, repo_statement_expectations
 from ..reconcile.automation_policy import authority_manifest
+from .allocation import offset_cents
 from .models import (
     AccountPeriodStatement,
     CloseEvidence,
@@ -489,22 +490,8 @@ def _allocate_offset(
     target_rows: Sequence[StatementEvidenceRow],
 ) -> list[tuple[StatementEvidenceRow, int]]:
     """Allocate a positive offset across target splits with stable remainders."""
-    weights = [abs(int(row.amount_cents)) for row in target_rows]
-    total = sum(weights)
-    if cents <= 0 or not target_rows or total <= 0:
-        return []
-    allocated = [(cents * weight) // total for weight in weights]
-    remainder = cents - sum(allocated)
-    ranks = sorted(
-        range(len(target_rows)),
-        key=lambda index: (
-            -((cents * weights[index]) % total),
-            target_rows[index].transaction_split_id,
-        ),
-    )
-    for index in ranks[:remainder]:
-        allocated[index] += 1
-    return list(zip(target_rows, allocated, strict=True))
+    allocated = offset_cents(cents, [(r.transaction_split_id, r.amount_cents) for r in target_rows])
+    return list(zip(target_rows, allocated, strict=True)) if allocated else []
 
 
 def _build_live_statement(

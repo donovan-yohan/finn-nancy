@@ -1,0 +1,44 @@
+{% if months %}
+<script>
+(() => {
+  const month = document.getElementById('home-month');
+  const form = month.form;
+  if (!form.requestSubmit) return;
+  const view = form.querySelector('button');
+  const displayed = month.querySelector('option[selected]').value;
+  // Some native selects emit change on each closed-picker arrow or typeahead.
+  // Leave those previews on the page; Enter or View confirms the month.
+  let browsing = false;
+  form.addEventListener('keydown', event => {
+    // Holding Enter on the picker or View is one activation, even on a slow GET.
+    if (event.key === 'Enter' && event.repeat) {
+      event.preventDefault();
+      return;
+    }
+    if (event.target !== month) return;
+    browsing = /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(event.key) ||
+      (event.key.length === 1 && event.key !== ' ');
+    // An open menu owns Enter: its highlighted option isn't committed yet.
+    if (event.key === 'Enter' && !view.hidden && month.value !== displayed &&
+        CSS.supports('selector(select:open)') && !month.matches(':open')) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  month.addEventListener('keyup', () => { browsing = false; });
+  month.addEventListener('pointerdown', () => { browsing = false; });
+  month.addEventListener('change', () => {
+    // A submit can be canceled or stopped without replacing this document.
+    // Keep View usable until the server-rendered totals match the selection.
+    if (view.hidden !== (month.value === displayed)) {
+      fnMotion.change(view.parentElement, () => { view.hidden = month.value === displayed; });
+    }
+    if (month.value !== displayed && !browsing) form.requestSubmit();
+  });
+  // A restored history entry shows its server-rendered month, not the departed choice.
+  window.addEventListener('pageshow', () => { form.reset(); view.hidden = true; browsing = false; });
+  form.action = form.getAttribute('action') + '#home-month';
+  view.hidden = true;
+})();
+</script>
+{% endif %}

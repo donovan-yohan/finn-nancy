@@ -70,7 +70,8 @@ The replay checks the original files and report totals. To try the buttons yours
 | Inspect recorded transactions | Activity, with filters and linked evidence |
 | Resolve statement rows | Review → reconciliation; match an existing expense or explicitly record a new one |
 | Add household members and optional banks | Connections; ownership and household inclusion are separate choices |
-| Explain a month | Period statements and close checks |
+| Explain income, spending and cash | Home → [View monthly report](docs/MONTHLY_REPORT.md) |
+| Check a closed period | Period statements and close checks |
 | Plan from recorded activity | Insights, categories and budgets, Goals |
 
 Finn Nancy [records verified postings](docs/VALIDATED_INTAKE.md) from primary bank feeds and validated statements. A sync cannot replace a required statement. Unclear matches stay separate from verified purchases. [Open the walkthroughs](docs/DEMO_WALKTHROUGHS.md).

@@ -7,9 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
+from ..reporting import monthly
 from . import analysis, finance
 from .auth import require_api_token
-from .finance_schemas import CategoryProposal, FinancialQuery, HttpId, TransactionSearch
+from .finance_schemas import CategoryProposal, FinancialQuery, HttpId, MonthQuery, TransactionSearch
 
 router = APIRouter(prefix="/api/finance", tags=["finance"], dependencies=[Depends(require_api_token)])
 
@@ -19,10 +20,18 @@ def _call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
-    except finance.OperationConflict as exc:
+    except (finance.OperationConflict, monthly.ChangedReport) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/month")
+def household_month(request: Request, response: Response, filters: Annotated[MonthQuery, Query()]):
+    if len(request.query_params.multi_items()) != len(request.query_params):
+        raise HTTPException(422, "Supply each report filter once.")
+    response.headers["Cache-Control"] = "no-store"
+    return _call(monthly.read, **filters.model_dump())
 
 
 @router.get("/coverage")

@@ -1,6 +1,7 @@
 """Read accepted posting evidence once per ledger event on an existing snapshot."""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import date
 from sqlite3 import Connection
@@ -57,17 +58,25 @@ def _invalid(entry: dict, currency: str) -> str:
     return ''
 
 
-def entries(conn: Connection, start: str, end: str, currency: str) -> list[dict]:
+def entries(conn: Connection, start: str, end: str, currency: str, *,
+            transaction_ids: set[int] | None = None) -> list[dict]:
     """Select by evidenced posting date, not provisional capture or clearing time.
 
     Pull all proofs for each selected transaction, including another month's
     conflicting date. Never join many proofs to many splits before aggregation.
     """
-    scope = """WITH selected AS (SELECT DISTINCT transaction_id FROM v_posting_sources
-                WHERE posted_on BETWEEN ? AND ?) """
-    params = start,end
+    if transaction_ids is None:
+        scope = """WITH selected AS (SELECT DISTINCT transaction_id FROM v_posting_sources
+                   WHERE posted_on BETWEEN ? AND ?) """
+        params = start, end
+    else:
+        if not transaction_ids:
+            return []
+        scope = """WITH selected AS (SELECT DISTINCT transaction_id FROM v_posting_sources
+                   WHERE transaction_id IN (SELECT value FROM json_each(?))) """
+        params = (json.dumps(sorted(transaction_ids)),)
     proofs = defaultdict(list)
-    for row in conn.execute(scope + f"""SELECT transaction_id,{_SOURCE_FIELDS} FROM v_posting_sources
+    for row in conn.execute(scope + f"""SELECT transaction_id,description,{_SOURCE_FIELDS} FROM v_posting_sources
             JOIN selected USING(transaction_id) ORDER BY transaction_id,source,source_id""", params):
         proofs[row['transaction_id']].append(dict(row))
     allocations = defaultdict(list)
@@ -79,7 +88,9 @@ def entries(conn: Connection, start: str, end: str, currency: str) -> list[dict]
     for row in conn.execute(scope + """SELECT t.id,t.posted_on ledger_date,t.description,t.counterparty,
             t.account_id,a.kind account_kind,a.name account_name,a.currency,t.source,t.source_document_id,
             t.amount_cents,t.flow_kind,f.semantic_status,m.kind movement,m.amount_cents movement_amount,
-            m.principal_cents,m.interest_cents
+            m.principal_cents,m.interest_cents,
+            (SELECT MAX(h.created_at) FROM intake_events h WHERE h.transaction_incarnation=i.incarnation) verified_at,
+            CASE WHEN lower(trim(t.notes)) IN ('one-off','recurring') THEN lower(trim(t.notes)) END frequency_note
         FROM selected d JOIN transactions t ON t.id=d.transaction_id JOIN accounts a ON a.id=t.account_id
         JOIN v_transaction_flow_status f ON f.transaction_id=t.id
         JOIN activity_subject_incarnations i ON i.transaction_id=t.id

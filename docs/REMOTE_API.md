@@ -113,6 +113,11 @@ at `GET /api/structured-imports`. Preview stores the original. `action=import`
 requests immediate confirmation of a clean new file. Keep the import ID from
 the redirect, then check the exact saved result. Use Upload for PDFs.
 
+For verified household totals, use `GET /api/finance/month?month=YYYY-MM`.
+Read [monthly report](MONTHLY_REPORT.md) for scope, paged contributors,
+balances and the keyed display-label commands. These live results do not
+replace a frozen period statement or include provisional Activity rows.
+
 After intake, use `GET /api/finance/coverage?month=YYYY-MM`. Verify
 `posting.sources` on transaction detail before any manual match or booking.
 [Reconciliation](VALIDATED_INTAKE.md) can already have recorded the posting.

@@ -1,0 +1,36 @@
+<p>As of {{ when(r.coverage.as_of) }}</p>
+<p>Household totals use posted activity in {{ r.currency }}. Cash change covers {{ scope or 'no accounts' }}.</p>
+{% for a in r.accounts %}
+<div class="month-item">
+  <strong>{{ a.name }}</strong> · {{ a.kind|capitalize }} · {{ account_owner(a.id) }}
+  {% if a.excluded %}<p>Outside household totals · {{ a.currency }} · {{ a.excluded|replace('_', ' ') }}</p>{% endif %}
+</div>
+{% endfor %}
+<h3>Sources</h3>
+{% for s in r.coverage.sources %}
+<div class="month-item">
+  <strong>{{ account_name(s.account_id) }}</strong> · {{ s.source|capitalize }} · {{ s.reason|replace('_', ' ') }}
+  {% if s.source == 'statement' %}
+    <p>Expected 1 · Received {{ s.document_count }}</p>
+    {% for d in s.documents %}{{ document(d.source_document_id) }} {{ d.period_start_on or 'Start unknown' }} to {{ d.period_end_on or 'end unknown' }}{% endfor %}
+  {% else %}
+    <p>Connection #{{ s.connection_id }}{% if s.observed_from %} · Seen {{ s.observed_from }} to {{ s.observed_through }}{% endif %}</p>
+    {% if s.attempt_outcome %}<p>Last attempt: {{ s.attempt_outcome|replace('_', ' ') }} {{ when(s.attempted_at) }}</p>{% endif %}
+    {% if s.retry_at %}<p>Next retry: {{ when(s.retry_at) }}</p>{% endif %}
+  {% endif %}
+  {% if s.last_success_at %}<p>Last success: {{ when(s.last_success_at) }}{% if s.restored %} · Restored{% endif %}</p>{% endif %}
+  {% if s.action_href and s.blocking %}
+    {% if s.status == 'mapping_needed' %}<p>Which account receives these entries? They aren’t included yet.</p>{% endif %}
+    <a class="fn-link-finn" href="{{ s.action_href }}">{{ 'Choose account' if s.status == 'mapping_needed' else 'Restore bank access' }}</a>
+  {% endif %}
+</div>
+{% else %}<p>No expected statements or bank history available.</p>{% endfor %}
+{% if r.last_verified_at %}<p>Last verified entry: {{ when(r.last_verified_at) }}</p>{% endif %}
+{% for g in r.coverage.groups if g.reason != 'broad_purchase' %}
+<details class="fn-disclosure month-item">
+  <summary><span>{{ g.reason|replace('_', ' ')|capitalize }} · {{ g.count }} {{ 'row' if g.count == 1 else 'rows' }} · {{ 'Included' if g.included else 'Excluded' }}{% if g.known_count %} · {{ exact_money(g.amount_cents, g.currency) }} known{% endif %}</span></summary>
+  {% for item in r.coverage.rows if item.reason == g.reason and item.currency == g.currency and item.included == g.included and item.blocking == g.blocking %}
+  <p>{{ item.posted_on or 'Date unknown' }} · {{ account_name(item.account_id) }} · {{ item.source|capitalize }} #{{ item.source_id }} · {{ exact_money(item.amount_cents, item.currency) }}</p>
+  {% endfor %}
+</details>
+{% endfor %}

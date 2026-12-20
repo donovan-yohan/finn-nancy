@@ -34,6 +34,7 @@ currency, inclusive dates and `as_of` first. On the coverage response:
   No link is deleted or silently reassigned.
 - `groups` summarizes the same rows by reason, currency, inclusion and impact.
   `amount_cents` sums known amounts only; check `known_count` against `count`.
+  The [monthly report](MONTHLY_REPORT.md) includes these diagnostics.
   Do not add these subtotals to a report. `complete=false` does not mean zero.
 
 On transaction detail, compare `posting.sources` with the expected account,

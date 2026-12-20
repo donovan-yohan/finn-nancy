@@ -1,0 +1,76 @@
+{% macro line(label, value) -%}
+<div class="month-line"><span>{{ label }}</span>{{ money(value) }}</div>
+{%- endmacro %}
+{% macro balance(a, combined=false) -%}
+  {{ line('Opening · ' ~ cash.opening_as_of, a.opening_cents) }}
+  {% if combined %}
+    {{ figure('cash_in') }}{{ figure('cash_out') }}
+    {{ figure('cash_change', '', true) }}
+    {% if f.adjustments.count %}{{ figure('adjustments') }}{% endif %}
+  {% else %}
+    {{ figure('cash_in_' ~ a.account_id, 'Posted in') }}{{ figure('cash_out_' ~ a.account_id, 'Posted out') }}
+    {% if f['adjustments_' ~ a.account_id].count %}{{ figure('adjustments_' ~ a.account_id, 'Adjustments') }}{% endif %}
+    {{ figure('cash_' ~ a.account_id, 'Cash change', true) }}
+  {% endif %}
+  {{ line('Calculated close', a.computed_close_cents) }}
+  {{ line('Statement · ' ~ cash.closing_as_of, a.evidenced_close_cents) }}
+  {{ line('Statement less calculated', a.residual_cents) }}
+  {% if not combined %}
+    {% for proof in (a.opening, a.closing) %}
+    <p>{{ 'Opening' if loop.first else 'Closing' }}: {{ proof.reason|replace('_', ' ') }}
+      {% if proof.asof_date %} · {{ proof.asof_date }}{% endif %}
+      {{ document(proof.source_document_id) }}</p>
+    {% endfor %}
+  {% endif %}
+{%- endmacro %}
+<details class="fn-disclosure month-section" id="balances"{% if show_balances %} open{% endif %}>
+  <summary>Cash by account{% if cash.accounts %} · {{ 'Cash reconciled' if cash.reconciled else 'Not reconciled' }}{% endif %}</summary>
+  {% if cash.eligible_account_ids %}
+  <form action="/month#balances" method="get">
+    <input type="hidden" name="month" value="{{ r.month }}">
+    <fieldset>
+      <legend>Include in cash change</legend>
+      <div class="fn-actions">
+      {% for id in cash.eligible_account_ids %}
+      <label class="month-choice"><input type="checkbox" name="cash_id" value="{{ id }}"{% if id in cash.account_ids %} checked{% endif %}> {{ account_name(id) }}</label>
+      {% endfor %}
+      <button type="submit" name="show" value="balances" class="btn btn-outline-secondary">Apply</button>
+      </div>
+    </fieldset>
+    <p class="fn-muted">Select at least one account. Household totals stay the same.</p>
+  </form>
+  {% endif %}
+  {% if cash.accounts %}
+  <div class="month-columns">
+    {% if cash.accounts|length > 1 %}
+    <section>
+      <h2>Combined balances</h2>
+      {{ balance(cash.totals, true) }}
+      {% if f.eliminated.count %}
+      <h3>Transfers within these accounts</h3>
+      {{ figure('gross_in') }}{{ figure('gross_out') }}
+      <p>Removed {{ money(cash.totals.eliminated_in_cents) }} from both sides.</p>
+      {{ figure('eliminated', 'Matched transfers, net') }}
+      {% endif %}
+    </section>
+    {% endif %}
+    {% for a in cash.accounts %}
+    <section>
+      <h2>{{ a.name }}</h2>
+      <p>{{ 'Reconciled' if a.reconciled else 'Not reconciled' }} · {{ account_owner(a.account_id) }}</p>
+      {{ balance(a) }}
+    </section>
+    {% endfor %}
+  </div>
+  {% else %}<p>No eligible chequing or savings accounts.</p>{% endif %}
+  {% if cash.excluded_accounts %}
+  <details class="fn-disclosure">
+    <summary>Outside cash change</summary>
+    {% for a in cash.excluded_accounts %}
+      {% set key = 'outside_' ~ a.account_id %}
+      {% set label = account_name(a.account_id) ~ ' · ' ~ a.currency ~ ' · ' ~ (a.reason|replace('_', ' ')) %}
+      {% if key in f %}{{ figure(key, label, true) }}{% else %}<p>{{ label }}</p>{% endif %}
+    {% endfor %}
+  </details>
+  {% endif %}
+</details>

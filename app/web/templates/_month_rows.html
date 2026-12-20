@@ -1,0 +1,68 @@
+<section id="contributors" tabindex="-1" aria-labelledby="contributor-title">
+  {% set metric = f[r.metric] %}
+  <div class="fn-section-head">
+    <h2 id="contributor-title">{{ metric.label }}{% if metric.cents is not none %} · {{ money(metric.cents) }}{% endif %}</h2>
+    {% if r.metric != 'posted' %}<a class="fn-link-finn" href="{{ link('posted') }}">All posted activity</a>{% endif %}
+  </div>
+  {% if r.total %}<p class="fn-muted">{{ r.total }} {{ 'entry' if r.total == 1 else 'entries' }}{% if r.metric != 'posted' %} · Amounts show each entry’s share of this figure.{% endif %}</p>{% endif %}
+  {% for row in r.rows %}
+  <details class="fn-disclosure month-entry" data-month-row="{{ row.id }}">
+    <summary>
+      <span>
+        {% set label = row.counterparty or row.description %}
+        {% if row.meaning in ('reimbursement', 'refund', 'reversal', 'card_payment', 'internal_transfer', 'debt_payment') and label == row.description %}{% set label = none %}{% endif %}
+        <strong>{{ row.display_merchant or label or row.meaning|replace('_', ' ')|capitalize }}</strong>
+        <span class="month-sub fn-muted">{{ row.posted_on }} · {{ row.account_name }}</span>
+      </span>
+      {{ money(row.contribution_cents, true) }}
+    </summary>
+    <div class="month-columns month-entry-body">
+      <section>
+        {% if row.meaning in ('reimbursement', 'refund', 'reversal') and row.budget_cents > 0 %}
+        <h3>Received {{ money(row.amount_cents) }} · Reduced spending by {{ money(row.budget_cents) }}</h3>
+        {% else %}
+        <h3>{{ row.meaning|replace('_', ' ')|capitalize }} · {{ money(row.amount_cents, true) }}</h3>
+        {% endif %}
+        <p>{{ row.account_name }} · {{ account_owner(row.account_id) }}</p>
+        {% if row.card and row.card.conflict %}<p>Conflicting card details. Cardholder unknown.</p>
+        {% elif row.card and row.card.last4 %}<p>Card ••{{ row.card.last4 }} · {{ row.card.name or 'Cardholder unknown' }}{% if row.card.role %} · {{ row.card.role }}{% endif %}</p>{% endif %}
+        {% if row.meaning == 'purchase' %}<p>{{ 'Frequency unknown' if row.frequency == 'unknown' else row.frequency|capitalize }}</p>{% endif %}
+        {% for split in row.splits %}
+        <p>Split #{{ split.id }} · {{ split.display_category or split.category or 'Uncategorized' }} · {{ money(split.amount_cents, true) }}</p>
+        {% endfor %}
+        {% if row.metadata_event_id %}<p>Agent labels · Change #{{ row.metadata_event_id }}</p>{% endif %}
+        {% if r.metric != 'posted' %}
+        <h3>Counted here</h3>
+        {% for p in row.parts %}
+        <p>{{ p.component|replace('_', ' ')|capitalize }}{% if p.category %} · {{ p.category }}{% endif %}{% if p.split_id %} · Split #{{ p.split_id }}{% endif %}{% for split_id in p.split_ids %} · Split #{{ split_id }}{% endfor %}{% if p.original_split_id %} · Original split #{{ p.original_split_id }}{% endif %} · {{ money(p.cents, true) }}</p>
+        {% endfor %}
+        {% endif %}
+        {% if row.cash.eliminated_cents %}<p>Transfer within these accounts. Neither side counts in combined cash movement.</p>{% endif %}
+        {% if row.cash.missing_relationship %}<p>Other side not verified.</p>{% endif %}
+        {% for edge in row.relationships %}
+        <p>{{ edge.relationship_kind|replace('_',' ')|capitalize }} · {% if edge.status == 'disputed' %}Conflicting evidence{% elif edge.peer %}#{{ edge.peer.id }} · {{ edge.peer.account_name }} · {{ edge.peer.posted_on }} · {{ money(edge.peer.amount_cents, true) }}{% else %}Related entry not verified{% endif %}</p>
+        {% endfor %}
+      </section>
+      <section>
+        <h3>Source details</h3>
+        {% if row.id > 0 %}<p>Transaction #{{ row.id }}</p>{% endif %}
+        {% if row.source_changed %}<p>Source changed. Showing the last verified entry.</p>{% endif %}
+        {% for p in row.sources %}
+        <p>{{ p.source|capitalize }} #{{ p.source_id }} · {{ p.posted_on }} · {{ exact_money(p.amount_cents, p.currency) }}<br>{{ p.description }}</p>
+        {% endfor %}
+        <div class="fn-actions">
+          {% for d in row.originals %}
+          {% if d.original_href %}<a class="fn-link-finn" href="{{ d.original_href }}">{{ d.kind|capitalize }} #{{ d.id }}</a>
+          {% else %}{{ d.kind|capitalize }} #{{ d.id }} · Original unavailable{% endif %}
+          {% endfor %}
+        </div>
+      </section>
+    </div>
+  </details>
+  {% else %}<p>{{ 'No entries for this figure.' if r.coverage.complete else 'No verified entries to show yet.' }}</p>{% endfor %}
+  <nav class="fn-actions" aria-label="Report pages">
+    {% if r.page > 1 %}<a class="fn-link-finn" href="{{ link(r.metric, r.page - 1) }}">Previous</a>{% endif %}
+    {% if r.next_page %}<a class="fn-link-finn" href="{{ link(r.metric, r.next_page) }}">Next</a>{% endif %}
+    <a class="fn-link-finn" href="#home-month">Back to totals</a>
+  </nav>
+</section>

@@ -4,24 +4,7 @@
 {% block title %}Home · Finn Nancy{% endblock %}
 {% block content %}
 {% call page_header('Home') %}
-  {% if months %}
-  <form class="home-month" action="/" method="get">
-    <div class="fn-actions">
-      <div class="fn-field fn-actions">
-        <label class="form-label mb-0" for="home-month">Period</label>
-        <select class="form-select w-auto mw-100" id="home-month" name="month" autocomplete="off">
-          {% if selected_month not in months %}<option value="{{ selected_month }}" selected>{{ selected_month }}</option>{% endif %}
-          {% for month in months %}<option value="{{ month }}"{% if month == selected_month %} selected{% endif %}>{{ month }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="fn-feedback-slot">
-        <span class="btn btn-outline-secondary" aria-hidden="true">View</span>
-        <button class="btn btn-outline-secondary" type="submit">View</button>
-      </div>
-    </div>
-    {% if spending.mode == "confirmed" %}<input type="hidden" name="mode" value="confirmed">{% endif %}
-  </form>
-  {% endif %}
+  {% include "_month_picker.html" %}
 {% endcall %}
 
 <div class="home-workspace">
@@ -49,6 +32,7 @@
     <a class="spending-number fn-money" data-spending-cents="{{ spending.spending_cents }}"
        href="/activity?month={{ selected_month }}&amp;mode={{ spending.mode }}&amp;contributors=1">{{ exact_money(spending.spending_cents, spending.currency) }}</a>
     <p class="fn-muted">{{ 'Confirmed activity' if spending.mode == 'confirmed' else 'Provisional spending' }} · {{ selected_month }}</p>
+    <a class="fn-link-finn" href="/month?month={{ selected_month }}">View monthly report</a>
   </section>
   {% set pending = pending_action_count() %}
   {% if review_count or pending %}
@@ -116,48 +100,5 @@
 {% block scripts %}
 {{ super() }}
 {% if home_state in ('fresh', 'resume') %}<script src="/static/setup.js?v=7933db02393f"></script>{% endif %}
-{% if months %}
-<script>
-(() => {
-  const month = document.getElementById('home-month');
-  const form = month.form;
-  if (!form.requestSubmit) return;
-  const view = form.querySelector('button');
-  const displayed = month.querySelector('option[selected]').value;
-  // Some native selects emit change on each closed-picker arrow or typeahead.
-  // Leave those previews on the page; Enter or View confirms the month.
-  let browsing = false;
-  form.addEventListener('keydown', event => {
-    // Holding Enter on the picker or View is one activation, even on a slow GET.
-    if (event.key === 'Enter' && event.repeat) {
-      event.preventDefault();
-      return;
-    }
-    if (event.target !== month) return;
-    browsing = /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(event.key) ||
-      (event.key.length === 1 && event.key !== ' ');
-    // An open menu owns Enter: its highlighted option isn't committed yet.
-    if (event.key === 'Enter' && !view.hidden && month.value !== displayed &&
-        CSS.supports('selector(select:open)') && !month.matches(':open')) {
-      event.preventDefault();
-      form.requestSubmit();
-    }
-  });
-  month.addEventListener('keyup', () => { browsing = false; });
-  month.addEventListener('pointerdown', () => { browsing = false; });
-  month.addEventListener('change', () => {
-    // A submit can be canceled or stopped without replacing this document.
-    // Keep View usable until the server-rendered totals match the selection.
-    if (view.hidden !== (month.value === displayed)) {
-      fnMotion.change(view.parentElement, () => { view.hidden = month.value === displayed; });
-    }
-    if (month.value !== displayed && !browsing) form.requestSubmit();
-  });
-  // A restored history entry shows its server-rendered month, not the departed choice.
-  window.addEventListener('pageshow', () => { form.reset(); view.hidden = true; browsing = false; });
-  form.action = '/#home-month';
-  view.hidden = true;
-})();
-</script>
-{% endif %}
+{% include "_month_picker_script.html" %}
 {% endblock %}
