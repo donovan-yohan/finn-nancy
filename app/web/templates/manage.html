@@ -3,7 +3,7 @@
 {% block title %}Manage · Finn Nancy{% endblock %}
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/manage.css{{ asset_version }}">{% endblock %}
 {% block scripts %}
-{% if card_error or (can_edit_cards and card_holders and not edit_card) %}<script src="/static/cardholder-name.js{{ asset_version }}"></script>{% endif %}
+{% if card_error or (can_edit_cards and card_holders) %}<script src="/static/cardholder-name.js{{ asset_version }}"></script>{% endif %}
 {% endblock %}
 
 {% macro card_name_form(card, scope) %}
@@ -18,7 +18,7 @@
   {% endcall %}
   <div class="fn-actions">
     <button class="btn btn-outline-secondary" type="submit">Save<span class="visually-hidden"> name for card ending {{ card.card_last4 }} ({{ scope }})</span></button>
-    <a class="btn btn-link" href="/manage?section=cardholders#cardholder-{{ card.id }}">Cancel</a>
+    <a class="btn btn-link" href="/manage?section=cardholders#cardholder-{{ card.id }}-name">Cancel</a>
   </div>
 </form>
 {% endmacro %}
@@ -247,7 +247,7 @@
             {% if edit_card == card.id %}
             {{ card_name_form(card, scope) }}
             {% elif can_edit_cards and not edit_card and existing_card != card.id %}
-            <a class="fn-edit-value manage-name-link" href="/manage?section=cardholders&amp;edit_card={{ card.id }}#cardholder-{{ card.id }}">
+            <a id="cardholder-{{ card.id }}-name" class="fn-edit-value manage-name-link" href="/manage?section=cardholders&amp;edit_card={{ card.id }}#cardholder-{{ card.id }}">
               <span class="fn-edit-text" data-card-name>{{ name }}</span>
               <span class="visually-hidden">{{ 'Edit' if card.is_named else 'Add' }} name for ••{{ card.card_last4 }} ({{ scope }})</span>
             </a>

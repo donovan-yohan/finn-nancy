@@ -171,7 +171,7 @@ class HouseholdTemplateTests(unittest.TestCase):
                        'needs_name': True, 'consented': True}]})
         self.assertIn('Name required', html)
         self.assertIn('data-member-id="7"', html)
-        self.assertIn('aria-expanded="true"', html)
+        self.assertIn('data-disclosure-key="name-7" open', html)
         form = html.split('data-form="member-rename"', 1)[1].split('</form>', 1)[0]
         self.assertNotIn('hidden', form.split('>', 1)[0])
         self.assertIn('id="member-name-7" name="name" value=""', form)
@@ -180,19 +180,19 @@ class HouseholdTemplateTests(unittest.TestCase):
 
     def test_member_heading_is_the_only_name_action_and_uses_the_local_form(self):
         html = render(overview={'members': [{'id': 7, 'name': 'Éloïse <&>', 'needs_name': False}]})
-        title = html.split('id="member-7-title"', 1)[1].split('</h2>', 1)[0]
-        self.assertIn('type="button"', title)
-        self.assertIn('class="fn-edit-value"', title)
+        detail = html.split('data-disclosure-key="name-7">', 1)[1].split('</details>', 1)[0]
+        title = detail.split('</summary>', 1)[0]
         self.assertIn('aria-label="Edit name for Éloïse &lt;&amp;&gt;"', title)
-        self.assertIn('aria-expanded="false"', title)
-        self.assertIn('<span class="fn-edit-text">Éloïse &lt;&amp;&gt;</span>', title)
+        self.assertIn('id="member-7-title"', title)
+        self.assertIn('>Éloïse &lt;&amp;&gt;</h2>', title)
         self.assertNotIn('<summary>Edit name', html)
         self.assertEqual(html.count('data-form="member-rename"'), 1)
         form = html.split('data-form="member-rename"', 1)[1].split('</form>', 1)[0]
         self.assertIn('data-draft-key="member-7"', form)
         self.assertIn('method="post" action="/connections/data/member/7"', form)
-        self.assertIn('hidden', form.split('>', 1)[0])
-        self.assertIn('data-save disabled', form)
+        self.assertNotIn('hidden', form.split('>', 1)[0])
+        self.assertIn('type="submit"', detail)
+        self.assertNotIn('disabled', form)
         self.assertIn('type="reset"', form)
 
     def test_two_member_account_editor_uses_explicit_choices_and_escaped_data(self):
@@ -263,14 +263,13 @@ class HouseholdTemplateTests(unittest.TestCase):
                        'consented': True, 'is_active': False}], 'network_allowed': True})
         self.assertNotIn('data-action="link"', html)
         self.assertIn('data-form="member-rename"', html)
-        self.assertIn('data-action="edit-name"', html)
-        self.assertIn('aria-expanded="true"', html)
+        self.assertIn('data-disclosure-key="name-9" open', html)
         html = render(overview={'members': [], 'network_allowed': True,
                       'connections': [{'id': 88, 'member_id': 9, 'member_name': 'Synthetic corrected',
                                        'state': 'active', 'accounts': []}]})
         self.assertIn('Connection 1 · Synthetic corrected', html)
         self.assertIn('Inactive member', html)
-        self.assertNotIn('data-action="edit-name"', html)
+        self.assertNotIn('data-disclosure-key="name-', html)
         self.assertNotIn('data-form="member-rename"', html)
         self.assertNotIn('data-action="link"', html)
         self.assertNotIn('data-action="accounts"', html)
@@ -318,7 +317,7 @@ class HouseholdTemplateTests(unittest.TestCase):
         self.assertIn('Synthetic Avery', html)
         self.assertIn('Name required', html)
         self.assertNotIn('Sample A', html)
-        self.assertNotIn('data-action="edit-name"', html)
+        self.assertNotIn('data-disclosure-key="name-', html)
         self.assertNotIn('data-form="member-rename"', html)
         parser = Controls()
         parser.feed(html)

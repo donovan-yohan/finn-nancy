@@ -571,6 +571,17 @@ def test_native_card_editor_preserves_exact_legacy_line_breaks(client, app_env, 
             assert tab.evaluate("!!document.querySelector('#cardholders [role=alert]')") is stale
             assert inspect(client)['cardholders'][0]['display_name'] == ('Al\r\nBo' if stale else replacement)
 
+        # Check name and bookmarked editor links open this same native GET.
+        tab.call('Emulation.setScriptExecutionDisabled', value=False)
+        tab.call('Page.navigate', url=origin + editor)
+        tab.until(f"document.readyState === 'complete' && !!{form}")
+        tab.click(f'{form}.elements.display_name')
+        tab.call('Input.insertText', text='Discard me')
+        tab.key('Escape', 'Escape', 27)
+        tab.until("!location.search.includes('edit_card=') && "
+                  f"document.activeElement?.matches('#cardholder-{card['id']} a.manage-name-link')")
+        assert inspect(client)['cardholders'][0]['display_name'] == 'Al\r\nBo'
+
 
 def test_single_tap_edits_cardholder_name_in_place(client, app_env, tmp_path, monkeypatch):
     from threading import Event

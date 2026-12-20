@@ -99,6 +99,7 @@ async function main(){
    }
    await schedules.viewport(320);
    await c.call('Emulation.setTouchEmulationEnabled',{enabled:true});
+   assert.equal(await c.eval(`document.querySelector('${trigger(b)}').getAttribute('aria-label')`),'Edit name for '+b.name);
    await tap(`#member-${b.id}-title`,'member-before-tap');
    assert.deepEqual(await c.eval(`[document.activeElement.id,document.activeElement.selectionStart,document.activeElement.selectionEnd]`),
     [`member-name-${b.id}`,0,b.name.length],'one tap on the displayed name selects its whole field');
@@ -142,7 +143,7 @@ async function main(){
    assert.deepEqual(await c.eval('[document.activeElement.id,document.activeElement.value]'),[`member-name-${a.id}`,renamedB.name]);
    assert.deepEqual((await manifest()).people,[a,renamedB]);
    await capture('member-duplicate');
-   const renamedA={...a,name:'Generated Arlo'};
+   const renamedA={...a,name:'Generated Ann'};
    await click(trigger(a));await type(renamedA.name);
    await press('Tab',9);
    await fetch(base+'/__banking_fixture/failure/hold_read',{method:'POST'});
@@ -172,13 +173,43 @@ async function main(){
      return (await fetch('/connections/data/member/${a.id}', {method:'POST',
       headers:{'Content-Type':'application/json','X-Banking-CSRF':csrf},body:JSON.stringify({name:${JSON.stringify(renamedA.name)}})})).ok;
     })()`));
+   }finally{await fetch(base+'/__banking_fixture/failure/release_read',{method:'POST'});}
+   await settled();
+   assert.match(await c.eval(`document.querySelector('#member-${a.id}-feedback').innerText`),/changed again/);
+   assert.deepEqual((await manifest()).people,[renamedA,renamedB]);
+
+   // Lose the next acknowledgement after the real commit. Both the first
+   // read-only response and Check current state must retain B's draft.
+   await c.eval(`(() => {
+    const send=window.fetch;
+    window.fetch=async (url,options)=>{
+     const response=await send(url,options);
+     if(url==='/connections/data/member/${a.id}' && options?.method==='POST'){
+      window.fetch=send;
+      if(response.ok)throw new Error('Lost response');
+     }
+     return response;
+    };
+   })()`);
+   await click(trigger(a));await type('Generated Arlo');
+   await fetch(base+'/__banking_fixture/failure/hold_read',{method:'POST'});
+   try{
+    await click(editor(a)+' [data-save]');
+    assert.equal((await heldRead()).people.find(person=>person.id===a.id).name,'Generated Arlo');
     await fetch(base+'/__banking_fixture/setup/read_only',{method:'POST'});
    }finally{await fetch(base+'/__banking_fixture/failure/release_read',{method:'POST'});}
    await settled();
-   assert.equal(await c.eval(`document.querySelectorAll('[data-form=member-rename], [data-action=edit-name]').length`),0);
-   assert.ok(await c.eval(`document.querySelector('[data-member="${b.id}"]').innerText.includes(${JSON.stringify(unsaved)})`));
-   assert.match(await c.eval(`document.querySelector('#member-${a.id}-feedback').innerText`),/changed again/);
-   assert.deepEqual((await manifest()).people,[renamedA,renamedB]);
+   async function retainedName(){
+    assert.equal(await c.eval(`document.querySelectorAll('[data-form=member-rename], [data-action=edit-name]').length`),0);
+    assert.ok(await c.eval(`document.querySelector('[data-member="${b.id}"]').innerText.includes(${JSON.stringify(unsaved)})`));
+   }
+   await retainedName();
+   const writeCount=writes.length;
+   await click('[data-action="refresh"]');
+   await c.until(`document.querySelector('[data-refresh-panel]').hidden`);
+   await settled();await retainedName();
+   assert.equal(writes.length,writeCount,'checking the saved name must not replay it');
+   assert.deepEqual((await manifest()).people,[{...a,name:'Generated Arlo'},renamedB]);
    const refused=httpErrors.filter(e=>e.url.includes('/connections/data/'));
    assert.deepEqual(refused.map(e=>[e.status,e.url]),[[409,base+'/connections/data/member/'+a.id]]);
    return refused[0];

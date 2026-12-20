@@ -94,6 +94,7 @@
     const change = win.fnMotion?.change || ((region, mutate) => mutate());
     let csrf = null;
     let capture = null;
+    const readOnlyDrafts = new Map();
     let context = null;
     let outcome = null;
     let activeLink = null;
@@ -143,6 +144,32 @@
       if (data.form === 'auto-sync') return [data.memberId, data.revision, data.consentId,
         data.accessRevision, data.canEdit, data.canEnable, form.elements.enabled.disabled].join(':');
     }
+    // Readback replaces markup, not the controller in an open tab. Keep a
+    // usable disclosure on the wire and enhance both heading layouts here.
+    function enableName(form) {
+      const detail = form.closest('details');
+      const title = doc.getElementById(form.dataset.draftKey + '-title');
+      if (form.elements.name.disabled) {
+        detail.replaceWith(title);
+        return;
+      }
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'fn-edit-value';
+      button.id = 'edit-' + form.dataset.draftKey;
+      button.dataset.action = 'edit-name';
+      form.id = 'member-editor-' + form.dataset.memberId;
+      button.setAttribute('aria-controls', form.id);
+      button.setAttribute('aria-label', detail.querySelector('summary').getAttribute('aria-label') || 'Edit name for ' + title.textContent);
+      title.setAttribute('aria-label', title.textContent);
+      const name = doc.createElement('span');
+      name.className = 'fn-edit-text';
+      name.textContent = title.textContent;
+      button.append(name);
+      title.replaceChildren(button);
+      detail.replaceWith(title, form);
+      setNameOpen(form, detail.open);
+    }
     function initialize() {
       for (const time of all('time[datetime]')) {
         const date = new Date(time.dateTime);
@@ -159,6 +186,7 @@
         select.after(label);
       }
       for (const form of all('form[data-form]')) {
+        if (form.dataset.form === 'member-rename') enableName(form);
         baselines.set(form, values(form));
         if (form.dataset.revision !== undefined) form.dataset.baselineRevision = form.dataset.revision;
         updateForm(form);
@@ -180,7 +208,7 @@
     function updateForm(form) {
       if (form.dataset.form === 'member-rename') {
         const input = form.elements.name;
-        form.querySelector('[data-save]').disabled = input.disabled || !input.value.trim() || input.value === baselines.get(form).name;
+        form.querySelector('[type=submit]').disabled = input.disabled || !input.value.trim() || input.value === baselines.get(form).name;
         return;
       }
       if (!['binding','auto-sync'].includes(form.dataset.form)) return;
@@ -237,11 +265,13 @@
       }
     }
     function snapshot() {
+      const drafts = all('form[data-draft-key]').filter(form => !same(values(form), baselines.get(form)))
+        .map(form => ({key:form.dataset.draftKey, revision:form.dataset.revision, fence:scheduleFence(form), values:values(form)}));
+      const editing = all('[data-form="member-rename"]:not([hidden])').map(form => form.dataset.draftKey);
       return {
-        drafts:all('form[data-draft-key]').filter(form => !same(values(form), baselines.get(form)))
-          .map(form => ({key:form.dataset.draftKey, revision:form.dataset.revision, fence:scheduleFence(form), values:values(form)})),
+        drafts:[...drafts, ...readOnlyDrafts.values()],
         disclosures:all('details[data-disclosure-key]').map(el => [el.dataset.disclosureKey, el.open]),
-        openNames:new Set(all('[data-form="member-rename"]:not([hidden])').map(form => form.dataset.draftKey)),
+        openNames:new Set([...editing, ...readOnlyDrafts.keys()]),
         focus:rememberFocus()
       };
     }
@@ -321,6 +351,7 @@
       root.dataset.readOnly = next.dataset.readOnly;
       root.dataset.networkAllowed = next.dataset.networkAllowed;
       initialize();
+      readOnlyDrafts.clear();
       for (const draft of retainedDrafts(capture?.drafts || [], outcome?.clearDraft)) {
         const form = all('form[data-draft-key]').find(el => el.dataset.draftKey === draft.key);
         if (!form) {
@@ -328,6 +359,7 @@
           // with its owner without restoring any write controls.
           const member = findScope(draft.key);
           if (member?.hasAttribute('data-member') && capture.openNames.has(draft.key)) {
+            readOnlyDrafts.set(draft.key, draft);
             const note = doc.createElement('p');
             note.className = 'fn-feedback';
             note.textContent = 'Unsaved name: ' + draft.values.name;

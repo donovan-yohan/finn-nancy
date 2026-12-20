@@ -112,20 +112,16 @@
 {% for pending in pending_links %}{% if (pending.member_id is defined and pending.member_id == m.id) or (pending.member_id is not defined and pending.member_name == m.name) %}{% set pending_state.any = true %}{% if pending.state != 'pending' %}{% set pending_state.uncertain = true %}{% endif %}{% endif %}{% endfor %}
 <section class="fn-section household-member" data-member="{{ m.id }}" data-member-active="{{ 'true' if member_active else 'false' }}" data-link-allowed="{{ 'true' if member_active and not m.needs_name and m.consented and overview.network_allowed and not overview.read_only else 'false' }}" data-member-name="{{ member_label }}" data-scope="member-{{ m.id }}" aria-labelledby="member-{{ m.id }}-title">
   <div class="fn-stack household-person">
-    <h2 id="member-{{ m.id }}-title" tabindex="-1" aria-label="{{ member_label }}">
-      {% if can_rename %}
-      <button type="button" class="fn-edit-value" id="edit-member-{{ m.id }}" data-action="edit-name"
-              aria-controls="member-editor-{{ m.id }}" aria-expanded="{{ 'true' if m.needs_name else 'false' }}"
-              aria-label="{{ 'Name required: edit name for member ' ~ m.id if m.needs_name else 'Edit name for ' ~ member_label }}"><span class="fn-edit-text">{{ member_label }}</span></button>
-      {% else %}{{ member_label }}{% endif %}
-    </h2>
     {% if can_rename %}
-    <form class="fn-editor" id="member-editor-{{ m.id }}" data-form="member-rename" data-member-id="{{ m.id }}" data-draft-key="member-{{ m.id }}"
-          method="post" action="/connections/data/member/{{ m.id }}"{% if not m.needs_name %} hidden{% endif %}>
-      {{ ui.name_field('member-name-' ~ m.id, '' if m.needs_name else m.name, help='Keeps this member’s existing accounts and connections.') }}
-      <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit" data-save disabled>Save name</button><button class="btn btn-outline-secondary" type="reset">Cancel</button></div>
-    </form>
-    {% endif %}
+    <details data-disclosure-key="name-{{ m.id }}"{% if m.needs_name %} open{% endif %}>
+      <summary aria-label="{{ 'Name required: edit name for member ' ~ m.id if m.needs_name else 'Edit name for ' ~ member_label }}"><h2 id="member-{{ m.id }}-title" tabindex="-1">{{ member_label }}</h2></summary>
+      <form class="fn-editor" data-form="member-rename" data-member-id="{{ m.id }}" data-draft-key="member-{{ m.id }}"
+            method="post" action="/connections/data/member/{{ m.id }}">
+        {{ ui.name_field('member-name-' ~ m.id, '' if m.needs_name else m.name, help='Keeps this member’s existing accounts and connections.') }}
+        <div class="fn-actions"><button class="btn btn-outline-secondary" type="submit" data-save>Save name</button><button class="btn btn-outline-secondary" type="reset">Cancel</button></div>
+      </form>
+    </details>
+    {% else %}<h2 id="member-{{ m.id }}-title" tabindex="-1">{{ member_label }}</h2>{% endif %}
   </div>
   {% if not member_active %}<p class="fn-muted">Inactive member · Existing connections retained.</p>{% endif %}
   {{ ui.feedback('member-' ~ m.id ~ '-feedback') }}
