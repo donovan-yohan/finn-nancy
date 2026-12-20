@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import base64
+import time
 from datetime import date
 
 from ..actions.category_state import category_state, state_digest
@@ -11,6 +12,9 @@ from ..banking.evidence import project_category
 from ..config import get_settings
 from ..db import engine, repo_actions, repo_close
 from ..accounting.contract import FlowKind
+from ..reconcile.intake_links import disputed_pairs
+from ..reporting.intake_coverage import coverage
+from ..reporting.posted import posting_detail
 from .finance_schemas import SQLITE_MAX_ID
 
 ACTOR = "agent:namako"
@@ -127,6 +131,13 @@ def _editor(conn, txn: dict, splits: list[dict]) -> dict:
     return {"href": f"/txn/{txn['id']}/edit?txn_pin={pin}", "fields": fields, "blocked_by": None}
 
 
+def intake_coverage(month: str) -> dict:
+    settings = get_settings()
+    with engine.read_conn(settings.db_path) as conn:
+        conn.execute('BEGIN')
+        return coverage(conn, month, settings.home_currency, now=int(time.time()))
+
+
 def transaction_detail(transaction_id: int, *, include_editor: bool = False) -> dict:
     _validate_id(transaction_id)
     with engine.read_conn(get_settings().db_path) as conn:
@@ -139,8 +150,17 @@ def transaction_detail(transaction_id: int, *, include_editor: bool = False) -> 
             "SELECT * FROM v_expense_resolution_status WHERE transaction_id=? ORDER BY transaction_split_id",
             (transaction_id,),
         )]
+        posting = posting_detail(conn, transaction_id)
+        if flow['flow_kind'] in ('internal_transfer', 'card_payment') and posting['relationships']:
+            disputed = disputed_pairs(conn, get_settings().home_currency).get(transaction_id)
+            for edge in posting['relationships']:
+                if edge['id'] == disputed:
+                    edge.update(recorded_status=edge['status'], status='disputed')
+                    flow.update(semantic_status='missing_relationship', report_eligible=0,
+                                semantic_reason='Current evidence no longer proves a unique counterpart')
         editor = {"edit": _editor(conn, state["transaction"], state["splits"])} if include_editor else {}
         return {**state["transaction"], **editor, "currency": state["account"]["currency"],
+                "posting": posting,
                 "splits": state["splits"], "evidence": {
                     **{k: v for k, v in state.items() if k not in {"transaction", "account", "splits", "bank_source_state"}},
                     "bank_source_state": [project_category(dict(row)) for row in state["bank_source_state"]],

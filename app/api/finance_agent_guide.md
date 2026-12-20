@@ -18,7 +18,7 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 
 Run `fn api GET /api/help` or the same keyed HTTP request **from the chosen
 client**, with redirects off. Expect 200, `caller=api` (HTTP `X-FN-Caller: api`),
-guide version 13 and `workflows.setup`. This tests access without reading the
+guide version 14 and `workflows.setup`. This tests access without reading the
 ledger. It does not verify another client, identify a person, grant consent,
 or prove setup is complete. If disabled (503), ask the operator to provision
 access. On 401, have the operator check that client's private configuration.
@@ -135,12 +135,21 @@ the current state before deciding whether a new request is appropriate.
 
 ## Daily routine
 
+Start with `GET /api/finance/coverage?month=YYYY-MM`. Finn Nancy reconciles
+eligible posted rows even when you are offline. Separate missing sources from
+held rows. Read the exact transaction’s `posting.sources`, `history`, `movement`
+and `relationships` before acting. A later change can leave the accepted version
+in place with `is_current=false`. Do not count both. `broad_purchase` means a
+purchase already counts; an absent category is not a posting failure. Investigate
+exceptions with the linked evidence, not the household. Ask only for a necessary
+fact or authorization, and say which account and period it affects.
+
 1. **Check intake and review.** Check Processing for stuck or failed captures and Review for evidence awaiting a decision. A `Pending` device capture may not be visible to the server. `Saved` confirms custody of the file, not completed extraction or a booked transaction. Check staged statement coverage and the bank-feed queue if the household uses it. Do not treat a feed sync as a booking or a substitute for a statement. Forwarded [email alerts](../../docs/EMAIL_ALERTS.md) can supplement card accounts without Plaid when the issuer's signed format qualifies. Look under **Bank feed → Email alerts**. These are authorizations, not merchant receipts; reviewing one does not book or match a transaction or satisfy a statement requirement.
 2. **Inspect recent activity and exceptions.** Use date/account filters and page with `next_cursor` using the same filters. Read the transaction detail, exact splits, and linked evidence before deciding. Use existing categories and keep flow meaning separate from category. Do not infer spending or income from amount sign alone.
 3. **Resolve only supported, authorized cases.** For a split category, inspect its current state digest, submit a proposal with a stable `operation_key`, and use the existing approval form if authorized. A proposal is not an applied change. For feed or statement evidence, match the existing expense when supported; book a new one only if it is a distinct economic event. Leave unclear matches or currencies in review. See [initial history reconciliation](../../docs/INITIAL_RECONCILIATION.md) and the [bank-feed contract](../../docs/BANK_FEED_CONTRACT.md).
 4. **Read back and summarize.** After a write, re-read the exact proposal, split, or evidence association. Report what changed, what remains unresolved, and any action needed from the household. For money totals, give the period, currency, coverage caveats, and contributing rows or report. Accepted-category subtotals are not necessarily all spending.
 
-New Plaid connections request up to 730 days of transaction history. Do not infer coverage from that request or the first sync: the institution may provide less, and older transactions may arrive later. Existing connections are not backfilled by repair. Connections reports local staging time, not provider freshness. The bank feed and review plan expose Plaid category and confidence as provider evidence, not an accepted household category or a proposal. Optional automatic sync only stages observations.
+New Plaid connections request up to 730 days of transaction history. Do not infer coverage from that request or the first sync: the institution may provide less, and older transactions may arrive later. Existing connections are not backfilled by repair. Connections reports local staging time, not provider freshness. The bank feed and review plan expose Plaid category and confidence as provider evidence, not an accepted household category or a proposal. Both manual and automatic sync stage observations, then [local reconciliation](../../docs/VALIDATED_INTAKE.md) can record or match verified postings. Check the saved result rather than inferring it from a successful sync.
 
 ### Read and check
 
@@ -150,7 +159,7 @@ New Plaid connections request up to 730 days of transaction history. Do not infe
 | `GET /api/documents/{doc_id}` | Check a known document's server status. |
 | `GET /api/manage` | Inspect [accounts, openings, categories and cardholders](../../docs/MANAGE_API.md). Match a card by row ID and account, not just its last four digits. |
 | `GET /api/structured-imports` | Check [statement import choices](../../docs/STRUCTURED_IMPORT_API.md) for CSV, OFX or QFX. Use Upload for PDFs. |
-| `GET /api/structured-imports/{import_id}` | Check the preview revision, signed rows and staging result. Staging does not book transactions. |
+| `GET /api/structured-imports/{import_id}` | Check the preview revision, signed rows and staging result. Check coverage for the separate reconciliation result. |
 | `GET /api/review` | List pending [document reviews](../../docs/REVIEW_API.md). Follow each `detail_href`. |
 | `GET /api/review/documents/{doc_id}` | Check the original and duplicate candidates. Send the returned `receipt_token` once on receipt approval, attachment or rejection. Stop if it is missing. |
 | `POST /review/{extraction_id}/preview-purchases` | Check an edited date or total without booking. Send `receipt_token`, `purchased_on` and `total` as a form. For a separate purchase despite matches, review every candidate and send `candidate_revision` from this preview (or the detail for unchanged terms) once on approval. On 409, review again. |
@@ -160,7 +169,8 @@ New Plaid connections request up to 730 days of transaction history. Do not infe
 | `GET /api/reconcile/lines/{line_id}` | Follow the returned `readback` with its month after a decision. Evidence alone does not authorize a match. |
 | `GET /connections/data/feed` | Inspect staged bank observations when the feed is in use. |
 | `GET /connections/data/plan/{subject_id}` | Inspect current feed candidates, blockers, and decision fingerprint. |
-| `GET /api/finance/transactions` | Search posted transactions, including `review=needs_review`. |
+| `GET /api/finance/coverage` | Pass one `month=YYYY-MM`. Inspect `sources`, `groups` and `rows`. Check last success, retry and inclusion before interpreting gaps. |
+| `GET /api/finance/transactions` | Search the ledger, including `review=needs_review`. Ledger presence alone does not establish bank posting. |
 | `GET /api/finance/transactions/{transaction_id}` | Inspect splits, linked evidence, `state_digest`, and `edit`. For an authorized correction, use only the returned fields and form URL. Stop if `edit.blocked_by` is set. |
 | `GET /api/finance/categories` | Resolve an existing category ID. |
 | `GET /api/queues/approvals` | Check pending or completed proposals. Inspect `detail_href` and use only the returned `forms`. Stop on a lock or changed evidence. |
@@ -212,10 +222,13 @@ For CSV, OFX, or QFX, save the complete `defaults` from `GET /api/structured-imp
 with your actual choices applied, including empty fields. Blank optional CSV
 fields use the displayed defaults, except that a blank `amount_column` selects
 separate debit and credit columns. Check the currency before sending the fields
-and one `file` to `POST /review/import/preview`. Read the import ID from the `303`
+and one `file` to `POST /review/import/preview`. Omit `action` for Preview. To
+import an authorized new file in one step, send `action=import` and check the
+returned status. Only a clean new preview can advance. A duplicate request
+cannot confirm a saved preview. Read the import ID from the `303`
 `Location`. If you lose that header, send `POST /api/structured-imports/recover`
 with JSON `sha256` of the original bytes and `fields` containing the saved
-strings without the file. Follow `detail_href` and verify `import_id`,
+strings without `file` or `action`. Follow `detail_href` and verify `import_id`,
 `source_document_id`, and the rows. A match identifies an equivalent preview.
 It does not prove that this request arrived or authorize confirmation.
 If the choices or match are uncertain, stop. Do not upload again.

@@ -57,12 +57,16 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 13
+    assert guide['guide_version'] == 14
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']
     assert '## When to stop' in guide['guide_markdown']
     instructions = guide['guide_markdown']
+    coverage = 'GET /api/finance/coverage'
+    assert coverage in instructions and 'posting.sources' in instructions
+    assert coverage in guide['workflows']['transactions']['operations']
+    assert 'action=import' in instructions and 'action=import' in guide['workflows']['import_statement']['operations']['POST /review/import/preview']
     setup = guide['workflows']['setup']
     assert setup['start'] == 'GET /api/setup'
     assert 'GET /api/setup?month=YYYY-MM' in instructions

@@ -52,7 +52,7 @@ Adding, correcting, excluding or restoring a row advances `review.revision`. Ins
 | `/row` | Add an omitted row with `expected_review_revision`, `source_page`, `posted_on`, `description`, `amount`, `currency`, optional `balance`, `reason`. Send `is_pending=1` only for pending rows. Omit it otherwise. |
 | `/row/{line_id}` | Correct an active line with the full add-row form plus `expected_line_revision`. Omitting balance or the pending flag clears it. |
 | `/row/{line_id}/exclude` or `/row/{line_id}/restore` | `expected_review_revision`, `expected_line_revision`, `reason`. Check `review_disposition`. |
-| `/approve` | `expected_revision`, `reason`. Check the account and period below first. Hard blockers cannot be waived. Review blockers require a separately authorized `override_reason`. Approval can queue reconciliation. Only reconciliation matches or promotes lines. |
+| `/approve` | `expected_revision`, `reason`. Check the account and period below first. Hard blockers cannot be waived. Review blockers require a separately authorized `override_reason`. Approval can start reconciliation immediately. It can also queue remaining work. Only reconciliation matches or promotes lines. Check [coverage](VALIDATED_INTAKE.md) and read back the current lines. |
 | `/archive` | Whole document. Send `reason` only with explicit authority. No revision field. |
 
 Before approval, call `GET /api/close/{month}` with `review.period_month`. Find `review.account_id` in `statement_matrix`. Stop unless `requirement_state` is `required`. A complete statement can still belong to an account that does not expect one. Never change policy just to make approval succeed.

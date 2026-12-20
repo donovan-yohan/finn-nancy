@@ -4,7 +4,7 @@
 
 Use a first-class reviewed feed subject, separate from statement lines. A corroboration-only connector cannot provide daily canonical spending when no receipt or statement has arrived. Do not turn arbitrary sync windows into monthly statements and do not modify the intentionally isolated Sandbox connector.
 
-`app/banking/` owns production transport, consent, token references, connection lifecycle, account bindings and immutable observations. `app/reconcile/feed.py` owns reviewed association and new booking. Existing receipt/statement reconciliation and reporting remain accounting authorities at their existing boundaries.
+`app/banking/` owns production transport, consent, token references, connection lifecycle, account bindings and immutable observations. `app/reconcile/intake.py` runs [validated reconciliation](VALIDATED_INTAKE.md). `app/reconcile/feed.py` records associations for both automatic and reviewed decisions. Existing receipt/statement reconciliation and reporting remain accounting authorities at their existing boundaries.
 
 ## Caller shapes
 
@@ -13,7 +13,7 @@ Use a first-class reviewed feed subject, separate from statement lines. A corrob
 - Observation: immutable added/modified/removed revision with scoped provider transaction identity, exact signed cents, currency, date, pending predecessor, normalized merchant and retained description. Plaid primary/detailed categories and confidence are provider evidence, not household categories. Supplemental descriptors, entity IDs and selected counterparty fields remain private and do not change ledger descriptions.
 - Feed subject: current observation pointer and state. Latest provider evidence does not overwrite previously accepted evidence.
 - Review plan: subject/binding/target revisions, all eligible same-amount recent candidates, actionable blockers and fingerprint.
-- Decision: match existing, explicitly record new with flow meaning, or exclude with reason. Operation key and expected plan fingerprint are required. New despite candidates requires explicit acknowledgement.
+- Reviewed decision: match existing, explicitly record new with flow meaning, or exclude with reason. Operation key and expected plan fingerprint are required. New despite candidates requires explicit acknowledgement.
 - Association: accepted observation and binding revisions, canonical transaction, actor, reason and operation identity. Corrections revoke with history; never delete evidence.
 
 ## Workflow
@@ -21,16 +21,16 @@ Use a first-class reviewed feed subject, separate from statement lines. A corrob
 1. Member gives explicit versioned Plaid consent. The shared private household interface records that attribution; it does not claim individual authentication.
 2. Start server-bound Link, finish through a server-verifiable completion flow, then discover accounts. Unknown exchange outcomes remain uncertain rather than retrying one-shot operations.
 3. Bind each account explicitly, including joint accounts. One primary source may create new bookings. Secondary sources may only corroborate existing transactions. Never infer identity from name or suffix.
-4. Sync fetches outside write locks, validates the complete bounded window, then atomically activates observations and cursor against the original generation/cursor. Manual and opt-in automatic sync take the same staging-only path; neither books transactions, creates associations, modifies statements, nor requires a statement upload.
+4. Sync fetches outside write locks, validates the complete bounded window, then atomically activates observations and cursor against the original generation/cursor. The transport does not write the ledger. After a manual or scheduled window commits, reconciliation can immediately record or match verified transactions without a statement upload.
    Automatic work also requires the same enabled connection schedule at dispatch and activation. Saving a [preference](PLAID_SETUP.md#optional-automatic-staging) is local. It cannot substitute for operator opt-in, consent, an active connection or an eligible mapping.
-5. Review a posted home-currency subject. Match existing receipts or cleared statement transactions without clearing/reassigning them. Or explicitly record a new uncleared transaction with validated flow meaning and a balanced Uncategorized split. Do not automatically accept provider category suggestions.
-6. Receipt-first, feed-first and statement-first arrival orders each retain one economic booking. Late receipt candidates enter review rather than independent automatic insertion. Later statement reconciliation may clear an uncleared feed booking.
+5. Read the feed and current associations first. For an unresolved posted home-currency subject, check the plan. Match existing receipts or cleared statement transactions without clearing/reassigning them. Or explicitly record a new uncleared transaction with validated flow meaning and a balanced Uncategorized split. Do not automatically accept provider category suggestions.
+6. Receipt-first, feed-first and statement-first arrival orders each retain one economic booking. A uniquely supported receipt can attach automatically. Uncertain candidates remain separate evidence. Later statement reconciliation may clear an uncleared feed booking.
 7. Changed/removed/superseded associated observations create durable review work while ledger history remains unchanged. Unresolved discrepancies block clean close but feed synchronization never satisfies statement expectations.
 8. Namako inspects and proposes categories for the canonical split through the shared machine interface, then may drive the existing approval/undo endpoints with the shared API key. The operator selected UI-equivalent workflow access, not an extra agent-only approval requirement. Ordinary evidence and period checks remain.
 
 **Bank feed → [Email alerts](EMAIL_ALERTS.md)** shows supplemental card-authorization evidence, not Plaid feed subjects. Reviewing an alert can confirm its mapped account or dismiss it with a reason. It cannot create or match a ledger transaction, clear an account, or satisfy a statement requirement. The [offline upgrade from retired settings](ROGERS_ALERTS.md) keeps the same review path and retains saved progress for an unchanged plaintext source identity.
 
-For the initial import into an existing ledger, follow [remote history reconciliation](INITIAL_RECONCILIATION.md): explicitly map existing accounts, stage available history, match overlap, book only reviewed missing activity, retain legacy-only history and leave ambiguity unresolved rather than double-booking.
+For the initial import into an existing ledger, follow [remote history reconciliation](INITIAL_RECONCILIATION.md): explicitly map existing accounts, stage available history, match overlap, verify automatically recorded activity before any manual decisions, retain legacy-only history and leave ambiguity unresolved rather than double-booking.
 
 ## Attach a late receipt
 

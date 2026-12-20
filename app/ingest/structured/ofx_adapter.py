@@ -20,14 +20,15 @@ from .types import (
 )
 
 
-_TAG = re.compile(r"<\s*(/?)\s*([A-Za-z0-9_.:-]+)(?:\s[^>]*)?>")
+_TAG = re.compile(r"<\s*(/?)\s*([A-Za-z0-9_.:-]+)(?:\s[^>]*)?/?>")
 _FORBIDDEN = (
     b"<!DOCTYPE",
     b"<!ENTITY",
     b"<XI:INCLUDE",
     b"HTTP://WWW.W3.ORG/2001/XINCLUDE",
 )
-_ACCOUNT_TAGS = {"STMTRS", "CCSTMTRS"}
+_SOURCE_TAGS = {"STMTRS": "BANKACCTFROM", "CCSTMTRS": "CCACCTFROM"}
+_TRANSACTION_TAGS = {"STMTTRN", "STMTTRNP"}
 _MONEY = re.compile(r"^[+-]?(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$")
 
 
@@ -130,9 +131,11 @@ def _parse_sgml(text: str, limits: AdapterLimits) -> _Node:
                 stack.pop()
             node = _Node(tag)
             stack[-1].children.append(node)
-            stack.append(node)
-            if len(stack) - 1 > limits.max_depth:
+            if len(stack) > limits.max_depth:
                 raise _fail("ofx_depth_limit", "The OFX SGML nesting limit was exceeded.")
+            # Keep empty markers such as <CORRECTFITID/> separate from the preceding FITID.
+            if not match[0].endswith("/>"):
+                stack.append(node)
         position = match.end()
     trailing = text[position:].strip()
     if trailing:
@@ -173,6 +176,30 @@ def _text(node: _Node, *tags: str) -> str:
         if item.tag in wanted and item.value.strip():
             return item.value.strip()
     return ""
+
+
+def _statement_account_id(statement: _Node) -> str:
+    source_tag = _SOURCE_TAGS[statement.tag]
+    seen_source = False
+    account_id: str | None = None
+    for node, path in _walk(statement):
+        if node.tag in _SOURCE_TAGS.values():
+            if seen_source or path != (statement.tag,) or node.tag != source_tag:
+                raise _fail("ofx_account_invalid", "The OFX statement source account is ambiguous.")
+            seen_source = True
+        elif node.tag == "ACCTID":
+            if (
+                len(path) >= 2
+                and path[-2] in _TRANSACTION_TAGS
+                and path[-1] in {"BANKACCTTO", "CCACCTTO"}
+            ):
+                continue
+            if path != (statement.tag, source_tag) or account_id is not None or node.children:
+                raise _fail("ofx_account_invalid", "The OFX statement account identifier is ambiguous.")
+            account_id = node.value.strip()
+    if not account_id:
+        raise _fail("ofx_account_missing", "The OFX account identifier is missing.")
+    return account_id
 
 
 def _ofx_date(value: str) -> str:
@@ -235,16 +262,16 @@ def parse_ofx(
         adapter_id = "ofx_sgml"
         adapter_version = OFX_SGML_VERSION
 
-    aggregates = [node for node, _ in _walk(root) if node.tag in _ACCOUNT_TAGS]
+    aggregates = [node for node, _ in _walk(root) if node.tag in _SOURCE_TAGS]
     if len(aggregates) != 1:
         raise _fail(
             "ofx_account_aggregate_count",
             "The file must contain exactly one bank or card account aggregate.",
         )
     aggregate = aggregates[0]
-    account_id = _text(aggregate, "ACCTID")
-    if not account_id:
-        raise _fail("ofx_account_missing", "The OFX account identifier is missing.")
+    account_id = _statement_account_id(aggregate)
+    if len(_all(aggregate, "CURDEF")) > 1:
+        raise _fail("ofx_account_invalid", "The OFX statement repeats a currency field.")
     currency = _text(aggregate, "CURDEF").upper()
     if len(currency) != 3 or not currency.isalpha():
         raise _fail("ofx_currency_invalid", "The OFX statement currency is invalid.")
@@ -253,11 +280,18 @@ def parse_ofx(
     review_reasons: list[str] = []
     transaction_index = 0
     for node, ancestors in _walk(aggregate):
-        if node.tag not in {"STMTTRN", "STMTTRNP"}:
+        # A correction can invalidate another row in this file or an earlier posting.
+        if node.tag in {"CORRECTFITID", "CORRECTACTION"}:
+            review_reasons.append("ofx_correction")
+        if node.tag not in _TRANSACTION_TAGS:
             continue
         transaction_index += 1
         if transaction_index > limits.max_rows:
             raise _fail("too_many_rows", "The OFX/QFX file has too many transaction rows.")
+        unique = ("TRNTYPE", "TRNAMT", "DTPOSTED", "FITID", "NAME", "MEMO", "CURSYM")
+        if (any(len(_all(node, tag)) > 1 for tag in unique)
+                or len(_all(node, "CURRENCY")) + len(_all(node, "ORIGCURRENCY")) > 1):
+            raise _fail("ofx_transaction_invalid", "An OFX transaction repeats a field.")
         try:
             posted_on = _ofx_date(_text(node, "DTPOSTED"))
             amount_cents = _cents(_text(node, "TRNAMT"))
@@ -268,6 +302,12 @@ def parse_ofx(
             ) from exc
         description = _text(node, "NAME")
         memo = _text(node, "MEMO")
+        source_type = _text(node, "TRNTYPE").lower()
+        if source_type and not re.fullmatch(r"[a-z]{1,16}", source_type):
+            raise _fail("ofx_transaction_invalid", "An OFX transaction type is invalid.")
+        code = "ofx:" + source_type if source_type else ""
+        name_chars = len(description)
+        memo_only = not description and bool(memo)
         if not description:
             description = memo or _text(node, "TRNTYPE")
         elif memo and memo.casefold() != description.casefold():
@@ -305,6 +345,10 @@ def parse_ofx(
                     "adapter": adapter_id,
                     "transaction_index": transaction_index,
                     "tag": node.tag,
+                    "code": code,
+                    "memo_only": memo_only,
+                    "name_chars": name_chars,
+                    "posted": not pending,
                 },
             )
         )

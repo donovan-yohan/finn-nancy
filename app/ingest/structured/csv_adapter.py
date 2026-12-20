@@ -239,6 +239,7 @@ def parse_mapped_csv(
                 anchor={
                     "kind": "raw_row",
                     "adapter": "mapped_csv",
+                    "posted": bool(mapping.pending_column and values[mapping.pending_column].strip() and not pending),
                     "row_number": source_row_number,
                 },
             )

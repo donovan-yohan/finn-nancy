@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, Inexact, localcontext
 from pathlib import Path
 import json
 import hashlib
@@ -20,6 +20,7 @@ import httpx
 
 from ..db import engine, repo_budgets, repo_period_policy
 from ..reconcile import feed
+from ..reconcile.posting_rules import reference_hash
 from .client import BankingError, PlaidClient
 from .evidence import category, private_observation_evidence, project_category
 from .receipts import receipt_choices, receipt_selection
@@ -45,12 +46,49 @@ def text(value, maximum=500):
     return value
 
 
+def _provider_id(value):
+    # Opaque identities must be usable verbatim, never trimmed into another subject.
+    value = text(value, 200)
+    if not value.isprintable() or ' ' in value:
+        raise BankingError('invalid_provider_response')
+    return value
+
+
 def _safe_id(value, maximum=80):
     return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:@-]{1,%d}' % maximum, value) else None
 
 
 def _safe_label(value, maximum=80):
     return value if isinstance(value, str) and 0 < len(value) <= maximum and all(ord(c) >= 32 for c in value) else None
+
+
+def _posted_date(value):
+    try:
+        return value if date.fromisoformat(value).isoformat() == value else ''
+    except (TypeError, ValueError):
+        return ''
+
+
+def _currency(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Z]{3}', value) else ''
+
+
+class _RejectedRow(BankingError):
+    """Carry only bounded diagnostic fields across the failed window's rollback."""
+
+    def __init__(self, reason, transaction_id, account_id, posted_on=None, currency=None):
+        super().__init__(reason)
+        ident = _safe_id(transaction_id, 200)
+        self.diagnostic = (_safe_id(account_id, 200) or '', _posted_date(posted_on), _currency(currency),
+                           hashlib.sha256(ident.encode()).hexdigest() if ident else '')
+
+
+def _require_known_account(conn, connection_id, observation):
+    account = observation['provider_account_id']
+    if not conn.execute('SELECT 1 FROM bank_accounts WHERE connection_id=? AND provider_account_id=?',
+                        (connection_id, account)).fetchone():
+        raise _RejectedRow('unknown_provider_account_sync_accounts_first', observation['provider_transaction_id'],
+                           account, observation.get('posted_on'), observation.get('currency'))
 
 
 def completion_tokens(session):
@@ -199,6 +237,11 @@ class BankingService:
         with engine.write_tx(self.db_path) as conn:
             if not conn.execute('SELECT 1 FROM household_members WHERE id=? AND is_active=1', (member_id,)).fetchone():
                 raise BankingError('member_not_found')
+            if granted:
+                latest = conn.execute('SELECT version,granted FROM bank_consents WHERE member_id=? ORDER BY id DESC LIMIT 1',
+                                      (member_id,)).fetchone()
+                if latest and latest['granted'] and latest['version'] == version:
+                    return {'status': 'granted'}
             conn.execute('INSERT INTO bank_consents(member_id,version,granted) VALUES (?,?,?)', (member_id, version, int(granted)))
         return {'status': 'granted' if granted else 'withdrawn'}
 
@@ -332,6 +375,9 @@ class BankingService:
             conn.execute('''INSERT INTO bank_bindings(bank_account_id,revision,account_id,included,ownership,owner_member_id,role,actor)
                 VALUES (?,?,?,?,?,?,?,'operator:household')''',
                 (ba['id'], expected_revision+1, account_id, int(included), ownership, owner_member_id, role))
+        if included:
+            from ..reconcile import intake
+            intake.after_bank(self, connection_id)
         return {'account_id': account_id, 'revision': expected_revision+1}
 
     def _connection(self, connection_id):
@@ -635,24 +681,44 @@ class BankingService:
         return {'status':'removed'}
 
     def _normalize(self, raw, kind):
-        ident = text(raw.get('transaction_id'), 200)
-        if kind=='removed':
-            return {'provider_transaction_id': ident, 'provider_account_id': raw.get('account_id') or '', 'kind': kind}
+        if not isinstance(raw, dict):
+            raise _RejectedRow('invalid_provider_transaction', None, None)
         try:
-            amount = Decimal(str(raw['amount'])) * 100
-            if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount)>9_000_000_000_000_000:
+            code = raw.get('transaction_code')
+            if code not in (None, '') and not re.fullmatch(r'[A-Za-z][A-Za-z0-9 _-]{0,63}', code):
                 raise ValueError()
-            posted = date.fromisoformat(raw['date']).isoformat()
-            if type(raw['pending']) is not bool:
+            meta = raw.get('payment_meta')
+            reference = meta.get('reference_number') if isinstance(meta, dict) else None
+            source = {'provider_transaction_id': _provider_id(raw.get('transaction_id')), 'kind': kind,
+                      'transaction_code': 'plaid:' + code.lower() if code else '',
+                      'reference_hash': reference_hash(reference) if isinstance(reference, str) else ''}
+            if kind == 'removed':
+                account = raw.get('account_id')
+                return {**source, 'provider_account_id': '' if account in (None, '') else _provider_id(account)}
+            value = str(raw['amount'])
+            if not re.fullmatch(r'[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?', value):
                 raise ValueError()
-            return {'provider_transaction_id': ident, 'provider_account_id': text(raw['account_id'],200),
-                'kind':kind, 'amount_cents':-int(amount), 'currency':raw.get('iso_currency_code') or '',
-                'posted_on':posted, 'pending':int(raw['pending']), 'pending_predecessor':raw.get('pending_transaction_id'),
-                'merchant':raw.get('merchant_name') or '', 'description':text(raw['name'],2000),
+            with localcontext() as ctx:
+                ctx.traps[Inexact] = True  # Neither scaling nor cent conversion may round a provider value.
+                amount = (Decimal(value) * 100).to_integral_exact()
+            if not amount.is_finite() or abs(amount)>9_000_000_000_000_000:
+                raise ValueError()
+            posted = _posted_date(raw['date'])
+            currency = _currency(raw.get('iso_currency_code'))
+            if not posted or type(raw['pending']) is not bool or raw.get('iso_currency_code') not in (None, currency):
+                raise ValueError()
+            predecessor = raw.get('pending_transaction_id')
+            merchant = raw.get('merchant_name')
+            return {**source, 'provider_account_id': _provider_id(raw['account_id']),
+                'amount_cents':-int(amount), 'currency':currency,
+                'posted_on':posted, 'pending':int(raw['pending']),
+                'pending_predecessor':None if predecessor is None else _provider_id(predecessor),
+                'merchant':'' if merchant in (None, '') else text(merchant, 2000), 'description':text(raw['name'],2000),
                 'suggestion_json':json.dumps(category(raw.get('personal_finance_category')), sort_keys=True),
                 'private_evidence':private_observation_evidence(raw)}
-        except (KeyError, ValueError, TypeError, InvalidOperation):
-            raise BankingError('invalid_provider_transaction') from None
+        except (KeyError, ValueError, TypeError, DecimalException):
+            raise _RejectedRow('invalid_provider_transaction', raw.get('transaction_id'), raw.get('account_id'),
+                               raw.get('date'), raw.get('iso_currency_code')) from None
 
     def due_sync_connections(self, interval_seconds=None, *, with_plans=False):
         """Return IDs for inspection, or pin the selected plans for a poll pass."""
@@ -712,12 +778,16 @@ class BankingService:
                     if schedule is not None:
                         admitted.require_due(self, schedule)
 
-            def publish(outcome):
+            def publish(outcome, error=None):
                 # Measure the floor from the response, not from the end of a slow commit.
                 until = self.sync_monotonic() + schedules.RETRY_SECONDS
                 try:
                     with publication() as conn:
                         receipt = schedules.record(conn, admitted, outcome, self.sync_clock())
+                        if isinstance(error, _RejectedRow):
+                            conn.execute('''INSERT INTO bank_intake_failures
+                                (connection_id,generation,reason,provider_account_id,posted_on,currency,subject_hash)
+                                VALUES (?,?,?,?,?,?,?)''', (connection_id, admitted.generation, str(error), *error.diagnostic))
                     persisted = receipt
                 except (sqlite3.Error, OSError):
                     # Losing the receipt must not replace the provider result or mark a
@@ -739,25 +809,38 @@ class BankingService:
                     self._sync_backoff.pop(connection_id, None)
 
             try:
-                result = self._sync_window(c, check_dispatch, publication)
+                result = self._sync_window(c, check_dispatch, publication, consent_id)
             except Exception as exc:
                 outcome = schedules.failure_outcome(exc)
                 if outcome is not None:
-                    publish(outcome)
+                    publish(outcome, exc)
                 raise
             if result['status'] == 'not_ready':
                 publish('not_ready')
             else:
                 clear_backoff()
+                from ..reconcile import intake
+                intake.after_bank(self, connection_id)
             return result
         finally:
             with self._sync_lock:
                 self._sync_inflight.remove(connection_id)
 
-    def _sync_window(self, c, check_dispatch, publication):
+    def _reject_conflict(self, connection_id, first, other):
+        # Stop pagination without losing the discovery diagnostic for an unknown account.
+        with engine.read_conn(self.db_path) as conn:
+            for version in (first, other):
+                if version['provider_account_id']:
+                    _require_known_account(conn, connection_id, version)
+        detail = first if other['kind'] == 'removed' else other
+        raise _RejectedRow('invalid_provider_transaction', detail['provider_transaction_id'],
+                           detail['provider_account_id'], detail.get('posted_on'), detail.get('currency'))
+
+    def _sync_window(self, c, check_dispatch, publication, consent_id):
         connection_id = c['id']
         cursor = c['cursor']
         staged = []
+        by_subject = {}
         seen = set()
         for page_index in range(50):
             payload = {'access_token': self.store.get(c['token_ref']), 'count': 500,
@@ -782,7 +865,14 @@ class BankingService:
                 rows = page.get(kind)
                 if not isinstance(rows,list) or len(rows)>500:
                     raise BankingError('invalid_sync_window')
-                staged.extend(self._normalize(row,kind) for row in rows)
+                for row in rows:
+                    observation = self._normalize(row, kind)
+                    ident = observation['provider_transaction_id']
+                    first = by_subject.setdefault(ident, observation)
+                    # Page and array order cannot establish which revision is current.
+                    if first != observation:
+                        self._reject_conflict(connection_id, first, observation)
+                    staged.append(observation)
             if len(staged)>25000:
                 raise BankingError('sync_window_too_large')
             cursor = next_cursor
@@ -795,28 +885,38 @@ class BankingService:
                 VALUES (?,?,?,?,datetime(?,'unixepoch'))''',
                 (connection_id,c['generation']+1,c['cursor'],cursor,int(self.sync_clock()))).lastrowid
             for observation in staged:
+                prior = conn.execute('''SELECT o.*, p.merchant_entity_id,p.original_description,p.counterparties_json,
+                           f.source_code,f.reference_hash,f.consent_id
+                    FROM bank_subjects s JOIN bank_observations o ON o.id=s.observation_id
+                    LEFT JOIN bank_observation_private_evidence p ON p.observation_id=o.id
+                    LEFT JOIN bank_posting_facts f ON f.observation_id=o.id
+                    WHERE s.connection_id=? AND s.provider_transaction_id=?''',
+                    (connection_id,observation['provider_transaction_id'])).fetchone()
                 if observation['kind']=='removed':
-                    prior = conn.execute('''SELECT o.provider_account_id,o.amount_cents,o.currency,o.posted_on,
-                        o.pending,o.pending_predecessor,o.merchant,o.description,o.suggestion_json
-                        FROM bank_subjects s JOIN bank_observations o ON o.id=s.observation_id
-                        WHERE s.connection_id=? AND s.provider_transaction_id=?''',
-                        (connection_id,observation['provider_transaction_id'])).fetchone()
                     if prior is None:
-                        raise BankingError('removed_transaction_unknown')
+                        raise _RejectedRow('removed_transaction_unknown', observation['provider_transaction_id'],
+                                           observation['provider_account_id'])
                     observation = {**dict(prior), **observation}
                     if not observation['provider_account_id']:
                         observation['provider_account_id']=prior['provider_account_id']
-                if not conn.execute('SELECT 1 FROM bank_accounts WHERE connection_id=? AND provider_account_id=?',
-                                    (connection_id,observation['provider_account_id'])).fetchone():
-                    raise BankingError('unknown_provider_account_sync_accounts_first')
+                _require_known_account(conn, connection_id, observation)
                 fields = ('provider_transaction_id','provider_account_id','kind','amount_cents','currency','posted_on','pending','pending_predecessor','merchant','description','suggestion_json')
+                values = tuple(observation[k] for k in fields)
                 oid = conn.execute('INSERT INTO bank_observations(window_id,connection_id,'+','.join(fields)+') VALUES ('+','.join('?' for _ in range(13))+')',
-                    (window,connection_id,*(observation.get(k) for k in fields))).lastrowid
-                private_evidence = observation.get('private_evidence')
-                if private_evidence and any(private_evidence):
+                    (window,connection_id,*values)).lastrowid
+                private_evidence = observation.get('private_evidence', (None, None, None))
+                if any(private_evidence):
                     conn.execute('''INSERT INTO bank_observation_private_evidence
                         (observation_id,merchant_entity_id,original_description,counterparties_json) VALUES (?,?,?,?)''',
                         (oid,*private_evidence))
+                facts = (observation['transaction_code'], observation['reference_hash'], consent_id)
+                conn.execute('''INSERT INTO bank_posting_facts(observation_id,source_code,reference_hash,consent_id)
+                    VALUES (?,?,?,?)''', (oid, *facts))
+                # Record each delivery, but never repoint a reviewed subject for an exact current replay.
+                if (prior is not None and values == tuple(prior[k] for k in fields)
+                        and facts == (prior['source_code'], prior['reference_hash'], prior['consent_id'])
+                        and private_evidence == (prior['merchant_entity_id'], prior['original_description'], prior['counterparties_json'])):
+                    continue
                 conn.execute('''INSERT INTO bank_subjects(connection_id,provider_transaction_id,observation_id) VALUES (?,?,?)
                     ON CONFLICT(connection_id,provider_transaction_id) DO UPDATE SET observation_id=excluded.observation_id''',
                     (connection_id,observation['provider_transaction_id'],oid))

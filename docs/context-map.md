@@ -34,7 +34,8 @@ This map points contributors to the executable contracts before they change beha
 
 - `app/ingest/` — receipt, PDF, CSV, and OFX ingestion.
 - `app/reconcile/` — deterministic candidate scoring, review policy, matching, and promotion.
-- `docs/BANK_FEED_CONTRACT.md` and `app/reconcile/feed.py` — reviewed feed booking and corroboration, late receipt attachment and bank-evidence close blockers. Sync is not a statement or a booking decision.
+- [Validated intake](VALIDATED_INTAKE.md), `app/reconcile/intake.py` and `app/reporting/intake_coverage.py` — posting after staging, local retries and coverage.
+- `docs/BANK_FEED_CONTRACT.md` and `app/reconcile/feed.py` — feed associations, reviewed decisions, receipt attachment and bank-evidence close blockers.
 - `app/agents/merchant_research/` — optional merchant research; this is an explicit egress boundary.
 - `app/channels/` — local and opt-in capture transports.
 

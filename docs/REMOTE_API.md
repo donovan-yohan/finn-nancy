@@ -109,9 +109,13 @@ against one existing credit account. Read Manage again before naming a card.
 Match the row ID, account and role as well as the last four digits.
 
 For CSV, OFX, or QFX, start with [structured imports](STRUCTURED_IMPORT_API.md)
-at `GET /api/structured-imports`. Preview stores the original. Keep the import
-ID from the redirect and check that exact preview before confirming. Use Upload
-for PDFs. Neither upload nor statement staging creates a ledger entry.
+at `GET /api/structured-imports`. Preview stores the original. `action=import`
+requests immediate confirmation of a clean new file. Keep the import ID from
+the redirect, then check the exact saved result. Use Upload for PDFs.
+
+After intake, use `GET /api/finance/coverage?month=YYYY-MM`. Verify
+`posting.sources` on transaction detail before any manual match or booking.
+[Reconciliation](VALIDATED_INTAKE.md) can already have recorded the posting.
 
 ### Review an upload and close the month
 

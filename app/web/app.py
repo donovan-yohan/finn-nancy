@@ -35,6 +35,7 @@ from ..channels import inbox, telegram
 from ..config import get_settings
 from ..db import engine, repo_embeddings
 from ..llm.warm import warm
+from ..reconcile.intake import run_recovery
 from ..workers.runner import run_worker
 from .match_review import MatchReviewRequired, match_review_response
 from .routes.account_groups import router as account_groups_router
@@ -70,6 +71,7 @@ async def lifespan(app: FastAPI):
             repo_embeddings.enqueue_embed_transactions(conn)
     worker_task = asyncio.create_task(run_worker(stop))
     banking = getattr(app.state, 'banking_service', None)
+    recovery = asyncio.create_task(run_recovery(stop, banking)) if banking is not None else None
     link_task = asyncio.create_task(run_link_completion(stop, banking)) if banking is not None else None
     sync_stopping = threading.Event()
     sync_task = (asyncio.create_task(run_auto_sync(stop, sync_stopping, banking))
@@ -120,6 +122,8 @@ async def lifespan(app: FastAPI):
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 inbox_scan_task.cancel()
         stop.set()
+        if recovery is not None:
+            await recovery
         try:
             await asyncio.wait_for(worker_task, timeout=5)
         except (asyncio.TimeoutError, asyncio.CancelledError):

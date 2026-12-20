@@ -1,4 +1,5 @@
 """Keep all possible duplicates visible, even when attachment is unavailable."""
+import json
 from datetime import date, timedelta
 from typing import NamedTuple
 
@@ -71,13 +72,23 @@ def receipt_comparison(conn, raw: str, home_currency: str, *, writable: bool,
             locked = False
         choice = {key: row[key] for key in ('id', 'account_id', 'posted_on', 'amount_cents', 'description',
                                             'counterparty', 'source', 'recon_status', 'flow_kind')}
-        choices.append({**choice, 'period_locked': locked, 'can_attach': writable and not locked})
-    # Bind the exact cross-account comparison, including locked rows. Never drop a
-    # candidate just because its transaction lifetime cannot be verified.
+        choices.append({**choice, 'period_locked': locked,
+                        'can_attach': writable and not locked and bool(row['attachment_target'])})
+    # A statement can be unmatched and matched again without editing the receipt
+    # transaction. Pin the supporting line lifetimes as well as the ledger rows.
     revision = None
-    if writable and receipt_token and choices and all(row['incarnation'] for row in candidates):
+    if writable and receipt_token and choices:
+        lifetimes = [(row['incarnation'], row['revision']) for row in candidates]
+        statement_only = [row['id'] for row in candidates if not row['attachment_target']]
+        if statement_only:
+            lifetimes.extend(tuple(line) for line in conn.execute('''SELECT life.incarnation, life.revision
+                FROM json_each(?) ids LEFT JOIN statement_lines l ON l.matched_transaction_id=ids.value
+                LEFT JOIN activity_subject_incarnations life ON life.statement_line_id=l.id
+                ORDER BY ids.key, l.id''', (json.dumps(statement_only),)))
+        if not all(incarnation for incarnation, _ in lifetimes):
+            return ReceiptComparison(choices)
         revision = state_digest({
             'receipt_token': receipt_token, 'amount_cents': amount, 'day': day, 'currency': currency,
-            'choices': choices, 'lifetimes': [(row['incarnation'], row['revision']) for row in candidates],
+            'choices': choices, 'lifetimes': lifetimes,
         })
     return ReceiptComparison(choices, revision)

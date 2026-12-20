@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.db import engine, repo_documents
 from app.web.app import create_app
 from tests.test_design_evidence import seed_evidence
-from tests.test_structured_import_web import _preview
+from tests.test_structured_import_web import _client as _import_client, _preview
 
 
 def row(html, doc):
@@ -24,7 +24,7 @@ def handoff(html, doc):
 
 
 def test_processing_links_only_to_the_selected_material(app_env):
-    client = TestClient(create_app())
+    client = _import_client()
     ids = seed_evidence(app_env)
     response = _preview(client, b"date,description,amount,currency,pending,fitid\n2026-06-10,Generated,-10.00,CAD,posted,generated-1\n")
     assert response.status_code == 303
@@ -245,7 +245,7 @@ def test_resolved_latest_extraction_does_not_resurrect_an_older_pending_one(app_
 
 
 def test_superseded_preview_does_not_switch_to_another_attempt(app_env):
-    client = TestClient(create_app())
+    client = _import_client()
     raw = b"date,description,amount,currency,pending,fitid\n2026-06-10,Example,-10.00,CAD,posted,id-1\n"
     first = _preview(client, raw)
     with engine.read_conn(app_env) as conn:

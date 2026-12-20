@@ -25,6 +25,14 @@ def _call(fn, *args, **kwargs):
         raise HTTPException(422, str(exc)) from exc
 
 
+@router.get("/coverage")
+def intake_coverage(month: str, request: Request, response: Response):
+    if list(request.query_params.multi_items()) != [("month", month)]:
+        raise HTTPException(422, "Supply one month only.")
+    response.headers["Cache-Control"] = "no-store"
+    return _call(finance.intake_coverage, month)
+
+
 @router.get("/transactions")
 def transactions(filters: Annotated[TransactionSearch, Query()]):
     return _call(finance.search_transactions, **filters.model_dump(mode="json"))

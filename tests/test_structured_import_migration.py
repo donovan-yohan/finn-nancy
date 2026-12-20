@@ -26,6 +26,7 @@ def test_033_adds_versioned_import_and_multiset_identity_schema(tmp_path):
         "051_goal_revisions.sql",
         "052_card_roles.sql",
         "053_bank_sync_schedules.sql",
+        "054_validated_intake.sql",
     ]
     assert migrate.init_db(path) == []
 

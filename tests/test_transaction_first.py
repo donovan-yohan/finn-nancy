@@ -149,6 +149,7 @@ def test_actual_csv_import_is_visible_without_reconciliation(empty_db, tmp_path,
     from tests.test_structured_import_web import _preview
 
     client = _client(empty_db, monkeypatch, tmp_path / "data")
+    client.headers.update(ORIGIN)
     with engine.write_tx(empty_db) as conn:
         _account(conn, 3, "Generated statement-only card")
     raw = (b"date,description,amount,currency,pending,fitid\n"
@@ -177,11 +178,33 @@ def test_actual_csv_import_is_visible_without_reconciliation(empty_db, tmp_path,
 from tests.test_banking_feed import banking, row as bank_row  # noqa: E402, F401
 
 
+@pytest.mark.parametrize("merchant", ["Generated Cafe", "", "pos  purchase Generated\u00a0private    cafe"])
+def test_verified_bank_purchase_contributes_once_even_without_merchant_label(banking, monkeypatch, tmp_path, merchant):
+    service, connection, account, pages, calls = banking
+    client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
+    pages[0]["added"] = [bank_row(name="POS PURCHASE Generated private Cafe", merchant_name=merchant)]
+    assert service.sync(connection)["observations"] == 1
+    paid = _summary(client)
+    entry, = paid["rows"]
+    assert entry["source_chips"] == ["Ledger", "Plaid"]
+    assert entry["description"] == ("Generated Cafe" if merchant == "Generated Cafe" else "Plaid transaction")
+    assert entry["contribution_reason"] == "ledger_report"
+    assert entry["contribution_cents"] == paid["spending_cents"] == 1234
+    with engine.write_tx(service.db_path) as conn:
+        unlinked = _statement(conn, "12", "POS PURCHASE Generated private Cafe", -1234, account=account)
+    mixed = _summary(client)
+    assert len(mixed["rows"]) == 2 and mixed["spending_cents"] == 1234
+    assert _row(mixed, entry["activity_id"])["contribution_cents"] == 1234
+    assert _row(mixed, unlinked)["contribution_reason"] == "possible_ledger_copy"
+    assert calls == ["/transactions/sync"]
+
+
+# POINT OF SALE is a provisional Activity hint, not an authoritative intake code.
 def test_plaid_is_peer_not_prerequisite_or_override(banking, monkeypatch, tmp_path):
     service, connection, account, pages, calls = banking
     client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
     pages[0]["added"] = [
-        bank_row(name="POS PURCHASE Generated private ORIGINAL", amount=12.34),
+        bank_row(name="POINT OF SALE Generated private ORIGINAL", amount=12.34),
         bank_row(transaction_id="generated-category-only", name="Generated ordinary provider descriptor", amount=8.76,
                  personal_finance_category={"primary": "FOOD_AND_DRINK"}),
         bank_row(transaction_id="generated-pending", name="POS PURCHASE Generated pending descriptor", amount=13,
@@ -223,11 +246,11 @@ def test_only_actual_links_merge_and_exact_match_hint_abstains(banking, monkeypa
     service, connection, account, pages, _ = banking
     client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
     pages[0]["added"] = [bank_row(name="POS PURCHASE Generated private descriptor")]
-    service.sync(connection)
     with engine.write_tx(service.db_path) as conn:
         canonical = _ledger(conn, "12", "Generated Cafe", -1234, account=account)
         _ledger(conn, "13", "Generated same-source purchase A", -990, account=account)
         _ledger(conn, "13", "Generated same-source purchase B", -990, account=account)
+    service.sync(connection)
     original = _summary(client)
     assert original["spending_cents"] == 1234 + 2 * 990
     plaid = next(row for row in original["rows"] if row["source_kind"] == "plaid")
@@ -257,7 +280,7 @@ def test_local_category_suggestion_is_proven_and_conflicts_abstain(banking, monk
     pages[0]["added"] = [
         bank_row(personal_finance_category={"primary": "FOOD_AND_DRINK"}),
         bank_row(transaction_id="generated-private-marker", merchant_name="", amount=17.89,
-                 name="POS PURCHASE Generated Cafe"),
+                 name="POINT OF SALE Generated Cafe"),
         bank_row(transaction_id="generated-original-only", merchant_name="", amount=42.00,
                  name="Generated unknown movement", original_description="POS PURCHASE GENERATED-ORIGINAL-ONLY"),
     ]
@@ -287,7 +310,7 @@ def test_local_category_suggestion_is_proven_and_conflicts_abstain(banking, monk
     assert plaid["contribution_cents"] == 1234
     private = next(row for row in rows if row["activity_id"] == private_id)
     assert private["contribution_cents"] == 1789 and private["description"] == "Plaid transaction"
-    assert "POS PURCHASE Generated Cafe" not in str(private)
+    assert "POINT OF SALE Generated Cafe" not in str(private)
     original_only = next(row for row in rows if row["activity_id"] == original_only_id)
     assert original_only["contribution_cents"] is None and not original_only["suggestions"]
     assert "GENERATED-ORIGINAL-ONLY" not in str(rows)
@@ -441,9 +464,9 @@ def test_uncommitted_plaid_revision_cannot_return_after_link_and_revoke(banking,
     service, connection, account, pages, _ = banking
     client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
     pages[0]["added"] = [bank_row(name="POS PURCHASE Generated Cafe")]
-    service.sync(connection)
     with engine.write_tx(service.db_path) as conn:
         ledger = _ledger(conn, "07", "Generated ledger purchase", -1234, account=account)
+    service.sync(connection)
     displayed = next(row for row in _summary(client)["rows"] if row["source_kind"] == "plaid")
     subject = displayed["id"]
     plan = service.review_plan(subject)
@@ -550,10 +573,10 @@ def test_cancelled_private_filter_stays_post_only_through_mode_and_review(empty_
 def test_provider_merchant_whitespace_duplicate_stays_private_before_and_after_booking(banking, monkeypatch, tmp_path):
     service, connection, _, pages, _ = banking
     client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
-    raw = "POS PURCHASE Generated legacy private"
+    raw = "POINT OF SALE Generated legacy private"
     pages[0]["added"] = [
-        bank_row(name=raw, merchant_name="pos  purchase Generated\u00a0legacy    private"),
-        bank_row(transaction_id="generated-independent", name="POS PURCHASE Generated private separate descriptor",
+        bank_row(name=raw, merchant_name="point  of sale Generated\u00a0legacy    private"),
+        bank_row(transaction_id="generated-independent", name="POINT OF SALE Generated private separate descriptor",
                  merchant_name="Generated independent shop", amount=23.45),
     ]
     service.sync(connection)
@@ -602,7 +625,6 @@ def test_match_suggestion_abstains_when_accepted_alias_can_reach_past_month_wind
     service, connection, account, pages, _ = banking
     client = _client(str(service.db_path), monkeypatch, tmp_path / "data")
     pages[0]["added"] = [bank_row(date="2026-07-07", name="POS PURCHASE Generated Cafe")]
-    service.sync(connection)
     with engine.write_tx(service.db_path) as conn:
         canonical = _ledger(conn, "30", "Generated Cafe", -1234, account=account)
         candidate = _statement(conn, "30", "POS PURCHASE Generated Cafe", -1234, account=account)
@@ -611,6 +633,7 @@ def test_match_suggestion_abstains_when_accepted_alias_can_reach_past_month_wind
                      (int(competitor.split(":")[1]),))
         _ledger(conn, "30", "Generated unique market", -2999, account=account)
         control = _statement(conn, "30", "POS PURCHASE Generated unique market", -2999, account=account)
+    service.sync(connection)
     subject = service.feed()[0]["id"]
     plan = service.review_plan(subject)
     assert service.decide(subject, fingerprint=plan["fingerprint"], operation_key="generated:alias-month-end",

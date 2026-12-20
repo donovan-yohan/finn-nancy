@@ -57,9 +57,9 @@ Turning strict-local mode off also removes that global block for other optional 
 3. Only the account holder may sign in and authorize access. Keep the Hosted Link URL private. Choose **Connect bank for [name]**, then **Open Plaid for [name]**. Review the accounts and data Plaid or the bank requests. Stop if the request is broader than intended. Excluding an account from household review later does not narrow provider access.
 
    Return to **Connections** in the same browser. The server checks open sessions. Use **Check connection** if shown. A redirect is not proof of success. If the app reports uncertainty, stop. Do not connect again. If the connection is active but accounts are missing, use **Load accounts**, not another connection.
-4. Open **Set up account**. Choose the **Ledger account**, **Account owner** (personal or shared), **Use in household review**, and **Bank feed source**, then **Save changes**. The member who authorized access is not automatically the account owner.
-5. For two connections to one joint account, use the same ledger account. Choose **Main source · Record after review** for one and **Matching source · Existing transactions only** for the other.
-6. Choose **Sync**, then **Review bank feed → Review transaction**. Choose a match, record a new uncleared transaction when offered, or exclude the observation. Give a **Reason** and choose **Save reviewed decision**. Sync alone does not book, match, or replace a statement.
+4. Open **Set up account**. Choose the **Ledger account**, **Account owner** (personal or shared), **Household activity**, and **Bank feed source**, then **Save changes**. The member who authorized access is not automatically the account owner.
+5. For two connections to one joint account, use the same ledger account. Choose **Main source · Record verified activity** for one and **Matching source · Existing transactions only** for the other.
+6. Choose **Sync**, then **Review bank feed**. Check which transactions are already linked. For an exception, open **Review transaction**. Choose a match, record a new transaction when offered or exclude the observation. Give a **Reason** and choose **Save reviewed decision**.
 
 For a new connection, Finn Nancy requests up to **730 days** of history. The institution may provide less, and older rows may arrive in later syncs. Repairing or syncing an existing connection does not extend its original history request. Import statements for missing periods rather than disconnecting a working Item just to backfill it.
 
@@ -98,8 +98,9 @@ The server needs write access, Plaid enabled, strict-local mode off, current
 consent from a named active member, an active connection and at least one
 included mapping to an active ledger account. A blocked preference stays saved.
 Plaid may return observations for other accounts on that connection without
-including or mapping them. Sync only stages observations. It does not book a transaction,
-change a statement, force a provider refresh or need a webhook.
+including or mapping them. Once observations are staged, [reconciliation](VALIDATED_INTAKE.md)
+can record verified main-source postings or match existing transactions. It does
+not replace a statement, force a provider refresh or need a webhook.
 
 Last staged means the latest successful local window, even an empty one.
 Failures and an initial “not ready” response do not advance the cursor or

@@ -1,11 +1,11 @@
 """Statement forms and keyed reads must describe the same reviewed rows."""
 import pytest
-from fastapi.testclient import TestClient
 
 from app.db import engine, repo_close
 from tests.test_design_evidence import Forms
 from tests.test_review import _seed_statement_review
 from tests.test_review_api import _get, _path, _snapshot, keyed
+from tests.test_structured_import_web import _statement_browser
 
 
 def _approval(client, path):
@@ -20,7 +20,7 @@ def test_held_approval_cannot_accept_an_unseen_merchant_edit(keyed, app_env):
     flow = keyed.get("/api/help").json()["workflows"]["correct_statement"]
     doc, _ = _seed_statement_review(app_env, staged_account_id=1)
     path = _path(flow, flow["start"], doc_id=doc)
-    ui = TestClient(keyed.app, follow_redirects=False)
+    ui = _statement_browser(keyed.app, follow_redirects=False)
     page = f"/review/statement/{doc}"
     approve = _path(flow, "POST /review/statement/{doc_id}/approve", doc_id=doc)
     held = _approval(ui, page)
@@ -87,7 +87,7 @@ def test_locked_sibling_refuses_held_statement_forms(keyed, app_env, browser, le
     inbox_actions = {f"/review/{extraction}/approve-statement", f"/review/{extraction}/reject"}
     path = _path(flow, flow["start"], doc_id=doc)
     page = _path(flow, "GET /review/statement/{doc_id}", doc_id=doc)
-    client = TestClient(keyed.app, follow_redirects=False) if browser else keyed
+    client = _statement_browser(keyed.app, follow_redirects=False) if browser else keyed
     add = {"expected_review_revision": 1, "source_page": 1, "posted_on": "2026-05-31",
            "description": "Generated carryover", "amount": "0.00", "currency": "CAD",
            "reason": "Verified source"}

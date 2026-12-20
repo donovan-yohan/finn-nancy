@@ -314,7 +314,7 @@ async function main(){
    }
    const results=await bindingFit();
    assert.deepEqual(results.map(r=>r.text),['Generated household chequing · CAD','Shared household account',
-    'Include in review','Matching source · Existing transactions only']);
+    'Include','Matching source · Existing transactions only']);
    fitFailures.push(...results.filter(r=>!r.fits || !r.arrow || r.font!==(scale===200?'30px':'15px')).map(r=>({width,theme,...r})));
   }
   assert.deepEqual(fitFailures,[]);
