@@ -1,0 +1,108 @@
+{% extends "foundation_base.html" %}
+{% from "foundation_macros.html" import page_header, exact_money %}
+{% block title %}Monthly report{% if r %} · {{ r.month|month_label }}{% endif %} · Finn Nancy{% endblock %}
+{% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/monthly.css">{% endblock %}
+
+{% macro money(n, signed=false) -%}
+<span class="fn-money">{% if signed and n and n > 0 %}+{% endif %}{{ exact_money(n) }}</span>
+{%- endmacro %}
+{% macro figure(key, label='', signed=false, major=false) -%}
+  {% set f = r.figures[key] %}
+  {% if f.count %}
+  <a class="month-line month-link{% if major %} month-major{% endif %}" data-figure="{{ key }}" href="{{ link(key) }}">
+    <span>{{ label or f.label }}</span>{{ money(f.cents, signed) }}
+  </a>
+  {% else %}
+  <div class="month-line{% if major %} month-major{% endif %}"><span>{{ label or f.label }}</span>{{ money(f.cents, signed) }}</div>
+  {% endif %}
+{%- endmacro %}
+{% macro when(stamp) -%}
+  {% if stamp %}<time datetime="{{ stamp }}">{{ stamp[:16]|replace('T',' ') }} UTC</time>{% endif %}
+{%- endmacro %}
+{% macro account_name(id) -%}{{ accounts[id].name if id in accounts else 'Unassigned account' }}{%- endmacro %}
+{% macro account_owner(id) -%}
+  {%- set a = accounts.get(id) -%}
+  {{- a.owner or ('Shared household' if a.ownership == 'shared' else 'Owner unknown') -}}
+{%- endmacro %}
+{% macro document(id, label='Statement') -%}
+  {% if id and r.originals and r.originals.get(id|string) %}<a class="fn-link-finn" href="{{ r.originals[id|string] }}">{{ label }} #{{ id }}</a>
+  {% elif id %}{{ label }} #{{ id }}{% endif %}
+{%- endmacro %}
+
+{% block content %}
+{% call page_header('Monthly report') %}{% include "_month_picker.html" %}{% endcall %}
+{% if error %}
+<p role="alert">{{ error }}</p>
+<a class="fn-link-finn" href="{{ retry }}">{{ 'Try again' if transient else 'Open current report' }}</a>
+{% else %}
+{% set f = r.figures %}
+{% set cash = r.cash %}
+{% set bridge = cash.bridge %}
+{% set scope = cash.accounts|map(attribute='name')|join(', ') %}
+<div class="month-report">
+  <p class="fn-muted month-period">Posted {{ short_start }}–{{ short_end }} · {{ r.currency }} {% if r.coverage.complete %}· Coverage complete{% endif %}</p>
+  {% if not r.coverage.complete %}
+  <p class="month-gap"><strong>{{ 'Partial' if r.last_verified_at or f.posted.count else 'Coverage unknown' }}</strong> ·
+    {% if coverage_note %}{{ coverage_note }}.
+    {% elif r.coverage.rows %}Some activity isn’t verified.
+    {% else %}No complete source for this month.{% endif %}
+    {% if f.posted.count %}Totals may change.{% else %}Missing amounts aren’t zero.{% endif %}
+  </p>
+  {% endif %}
+  <details class="fn-disclosure month-section" id="coverage">
+    <summary>Accounts and coverage</summary>
+    {% include "_month_coverage.html" %}
+  </details>
+  <div class="month-columns month-overview">
+    <section aria-labelledby="household">
+      <h2 id="household">Household</h2>
+      {{ figure('income') }}{{ figure('net_spending') }}
+      {{ figure('difference', 'Income less spending', true, true) }}
+      {% if f.net_spending.cents is not none and f.net_spending.cents < 0 %}<p class="fn-muted">Credits exceeded charges this month.</p>{% endif %}
+      {% if f.difference.cents is none %}<p>No verified income or spending yet.</p>
+      {% elif not f.posted.count %}<p>No posted activity this month.</p>{% endif %}
+    </section>
+    <section aria-label="Cash change">
+      {{ figure('cash_change', '', true, true) }}
+      <p class="fn-muted">{{ scope or 'No chequing or savings accounts selected' }}</p>
+      {% if bridge.difference_cents is not none and f.difference.cents is not none %}
+        {% if bridge.difference_cents or bridge.components or f.bridge.count %}
+        <h2><a class="month-why" href="{{ link('bridge') }}" data-figure="bridge">{% if bridge.difference_cents %}Why was the cash change {{ money(bridge.difference_cents|abs) }} {{ 'lower' if bridge.difference_cents < 0 else 'higher' }}?{% else %}What balanced out?{% endif %}</a></h2>
+        {% for component in bridge.components %}{{ figure('bridge_' ~ component.reason, '', true) }}{% endfor %}
+        {% if f.bridge_unexplained.count %}{{ figure('bridge_unexplained', '', true) }}{% endif %}
+        {% else %}<p>Cash change matches income less spending.</p>{% endif %}
+      {% elif scope %}<p>Not enough verified activity to compare yet.</p>{% endif %}
+    </section>
+  </div>
+  <details class="fn-disclosure month-section" id="spending-breakdown">
+    <summary>Income and spending</summary>
+    <div class="month-columns">
+      <section>
+        <h2>Income</h2>
+        {{ figure('external_income', 'Income before interest') }}{{ figure('interest_earned') }}
+        <h2>Spending</h2>
+        {{ figure('purchases') }}{{ figure('fees') }}{{ figure('interest_charged') }}
+        <h3>Subtract credits</h3>
+        {{ figure('refunds') }}{{ figure('reimbursements') }}{{ figure('reversals') }}
+        {% for key in ('principal', 'draws', 'withdrawals', 'unallocated') if f[key].count %}
+          {% if loop.first %}<h3>Other household movements</h3>{% endif %}
+          {{ figure(key) }}
+        {% endfor %}
+      </section>
+      <section>
+        <h2>Purchases by category</h2>
+        {% for key in f if key.startswith('category_') %}{{ figure(key) }}{% else %}<p>No verified purchases.</p>{% endfor %}
+        <h3>How often</h3>
+        {{ figure('recurring') }}{{ figure('one-off') }}{{ figure('unknown') }}
+        <h3>Net spending by category</h3>
+        {% for key in f if key.startswith('net_') and key != 'net_spending' %}{{ figure(key) }}{% else %}<p>No verified spending.</p>{% endfor %}
+      </section>
+    </div>
+    <p class="fn-muted">Other purchases count even without a category. Activity also shows provisional entries. Closed statements keep the figures recorded at close.</p>
+  </details>
+  {% include "_month_cash.html" %}
+  {% include "_month_rows.html" %}
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}{{ super() }}{% include "_month_picker_script.html" %}{% endblock %}

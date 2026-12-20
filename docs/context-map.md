@@ -41,6 +41,8 @@ This map points contributors to the executable contracts before they change beha
 
 ## Close and reporting
 
+- [Monthly report](MONTHLY_REPORT.md), `app/reporting/monthly.py` and `app/reporting/enrichment.py` — live posted figures, cash balances, contributors and agent display labels.
+
 - `app/close/` — close checklist, exceptions, and immutable snapshots.
 - `app/db/repo_period_policy.py` — the shared closed-period mutation boundary.
 - `app/reporting/period_statements.py` — one evidence-backed period-statement model for UI and exports.

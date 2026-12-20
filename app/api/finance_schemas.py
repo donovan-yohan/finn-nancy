@@ -23,6 +23,16 @@ def _http_id(value):
 HttpId = Annotated[PositiveId, BeforeValidator(_http_id)]
 
 
+class MonthQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    month: str | None = Field(None, pattern=r"^[0-9]{4}-[0-9]{2}$")
+    metric: str = Field("posted", max_length=80, pattern=r"^[a-z0-9_-]+$")
+    cash_account: str | None = Field(None, max_length=500, pattern=r"^[1-9][0-9]*(,[1-9][0-9]*)*$")
+    page: HttpId = 1
+    limit: Annotated[int, Field(strict=True, gt=0, le=200), BeforeValidator(_http_id)] = 25
+    revision: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
+
+
 class TransactionSearch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     q: str | None = Field(None, max_length=200)

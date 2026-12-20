@@ -81,6 +81,16 @@ WORKFLOWS = {
         },
         verify='For a private search check selection, filters, projection and activity_id or accounting transaction ID. Use the pinned original_href in originals or source_refs. Activity totals cover the selection, not each page. For saved views reload the JSON list and reopen the exact ID. Check name, revision, filters and rows, or absence and 404 after deletion. For uncertain writes inspect current state, never blindly replay. Read-only workspaces refuse preview and writes (403).',
     ),
+    'household_month': AgentWorkflow(
+        start='GET /api/finance/month', interface='json',
+        operations={
+            'GET /month': 'Home → View monthly report. For keyed reads use GET /api/finance/month.',
+            'GET /api/finance/month': 'Supply month=YYYY-MM. Default cash scope is chequing and savings. Optional cash_account is a comma-separated subset of eligible account IDs. Check coverage before quoting figures. Read figures, cash.accounts, cash.bridge and cash.reconciled. Use metric=<figure key> for the exact contributors or metric=metadata for purchases missing labels. Keep month, cash scope, limit (1–200) and revision while following next_page as page. On 409 restart at page 1.',
+            'GET /api/finance/transactions/{transaction_id}/metadata': 'Open metadata_href on a posted purchase. Compare original facts, examples, splits, offer, allowed_fields, blocked_by and revision. Missing or conflicting evidence needs no classification. Never use a gap to create a transaction.',
+            'POST /api/finance/transactions/{transaction_id}/metadata': 'Keyed JSON only. Supply a unique operation_key, expected_revision from that GET, split_id, action=set and the exact offered merchant and/or category_id. Set replaces the display labels. Omitted labels revert to originals. For can_undo use action=undo without labels. Never send financial fields. No review or new posting.',
+        },
+        verify='GET metadata again. Check revision, history, actor, evidence and effective labels. If uncertain, read first and retry only identical input with the same operation key and caller. Match the receipt id and operation_key in history. A 404 or missing event means the receipt proves past acceptance only. Do not reapply to a replacement posting. Check metadata_event_id for the event supplying the effective labels, if any. On 409 refresh rather than overwriting. Read the month afresh and compare unchanged posting facts, balances, income, spending and cash bridge.',
+    ),
     'transactions': AgentWorkflow(
         start='GET /api/finance/transactions', interface='json',
         operations={

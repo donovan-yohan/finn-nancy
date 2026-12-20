@@ -1113,8 +1113,11 @@ def test_every_conventional_guard_has_real_fail_closed_body(empty_db):
                WHERE type='trigger'
                  AND name LIKE 'period_policy_guard_%'"""
         ).fetchall()
-    assert len(rows) == 39
-    assert "period_policy_guard_activity_review_events_insert" in {row["name"] for row in rows}
+    assert len(rows) == 40
+    assert {
+        "period_policy_guard_activity_review_events_insert",
+        "period_policy_guard_metadata_events_insert",
+    } <= {row["name"] for row in rows}
     for row in rows:
         sql = str(row["sql"])
         assert "v_period_policy_locked_months" in sql, row["name"]

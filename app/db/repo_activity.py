@@ -133,6 +133,7 @@ def months(conn) -> list[str]:
     return [row[0] for row in conn.execute("""
         SELECT substr(posted_on,1,7) month FROM transactions
         UNION SELECT substr(posted_on,1,7) FROM statement_lines
+        UNION SELECT period_month FROM account_statement_expectations WHERE lifecycle_state='reconciled'
         UNION SELECT substr(o.posted_on,1,7) FROM bank_subjects s
           JOIN bank_observations o ON o.id=s.observation_id WHERE o.kind<>'removed'
         ORDER BY month DESC

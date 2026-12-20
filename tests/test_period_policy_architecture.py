@@ -33,6 +33,7 @@ SENSITIVE_TABLES = frozenset(
         "transaction_flow_reviews",
         "transaction_flow_audit",
         "activity_review_events",
+        "metadata_events",
         "statement_lines",
         "statement_reviews",
         "statement_review_pages",
@@ -130,6 +131,7 @@ EXPECTED_SENSITIVE_WRITERS: dict[str, dict[str, int]] = {
     "app/db/repo_actions.py::snooze": {
         "update:proposed_actions": 1,
     },
+    "app/reporting/enrichment.py::record": {"insert:metadata_events": 1},
     "app/db/repo_activity.py::review": {"insert:activity_review_events": 1},
     "app/db/repo_admin.py::delete_document": {
         "delete:transactions": 1,

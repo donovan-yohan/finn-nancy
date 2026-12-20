@@ -22,6 +22,7 @@ STATIC = ROOT / "app/web/static"
 
 # Explicit ownership makes a newly added or stranded template a review decision.
 PAGE_STYLES = {
+    "monthly.css": {"monthly.html"},
     "activity.css": {"dashboard.html", "setup.html", "activity.html", "activity_view.html", "txn_form.html", "goal_transaction.html"},
     "capture.css": {"upload.html", "processing.html", "structured_import.html", "import_run.html"},
     "evidence.css": {"review.html", "match_review.html", "recon_review.html", "statement_review.html", "statement_source.html"},
@@ -34,6 +35,11 @@ PAGE_STYLES = {
     "household-onboarding.css": {"banking_connections.html"},
 }
 FRAGMENT_HOSTS = {
+    "_month_picker.html": {"dashboard.html", "monthly.html"},
+    "_month_picker_script.html": {"dashboard.html", "monthly.html"},
+    "_month_coverage.html": {"monthly.html"},
+    "_month_cash.html": {"monthly.html"},
+    "_month_rows.html": {"monthly.html"},
     "transactions_partial.html": {"activity.html", "dashboard.html"},
     "_upload_results.html": {"upload.html"},  # returned by the native upload/HTMX action
     "_doc_status.html": {"processing.html"},
@@ -120,7 +126,8 @@ def test_each_page_inherits_shared_assets_and_its_composition_sheet():
                    ROOT / "app/banking/web.py", ROOT / "app/plaid_sandbox/web.py"]
     used = {node.value for path in route_files for node in ast.walk(ast.parse(path.read_text()))
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith(".html")}
-    include_only = {"_tabbar.html", "_coverage_breakdown.html", "_statement_policy_form.html"}
+    include_only = {"_tabbar.html", "_coverage_breakdown.html", "_statement_policy_form.html",
+                    "_month_picker.html", "_month_picker_script.html", "_month_coverage.html", "_month_cash.html", "_month_rows.html"}
     assert used == (PAGES - {"sandbox_shell.html"}) | (set(FRAGMENT_HOSTS) - include_only)
 
 
@@ -167,7 +174,7 @@ def test_runtime_has_no_legacy_stylesheet_caller_or_competing_foundation_palette
             assert not canonical.intersection(re.findall(r"(--[\w-]+)\s*:", path.read_text())), path
 
 
-@pytest.mark.parametrize("route", ["/", "/setup", "/activity", "/upload", "/processing", "/review", "/recon",
+@pytest.mark.parametrize("route", ["/", "/month", "/setup", "/activity", "/upload", "/processing", "/review", "/recon",
     "/close", "/statements?month=2026-03", "/statements/account-groups", "/insights", "/categories", "/goals", "/goals/close",
     "/chat", "/manage", "/backlog", "/actions", "/txn/new", "/txn/3/edit", "/review/import",
     "/connections", "/bank-feed"])

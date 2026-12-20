@@ -1,0 +1,34 @@
+.month-report { overflow-wrap:anywhere; }
+.month-report :is(section, fieldset, span) { min-inline-size:0; }
+.month-report p { margin-block:0 var(--space-2); }
+.month-report .month-gap { border-inline-start:3px solid var(--ink); padding-inline-start:var(--space-3); }
+.month-report :is(.month-period, .month-sub, .month-item, .month-entry-body p) { font-size:var(--small); }
+.month-report h2,.month-report h3 { font-size:var(--heading); margin-block:var(--space-3) var(--space-1); }
+.month-report h3 { font-size:inherit; }
+.month-overview { padding-block:var(--space-2) var(--space-4); }
+.month-columns { display:grid; gap:var(--space-3); }
+@media (min-width: 56rem) {
+  .month-columns { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:var(--space-8); }
+}
+.month-line, .month-choice, .month-why {
+  display:flex; align-items:center; flex-wrap:wrap; gap:0 var(--space-2);
+  min-block-size:var(--control); padding-block:var(--space-1); color:var(--ink);
+}
+.month-line { justify-content:space-between; }
+.month-line .fn-money { margin-inline-start:auto; }
+.month-link { text-decoration:none; }
+.month-link>span:first-child, .month-why { color:var(--finn); text-decoration:underline; text-underline-offset:.2em; }
+.month-major { font-weight:650; font-size:var(--heading); }
+.month-major:not(:first-child) { border-block-start:1px solid var(--line); }
+.month-why { display:block; padding-block:var(--space-3); font-size:1rem; }
+.month-choice { cursor:pointer; }
+.month-section, .month-entry, #contributors { border-block-start:1px solid var(--line); }
+.month-section>summary { font-weight:600; }
+.month-section[open] { padding-block-end:var(--space-3); }
+.month-sub { display:block; }
+.month-item { padding-block:var(--space-2); }
+.month-entry>summary>span:first-child { flex:1 1 auto; }
+.month-entry>summary .fn-money { margin-inline-start:var(--space-2); max-inline-size:50%; flex:none; color:var(--ink); }
+.month-entry-body { padding-block-end:var(--space-4); }
+.month-report :is(.month-link,summary,.month-why):hover { background:var(--hover); }
+#contributors { padding-block-start:var(--space-4); scroll-margin-block-start:var(--space-4); }

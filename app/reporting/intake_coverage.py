@@ -74,11 +74,12 @@ def _ledger_issue(entry: dict, disputed: dict[int, int]) -> dict | None:
     amount = entry['amount_cents']
     if broad:
         amount = sum(s['amount_cents'] for s in entry['splits'] if s['category']=='Uncategorized')
+    retained = reason == 'source_changed' and (
+        entry['semantic_status'] == 'complete' or entry['movement'] is not None)
     return {'source':'ledger', 'source_id':entry['id'], 'transaction_id':entry['id'],
             'account_id':entry['account_id'], 'posted_on':entry['posted_on'], 'currency':entry['currency'],
             'amount_cents':amount, 'reason':reason, 'state':'posted' if broad else 'held',
-            'included':broad or (reason=='source_changed' and entry['semantic_status']=='complete'),
-            'blocking':not broad}
+            'included':broad or retained, 'blocking':not broad}
 
 
 def _groups(rows: list[dict]) -> list[dict]:

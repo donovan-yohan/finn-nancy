@@ -1,0 +1,19 @@
+  {% if months %}
+  <form class="home-month" action="{{ period_action|default('/') }}" method="get">
+    <div class="fn-actions">
+      <div class="fn-field fn-actions">
+        <label class="form-label mb-0" for="home-month">Period</label>
+        <select class="form-select w-auto mw-100" id="home-month" name="month" autocomplete="off">
+          {% if selected_month not in months %}<option value="{{ selected_month }}" selected>{{ selected_month|month_label if period_action else selected_month }}</option>{% endif %}
+          {% for month in months %}<option value="{{ month }}"{% if month == selected_month %} selected{% endif %}>{{ month|month_label if period_action else month }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="fn-feedback-slot">
+        <span class="btn btn-outline-secondary" aria-hidden="true">View</span>
+        <button class="btn btn-outline-secondary" type="submit">View</button>
+      </div>
+    </div>
+    {% if period_cash_account %}<input type="hidden" name="cash_account" value="{{ period_cash_account }}">{% endif %}
+    {% if spending is defined and spending.mode == "confirmed" %}<input type="hidden" name="mode" value="confirmed">{% endif %}
+  </form>
+  {% endif %}

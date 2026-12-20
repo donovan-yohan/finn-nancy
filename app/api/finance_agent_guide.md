@@ -18,7 +18,7 @@ A bearer is technical access, not permission to do everything it can reach. Foll
 
 Run `fn api GET /api/help` or the same keyed HTTP request **from the chosen
 client**, with redirects off. Expect 200, `caller=api` (HTTP `X-FN-Caller: api`),
-guide version 14 and `workflows.setup`. This tests access without reading the
+guide version 15 and `workflows.setup`. This tests access without reading the
 ledger. It does not verify another client, identify a person, grant consent,
 or prove setup is complete. If disabled (503), ask the operator to provision
 access. On 401, have the operator check that client's private configuration.
@@ -132,6 +132,23 @@ the current state before deciding whether a new request is appropriate.
   when creating or replacing a group. Check the saved membership and dated
   coverage by ID. After a lost response, read before acting. Do not resubmit
   a create, replacement or removal automatically.
+
+## Explain the month
+
+Use `GET /api/finance/month?month=YYYY-MM` for verified household results. Check
+`coverage` before quoting totals. Name any missing account or date range. Keep
+partial results separate from an evidenced zero. Compare `figures.difference`
+with `figures.cash_change`. Read `cash.bridge.components`, `unexplained_cents`
+and the opening and closing evidence in `cash.accounts`. A zero difference does
+not prove the balances. Check `cash.reconciled`.
+
+Pass a figure key as `metric` to see its signed contributors. Keep `revision`
+and the same scope across pages. For supported display labels, use
+`metric=metadata`, then GET the row’s `metadata_href`. Follow
+`workflows.household_month` and the [monthly report](../../docs/MONTHLY_REPORT.md)
+for examples, replacement and undo. Compare confirmed examples before accepting
+an offer. Leave weak labels broad. Never use this path for a financial edit,
+approval or transfer. Posting and the report do not wait for you.
 
 ## Daily routine
 

@@ -16,6 +16,7 @@ from ..api.close_routes import router as close_api_router
 from ..api.middleware import ApiGuardMiddleware
 from ..api.authority import RequestAuthorityMiddleware, configure_server_logging, unhandled_error_response
 from ..api.routes import router as api_router
+from ..api.enrichment import router as enrichment_router
 from ..api.finance_routes import router as finance_router
 from ..api.saved_views import router as saved_views_router
 from ..api.budget_routes import router as budget_router
@@ -47,6 +48,7 @@ from .routes.chat import router as chat_router
 from .routes.close import router as close_router
 from .routes.category_targets import router as category_targets_router
 from .routes.dashboard import router as dashboard_router
+from .routes.monthly import router as monthly_router
 from .routes.documents import router as documents_router
 from .routes.goals import router as goals_router
 from .routes.ledger import router as ledger_router
@@ -182,6 +184,7 @@ def create_app() -> FastAPI:
     app.include_router(category_targets_api_router)
     app.include_router(close_api_router)
     app.include_router(finance_router)
+    app.include_router(enrichment_router)
     app.include_router(saved_views_router)
     app.include_router(budget_router)
     app.include_router(goal_api_router)
@@ -196,6 +199,7 @@ def create_app() -> FastAPI:
     app.include_router(close_router)
     app.include_router(category_targets_router)
     app.include_router(dashboard_router)
+    app.include_router(monthly_router)
     app.include_router(documents_router)
     app.include_router(goals_router)
     app.include_router(import_runs_router)

@@ -31,6 +31,8 @@ Migration `053_bank_sync_schedules.sql` adds four empty tables for per-connectio
 
 Migration `054_validated_intake.sql` adds empty intake evidence, decision and movement tables, indexes, append-only guards and a posting-source view. Verify migration twice on the backup copy. No old rows should change or be booked on upgrade. Reconciliation uses newly admitted evidence; reads do not trigger it. Check the ordered migration digest, original balances and relationships, foreign keys and the [coverage read](VALIDATED_INTAKE.md) before release.
 
+Migration `055_month_metadata.sql` adds an empty, append-only history of display labels for the [monthly report](MONTHLY_REPORT.md). It does not backfill labels or change transactions, splits, or source evidence. On the backup copy, verify that a second migration applies nothing and the database identity and existing rows match the backup. Check that a closed month blocks label changes on both the posting and its linked transactions. Keep the history with the ledger during recovery.
+
 ## Documentation review
 
 Every feature, fix, and maintenance PR gets a documentation review, including internal changes. The author checks the exact diff against the supported workflows; the reviewer independently checks the affected claims and records the disposition in the PR's **Documentation review** section before sign-off. Do not require a documentation edit just to tick a box.

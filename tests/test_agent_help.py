@@ -57,7 +57,7 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
 
     guide = fetch(NAMED_TOKEN)
     assert fetch(LEGACY_TOKEN) == guide
-    assert guide['guide_version'] == 14
+    assert guide['guide_version'] == 15
     assert LEGACY_TOKEN not in str(guide) and NAMED_TOKEN not in str(guide)
     assert 'never-created.sqlite' not in str(guide)
     assert '## Daily routine' in guide['guide_markdown']
@@ -66,6 +66,14 @@ def test_agent_help_serves_a_usable_guide_without_a_ledger(help_client):
     coverage = 'GET /api/finance/coverage'
     assert coverage in instructions and 'posting.sources' in instructions
     assert coverage in guide['workflows']['transactions']['operations']
+    report = guide['workflows']['household_month']
+    assert report['start'] == 'GET /api/finance/month'
+    assert 'cash_account' in report['operations'][report['start']]
+    assert 'revision' in report['verify']
+    metadata = 'POST /api/finance/transactions/{transaction_id}/metadata'
+    assert 'operation_key' in report['operations'][metadata]
+    assert 'GET /api/finance/month?month=YYYY-MM' in instructions
+    assert 'docs/MONTHLY_REPORT.md' in instructions
     assert 'action=import' in instructions and 'action=import' in guide['workflows']['import_statement']['operations']['POST /review/import/preview']
     setup = guide['workflows']['setup']
     assert setup['start'] == 'GET /api/setup'
