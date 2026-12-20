@@ -27,8 +27,10 @@ currency, inclusive dates and `as_of` first. On the coverage response:
   not certify unconfigured accounts or replace Close's policy checks.
 - `rows` identifies exceptions and broad purchases. A row can count and still
   need investigation: check `included` and `blocking` separately. Pending rows
-  do not count. `broad_purchase` already counts. `source_changed` keeps the last
-  accepted evidence visible while its replacement is in dispute. If a later leg
+  do not count. `broad_purchase` already counts. For `source_changed`, the last
+  verified entry still counts, including a verified principal and interest split.
+  Its unaccepted replacement does not. A bank debit with `included=false` can
+  still affect cash without counting as income or spending. If a later leg
   makes an automatic pairing ambiguous, `disputed_relationship` blocks both
   months. Detail shows `status=disputed` and the original `recorded_status`.
   No link is deleted or silently reassigned.
