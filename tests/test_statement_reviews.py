@@ -19,6 +19,7 @@ from app.db import (
 )
 from app.ingest.schemas import ExtractedStatement, StatementRow
 from app.web.routes.review import router
+from tests.test_structured_import_web import _statement_browser
 
 
 def _pdf() -> bytes:
@@ -147,7 +148,7 @@ def _review(db_path, parsed, *, source_suffix: str = ""):
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return _statement_browser(app)
 
 
 def test_complete_statement_has_typed_anchored_evidence(empty_db):

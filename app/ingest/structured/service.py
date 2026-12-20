@@ -379,7 +379,11 @@ def preview_import(
             status="needs_review" if needs_review else "preview_ready",
             actor=actor, **configuration,
         )
-        repo_documents.set_status(conn, source_document_id, "needs_review")
+        # create_preview also returns old attempts. Only a fresh capture needs
+        # this transition; replay must not undo approval, matching or archival.
+        document = repo_documents.get_document(conn, source_document_id)
+        if document is not None and document["status"] == "staged":
+            repo_documents.set_status(conn, source_document_id, "needs_review")
     return PreviewResult(imported=imported, parsed=parsed)
 
 
@@ -658,46 +662,117 @@ def _descriptor_identity(value: str) -> str:
     return "".join(tokens).strip()
 
 
-def _exact_prior_import(
+def _fitid_hash(account_id: int, provider_hash: str, fitid: str) -> str:
+    if not fitid:
+        return ""
+    if provider_hash:
+        return _sha256("structured-fitid-v1", provider_hash, fitid)
+    return _sha256("structured-csv-fitid-v1", account_id, fitid)
+
+
+def _status_correction(
+    imported: sqlite3.Row, candidate: sqlite3.Row,
+    prepared: list[_RowIdentity], rows: list[sqlite3.Row],
+) -> bool:
+    # Only a complete, untouched, wholly unverified CSV can be retired. In
+    # particular, never detach a mixed statement or a reviewed correction.
+    if imported["adapter_id"] != "mapped_csv" or not prepared:
+        return False
+    if any(imported[key] != candidate[key] for key in (
+        "adapter_id", "mapping_json", "statement_issued_on",
+        "opening_balance_cents", "closing_balance_cents",
+    )):
+        return False
+    if candidate["review_revision"] != (2 if candidate["review_state"] == "approved" else 1):
+        return False
+    return all(
+        item.row.anchor.get("posted") is True and not item.row.is_pending
+        and old["posted"] == "false" and not old["is_pending"]
+        and old["line_revision"] == 1 and old["flow_kind"] == "unknown"
+        and old["match_status"] in {"unmatched", "needs_review"}
+        and old["matched_transaction_id"] is None
+        and old["weak_key_hash"] == _sha256("structured-unverified-row-v1", item.weak_key_hash)
+        and old["fitid_hash"] == item.fitid_hash
+        and old["raw_description"] == item.row.description
+        and old["balance_cents"] == item.row.balance_cents
+        for item, old in zip(prepared, rows, strict=True)
+    )
+
+
+def _prior_import(
     conn: sqlite3.Connection,
     *,
     imported: sqlite3.Row,
     parsed: ParsedStatement,
-    signature: list[tuple[str, int]],
-) -> int | None:
+    prepared: list[_RowIdentity],
+) -> tuple[int | None, int | None]:
+    """Return an exact import or a safely replaceable source, never a subset."""
     candidates = conn.execute(
-        """SELECT id FROM structured_statement_imports
-           WHERE id<>? AND status='confirmed' AND account_id=?
-             AND period_start_on IS ? AND period_end_on IS ?
-             AND currency=? AND row_count=?
-           ORDER BY id""",
+        """SELECT i.*, r.revision AS review_revision, r.review_state
+           FROM structured_statement_imports i
+           JOIN statement_reviews r ON r.id=i.statement_review_id
+           WHERE i.id<>? AND i.status='confirmed' AND i.account_id=?
+             AND i.period_start_on IS ? AND i.period_end_on IS ?
+             AND i.currency=? AND i.row_count=?
+           ORDER BY i.id""",
         (
             int(imported["id"]),
             int(imported["account_id"]),
             parsed.period_start_on or None,
             parsed.period_end_on or None,
             parsed.currency,
-            len(signature),
+            len(prepared),
         ),
     ).fetchall()
-    expected = sorted(signature)
     for candidate in candidates:
+        provider = candidate["provider_identity_hash"]
+        cross_format = (candidate["adapter_id"] == "mapped_csv") != (parsed.adapter_id == "mapped_csv")
+        if not cross_format and provider != imported["provider_identity_hash"]:
+            continue
         rows = conn.execute(
-            """SELECT row.weak_key_hash, row.occurrence_ordinal
+            """SELECT row.weak_key_hash, row.fitid_hash, row.is_pending,
+                      json_type(a.locator_json,'$.posted') AS posted,
+                      json_extract(a.locator_json,'$.code') AS code,
+                      json_extract(a.locator_json,'$.memo_only') AS memo_only,
+                      l.raw_description, l.posting_description, l.balance_cents, l.flow_kind,
+                      l.match_status, l.matched_transaction_id, l.review_revision AS line_revision
                FROM structured_statement_import_rows row
+               JOIN statement_source_anchors a ON a.id=row.source_anchor_id
+               JOIN v_intake_lines l ON l.id=row.statement_line_id
                LEFT JOIN structured_statement_row_supersessions supersession
                  ON supersession.pending_import_row_id=row.id
-               WHERE row.import_id=? AND supersession.id IS NULL
-               ORDER BY row.id""",
+               WHERE row.import_id=? AND supersession.id IS NULL AND l.review_disposition='active'
+               ORDER BY row.source_row_number""",
             (int(candidate["id"]),),
         ).fetchall()
-        actual = sorted(
-            (str(row["weak_key_hash"]), int(row["occurrence_ordinal"]))
+        if len(rows) != len(prepared):
+            continue
+        # CSV exports can omit IDs entirely. Across formats, compare available
+        # IDs in the prior source's namespace, not two differently salted hashes.
+        compare_ids = not cross_format or (
+            any(item.fitid_hash for item in prepared) and any(row["fitid_hash"] for row in rows)
+        )
+        # A weak key folds punctuation; exact duplicates must retain posting
+        # terms, including separators in REF, ORIGINAL and COUNTERPART IDs.
+        expected = Counter(
+            (item.weak_key_hash, _json(item.row.anchor.get("posted")),
+             item.row.description[:item.row.anchor.get("name_chars") or None],
+             _fitid_hash(imported["account_id"], provider, item.row.provider_fitid) if compare_ids else "",
+             None if cross_format else item.row.anchor.get("code"),
+             None if cross_format else item.row.anchor.get("memo_only"))
+            for item in prepared
+        )
+        actual = Counter(
+            (row["weak_key_hash"], row["posted"], row["posting_description"],
+             row["fitid_hash"] if compare_ids else "",
+             None if cross_format else row["code"], None if cross_format else row["memo_only"])
             for row in rows
         )
         if actual == expected:
-            return int(candidate["id"])
-    return None
+            return int(candidate["id"]), None
+        if _status_correction(imported, candidate, prepared, rows):
+            return None, int(candidate["source_document_id"])
+    return None, None
 
 
 def _identity_rows(
@@ -705,11 +780,11 @@ def _identity_rows(
     *,
     imported: sqlite3.Row,
     parsed: ParsedStatement,
-) -> tuple[list[_RowIdentity], int | None]:
+) -> tuple[list[_RowIdentity], int | None, int | None]:
     occurrences: Counter[tuple[object, ...]] = Counter()
     account_id = int(imported["account_id"])
     provider_hash = str(imported["provider_identity_hash"])
-    prepared: list[tuple[ParsedStatementRow, int, str, str, str, str]] = []
+    prepared: list[_RowIdentity] = []
     fitid_counts: Counter[str] = Counter()
     for row in parsed.rows:
         key = (
@@ -722,21 +797,15 @@ def _identity_rows(
         ordinal = occurrences[key]
         occurrences[key] += 1
         weak_hash = _sha256("structured-weak-row-v2", *key)
+        if not row.is_pending and row.anchor.get("posted") is not True:
+            weak_hash = _sha256("structured-unverified-row-v1", weak_hash)
         coarse_hash = _sha256(
             "structured-coarse-row-v1",
             row.posted_on,
             int(row.amount_cents),
             row.currency,
         )
-        fitid_hash = (
-            _sha256(
-                "structured-fitid-v1",
-                provider_hash,
-                row.provider_fitid,
-            )
-            if provider_hash and row.provider_fitid
-            else ""
-        )
+        fitid_hash = _fitid_hash(account_id, provider_hash, row.provider_fitid)
         if fitid_hash:
             fitid_counts[fitid_hash] += 1
         legacy_hash = row_hash(
@@ -747,58 +816,27 @@ def _identity_rows(
             ordinal,
         )
         prepared.append(
-            (
-                row,
-                ordinal,
-                weak_hash,
-                coarse_hash,
-                fitid_hash,
-                legacy_hash,
+            _RowIdentity(
+                row=row,
+                occurrence_ordinal=ordinal,
+                weak_key_hash=weak_hash,
+                coarse_key_hash=coarse_hash,
+                legacy_row_hash=legacy_hash,
+                fitid_hash=fitid_hash,
+                overlap_state="new",
             )
         )
 
-    exact_import_id = _exact_prior_import(
-        conn,
-        imported=imported,
-        parsed=parsed,
-        signature=[
-            (weak_hash, ordinal)
-            for _, ordinal, weak_hash, _, _, _ in prepared
-        ],
-    )
-    if exact_import_id is not None:
-        return (
-            [
-                _RowIdentity(
-                    row=row,
-                    occurrence_ordinal=ordinal,
-                    weak_key_hash=weak_hash,
-                    coarse_key_hash=coarse_hash,
-                    legacy_row_hash=legacy_hash,
-                    fitid_hash=fitid_hash,
-                    overlap_state="duplicate_full",
-                )
-                for (
-                    row,
-                    ordinal,
-                    weak_hash,
-                    coarse_hash,
-                    fitid_hash,
-                    legacy_hash,
-                ) in prepared
-            ],
-            exact_import_id,
+    if all(count == 1 for count in fitid_counts.values()):
+        exact_import_id, correction_document_id = _prior_import(
+            conn, imported=imported, parsed=parsed, prepared=prepared,
         )
+        if exact_import_id is not None or correction_document_id is not None:
+            return prepared, exact_import_id, correction_document_id
 
     identities: list[_RowIdentity] = []
-    for (
-        row,
-        ordinal,
-        weak_hash,
-        coarse_hash,
-        fitid_hash,
-        legacy_hash,
-    ) in prepared:
+    for item in prepared:
+        row, fitid_hash = item.row, item.fitid_hash
         overlap = "new"
         supersedes_import_row_id: int | None = None
         supersedes_statement_line_id: int | None = None
@@ -818,16 +856,17 @@ def _identity_rows(
                      ON review.source_document_id=line.source_document_id
                    LEFT JOIN structured_statement_row_supersessions supersession
                      ON supersession.pending_import_row_id=identity.id
-                   WHERE identity.provider_identity_hash=?
+                   WHERE identity.account_id=? AND identity.provider_identity_hash=?
                      AND identity.fitid_hash=? AND supersession.id IS NULL
                    ORDER BY identity.is_pending, identity.id DESC
                    LIMIT 1""",
-                (provider_hash, fitid_hash),
+                (account_id, provider_hash, fitid_hash),
             ).fetchone()
             if matched_fitid is not None:
                 can_supersede = (
                     int(matched_fitid["is_pending"]) == 1
                     and not row.is_pending
+                    and row.anchor.get("posted") is True
                     and str(matched_fitid["review_disposition"]) == "active"
                     and str(matched_fitid["match_status"])
                     in {"unmatched", "needs_review"}
@@ -842,6 +881,8 @@ def _identity_rows(
                     supersedes_statement_line_id = int(
                         matched_fitid["statement_line_id"]
                     )
+                elif matched_fitid["weak_key_hash"] != item.weak_key_hash:
+                    overlap = "changed"
                 else:
                     overlap = "ambiguous"
         if overlap == "new":
@@ -854,7 +895,7 @@ def _identity_rows(
                      AND identity.occurrence_ordinal=?
                      AND supersession.id IS NULL
                    LIMIT 1""",
-                (account_id, weak_hash, ordinal),
+                (account_id, item.weak_key_hash, item.occurrence_ordinal),
             ).fetchone()
             if matched_weak is not None:
                 overlap = "ambiguous"
@@ -867,7 +908,7 @@ def _identity_rows(
                    WHERE identity.account_id=? AND identity.coarse_key_hash=?
                      AND supersession.id IS NULL
                    LIMIT 1""",
-                (account_id, coarse_hash),
+                (account_id, item.coarse_key_hash),
             ).fetchone()
             if matched_coarse is not None:
                 overlap = "ambiguous"
@@ -878,24 +919,19 @@ def _identity_rows(
                    WHERE account_id=? AND row_hash=?
                      AND review_disposition='active'
                    LIMIT 1""",
-                (account_id, legacy_hash),
+                (account_id, item.legacy_row_hash),
             ).fetchone()
             if legacy is not None:
                 overlap = "ambiguous"
         identities.append(
-            _RowIdentity(
-                row=row,
-                occurrence_ordinal=ordinal,
-                weak_key_hash=weak_hash,
-                coarse_key_hash=coarse_hash,
-                legacy_row_hash=legacy_hash,
-                fitid_hash=fitid_hash,
+            replace(
+                item,
                 overlap_state=overlap,
                 supersedes_import_row_id=supersedes_import_row_id,
                 supersedes_statement_line_id=supersedes_statement_line_id,
             )
         )
-    return identities, None
+    return identities, None, None
 
 
 def _as_extracted(parsed: ParsedStatement) -> ExtractedStatement:
@@ -930,38 +966,80 @@ def _as_extracted(parsed: ParsedStatement) -> ExtractedStatement:
     )
 
 
+def _evaluated(imported: sqlite3.Row) -> bool:
+    return (
+        imported["evaluated_at"] is not None
+        or imported["status"] in repo_structured_imports.TERMINAL_STATUSES
+    )
+
+
+def _confirmation_scope(
+    conn: sqlite3.Connection, imported: sqlite3.Row,
+) -> tuple[sqlite3.Row, sqlite3.Row]:
+    account = conn.execute(
+        """SELECT a.id, a.external_ref, a.kind, a.institution, a.currency,
+                  (SELECT actor FROM structured_statement_import_audit
+                   WHERE import_id=? AND event_kind='preview_created') AS preview_actor
+           FROM accounts a WHERE a.id=? AND a.is_active=1""",
+        (imported["id"], imported["account_id"]),
+    ).fetchone()
+    if account is None:
+        raise ValueError("structured import account is unavailable")
+    latest = repo_structured_imports.get_for_document(conn, imported["source_document_id"])
+    if latest is None:
+        raise ValueError("structured import preview is unavailable")
+    return account, latest
+
+
 def confirm_import(
     import_id: int,
     *,
     expected_revision: int,
-    actor: str = "web:structured-import",
+    actor: str | None = None,
 ) -> sqlite3.Row:
     settings = get_settings()
     with engine.read_conn(settings.db_path) as conn:
+        conn.execute("BEGIN")
         imported = repo_structured_imports.get_import(conn, int(import_id))
         if imported is None:
             raise ValueError("structured import not found")
-        if (
-            str(imported["status"]) in repo_structured_imports.TERMINAL_STATUSES
-            or imported["evaluated_at"] is not None
-        ):
+        if _evaluated(imported):
             return imported
+        scope, latest = _confirmation_scope(conn, imported)
     parsed = _reparse(imported)
+    # Import carries its creating request's audit actor. Only a separate,
+    # explicit recovery can select an older mapping with identical effects.
+    selected = latest["id"] == imported["id"] or (
+        actor != scope["preview_actor"]
+        and not _evaluated(latest)
+        and latest["account_id"] == imported["account_id"]
+        and _reparse(latest) == parsed
+    )
 
     with engine.write_tx(settings.db_path) as conn:
         current = repo_structured_imports.get_import(conn, int(import_id))
         if current is None:
             raise ValueError("structured import not found")
+        if _evaluated(current):
+            return current
         if int(current["revision"]) != int(expected_revision):
             raise ValueError("structured import revision conflict")
+        live = get_settings()
+        if live.read_only or live.db_path != settings.db_path:
+            raise ValueError("structured import write unavailable")
+        account, newest = _confirmation_scope(conn, current)
+        if not selected or account != scope or newest != latest:
+            raise ValueError("structured import account or preview changed")
+        if actor is None:
+            actor = "web:structured-import"
         if parsed.period_month and repo_close.is_month_locked(
             conn, parsed.period_month
         ):
             raise repo_close.MonthLockedError(parsed.period_month)
-        identities, exact_import_id = _identity_rows(
+        identities, exact_import_id, correction_document_id = _identity_rows(
             conn, imported=current, parsed=parsed
         )
-        reasons = list(parsed.review_reasons)
+        reasons = list(_account_review_reasons(account, parsed, live.home_currency))
         binding = None
         provider_hash = str(current["provider_identity_hash"])
         if provider_hash:
@@ -984,10 +1062,7 @@ def confirm_import(
         ambiguous_count = sum(
             identity.overlap_state == "ambiguous" for identity in identities
         )
-        stageable_count = sum(
-            identity.overlap_state in {"new", "supersede_pending"}
-            for identity in identities
-        )
+        changed_count = sum(identity.overlap_state == "changed" for identity in identities)
         supersession_count = sum(
             identity.overlap_state == "supersede_pending"
             for identity in identities
@@ -995,15 +1070,15 @@ def confirm_import(
         if exact_import_id is not None:
             overlap_kind = "exact"
             duplicate_count = len(identities)
-        elif ambiguous_count and stageable_count:
+        elif ambiguous_count and ambiguous_count < len(identities):
             overlap_kind = "partial"
             duplicate_count = ambiguous_count
             reasons.append("partial_overlap")
-        elif ambiguous_count:
+        elif ambiguous_count or changed_count:
             overlap_kind = "ambiguous"
-            duplicate_count = ambiguous_count
+            duplicate_count = 0
             reasons.append("identity_conflict")
-        elif supersession_count:
+        elif supersession_count or correction_document_id is not None:
             overlap_kind = "supersession"
             duplicate_count = 0
         else:
@@ -1028,9 +1103,8 @@ def confirm_import(
                     "row multiset"
                 ),
             )
-            repo_documents.set_status(
-                conn, int(current["source_document_id"]), "processed"
-            )
+            if existing_review is None:
+                repo_documents.set_status(conn, int(current["source_document_id"]), "processed")
             return updated
         if reasons:
             updated = repo_structured_imports.finish_import(
@@ -1046,11 +1120,15 @@ def confirm_import(
                 actor=actor,
                 reason="structured import requires review before staging",
             )
-            repo_documents.set_status(
-                conn, int(current["source_document_id"]), "needs_review"
-            )
+            if existing_review is None:
+                repo_documents.set_status(conn, int(current["source_document_id"]), "needs_review")
             return updated
 
+        if correction_document_id is not None:
+            repo_statement_reviews.archive_source(
+                conn, correction_document_id, actor=actor,
+                reason=f"structured import {import_id} supplied verified posting status",
+            )
         for identity in identities:
             if identity.overlap_state != "supersede_pending":
                 continue
@@ -1140,7 +1218,10 @@ def confirm_import(
             duplicate_count=0,
             review_reasons=(),
             actor=actor,
-            reason="structured rows staged atomically",
+            reason=(
+                f"verified posting status replaces source {correction_document_id}"
+                if correction_document_id is not None else "structured rows staged atomically"
+            ),
         )
         for index, identity in enumerate(identities):
             anchor_id = row_anchors[index]
@@ -1211,7 +1292,6 @@ def confirm_import(
                         anchor_id,
                     ),
                 )
-        automatically_approved = False
         completeness = repo_statement_reviews.completeness(conn, review_id)
         if (
             expectation_linked
@@ -1229,14 +1309,6 @@ def confirm_import(
                     "approved after explicit confirmation"
                 ),
             )
-            automatically_approved = True
-        repo_documents.set_status(
-            conn,
-            int(current["source_document_id"]),
-            (
-                "processed"
-                if automatically_approved
-                else "needs_review"
-            ),
-        )
+        else:
+            repo_documents.set_status(conn, int(current["source_document_id"]), "needs_review")
         return updated

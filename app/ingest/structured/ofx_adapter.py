@@ -242,6 +242,8 @@ def parse_ofx(
             "The file must contain exactly one bank or card account aggregate.",
         )
     aggregate = aggregates[0]
+    if len(_all(aggregate, "ACCTID")) > 1 or len(_all(aggregate, "CURDEF")) > 1:
+        raise _fail("ofx_account_invalid", "The OFX statement repeats an account or currency field.")
     account_id = _text(aggregate, "ACCTID")
     if not account_id:
         raise _fail("ofx_account_missing", "The OFX account identifier is missing.")
@@ -258,6 +260,10 @@ def parse_ofx(
         transaction_index += 1
         if transaction_index > limits.max_rows:
             raise _fail("too_many_rows", "The OFX/QFX file has too many transaction rows.")
+        unique = ("TRNTYPE", "TRNAMT", "DTPOSTED", "FITID", "NAME", "MEMO", "CURSYM")
+        if (any(len(_all(node, tag)) > 1 for tag in unique)
+                or len(_all(node, "CURRENCY")) + len(_all(node, "ORIGCURRENCY")) > 1):
+            raise _fail("ofx_transaction_invalid", "An OFX transaction repeats a field.")
         try:
             posted_on = _ofx_date(_text(node, "DTPOSTED"))
             amount_cents = _cents(_text(node, "TRNAMT"))
@@ -268,6 +274,12 @@ def parse_ofx(
             ) from exc
         description = _text(node, "NAME")
         memo = _text(node, "MEMO")
+        source_type = _text(node, "TRNTYPE").lower()
+        if source_type and not re.fullmatch(r"[a-z]{1,16}", source_type):
+            raise _fail("ofx_transaction_invalid", "An OFX transaction type is invalid.")
+        code = "ofx:" + source_type if source_type else ""
+        name_chars = len(description)
+        memo_only = not description and bool(memo)
         if not description:
             description = memo or _text(node, "TRNTYPE")
         elif memo and memo.casefold() != description.casefold():
@@ -305,6 +317,10 @@ def parse_ofx(
                     "adapter": adapter_id,
                     "transaction_index": transaction_index,
                     "tag": node.tag,
+                    "code": code,
+                    "memo_only": memo_only,
+                    "name_chars": name_chars,
+                    "posted": not pending,
                 },
             )
         )

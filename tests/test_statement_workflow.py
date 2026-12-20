@@ -19,6 +19,7 @@ from app.db import (
 )
 from app.ingest.schemas import ExtractedStatement, StatementRow
 from app.web.routes import close, recon, review
+from tests.test_structured_import_web import _statement_browser
 
 
 MONTH = "2026-06"
@@ -105,12 +106,12 @@ def _statement(
     return document_id, int(cursor.lastrowid)
 
 
-def _client() -> TestClient:
+def _client(*, statement: bool = False) -> TestClient:
     app = FastAPI()
     app.include_router(review.router)
     app.include_router(recon.router)
     app.include_router(close.router)
-    return TestClient(app)
+    return _statement_browser(app) if statement else TestClient(app)
 
 
 def _pending_statement_extraction(
@@ -623,7 +624,7 @@ def test_review_reject_and_delete_detach_and_respect_closed_guard(app_env):
         )
         _attach_and_review(conn, delete_doc)
 
-    client = _client()
+    client = _client(statement=True)
     rejected = client.post(
         f"/review/{reject_extraction}/reject", follow_redirects=False
     )
@@ -779,7 +780,7 @@ def test_missing_review_reconcile_close_workflow(app_env):
         ).fetchone()
         assert row is not None and row["lifecycle_state"] == "expected"
 
-    client = _client()
+    client = _client(statement=True)
     reviewed = client.post(
         f"/review/{extraction_id}/approve-statement",
         data={"account_id": "1"},

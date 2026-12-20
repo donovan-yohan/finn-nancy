@@ -1,7 +1,10 @@
-"""Shared preview and confirmation forms for deterministic statement imports."""
+"""Shared upload, preview and confirmation forms for deterministic statements."""
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
+from typing import Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -11,11 +14,14 @@ from fastapi.routing import APIRoute
 
 from ...api.authority import is_api_request
 from ...config import get_settings
-from ...db import engine
+from ...db import engine, repo_documents
 from ...ingest.structured.service import (
+    PreviewResult,
+    _check_source,
     confirm_import,
     load_preview,
     preview_import,
+    recover_preview,
 )
 from ...ingest.structured.types import (
     AdapterLimits,
@@ -23,8 +29,17 @@ from ...ingest.structured.types import (
     MappedCsvV1,
     StructuredImportError,
 )
-from ..forms import dollars_to_cents
+from ..forms import dollars_to_cents, local_origin
 from ..templating import templates
+
+
+def require_statement_origin(request: Request) -> None:
+    if is_api_request(request):
+        return
+    origin = local_origin(request)
+    if (not origin or request.headers.getlist("origin") != [origin]
+            or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"])):
+        raise HTTPException(403, "trusted_origin_required")
 
 
 class _ImportRoute(APIRoute):
@@ -33,9 +48,11 @@ class _ImportRoute(APIRoute):
 
         async def respond(request: Request):
             headers = {"Cache-Control": "no-store"}
-            if request.method == "POST" and get_settings().read_only:
-                raise HTTPException(403, "read_only", headers=headers)
             try:
+                if request.method == "POST":
+                    if get_settings().read_only:
+                        raise HTTPException(403, "read_only")
+                    require_statement_origin(request)
                 response = await handler(request)
             except RequestValidationError:
                 if not is_api_request(request):
@@ -55,8 +72,10 @@ async def _check_form(request: Request) -> None:
     if request.method != "POST":
         return
     form = await request.form()
-    allowed = {"expected_revision"} if "import_id" in request.path_params else {*_DEFAULT_FORM_VALUES, "file"}
-    if len(form.multi_items()) != len(form) or request.query_params or set(form) - allowed:
+    allowed = ({"expected_revision"} if "import_id" in request.path_params
+               else {*_DEFAULT_FORM_VALUES, "file", "action"})
+    if (len(form.multi_items()) != len(form) or request.query_params
+            or set(form) - allowed or form.get("action") == ""):
         raise HTTPException(422, "invalid_import_fields")
 
 
@@ -186,6 +205,7 @@ def _render_import(
         "structured_import.html",
         {
             "accounts": _accounts(),
+            "can_import": bool(local_origin(request)),
             "imported": imported,
             "parsed": parsed,
             "diagnostics": diagnostics or [],
@@ -206,12 +226,62 @@ def import_form(request: Request):
     return _render_import(request)
 
 
+def _saved_upload(
+    raw: bytes, file: UploadFile, limits: AdapterLimits, account_id: int,
+    adapter_kind: str, mapping: MappedCsvV1 | None, metadata: ImportMetadata,
+) -> RedirectResponse | None:
+    # A second preview write would reset a processed original to needs_review.
+    # Only return a readback when the retained bytes and choices still match.
+    digest = hashlib.sha256(raw).hexdigest()
+    with engine.read_conn(get_settings().db_path) as conn:
+        if repo_documents.find_by_sha(conn, digest) is None:
+            return None
+    _check_source(raw, file.filename or "statement-import", file.content_type, limits)
+    try:
+        saved = recover_preview(sha256=digest, account_id=account_id, adapter_kind=adapter_kind,
+                                mapping=mapping, metadata=metadata)
+    except (OSError, ValueError):
+        saved = None
+    if saved is None:
+        raise HTTPException(409, "File already saved. Check the original and mapping in Preview.")
+    return _redirect(saved["id"])
+
+
+def _confirm_new_upload(result: PreviewResult, actor: str) -> None:
+    imported, parsed = result.imported, result.parsed
+    if (imported["status"] != "preview_ready" or imported["evaluated_at"] is not None
+            or imported["attempt_number"] != 1 or not parsed or not parsed.rows
+            or any(row.is_pending for row in parsed.rows)):
+        return
+    # preview_import can return another request's unevaluated preview. Only
+    # the creating request has this server-issued ID in the append-only audit.
+    with engine.read_conn(get_settings().db_path) as conn:
+        created = conn.execute(
+            """SELECT 1 FROM structured_statement_import_audit audit
+               JOIN structured_statement_imports i ON i.id=audit.import_id
+               JOIN accounts a ON a.id=i.account_id AND a.is_active=1
+               WHERE i.id=? AND audit.event_kind='preview_created' AND audit.actor=?
+                 AND NOT EXISTS (SELECT 1 FROM structured_statement_imports later
+                                 WHERE later.source_document_id=i.source_document_id
+                                   AND later.attempt_number>i.attempt_number)""",
+            (imported["id"], actor),
+        ).fetchone()
+    if created:
+        if get_settings().read_only:
+            raise HTTPException(403, "read_only")
+        try:
+            confirm_import(imported["id"], expected_revision=imported["revision"], actor=actor)
+        except (OSError, ValueError, sqlite3.IntegrityError):
+            raise HTTPException(409, "Import could not be confirmed. Check the saved preview.") from None
+
+
 @router.post("/review/import/preview")
 async def import_preview(
     request: Request,
     file: UploadFile = File(...),
     account_id: int = Form(...),
     adapter_kind: str = Form(...),
+    action: Literal["preview", "import"] = Form("preview"),
     date_column: str = Form(_DEFAULT_FORM_VALUES["date_column"]),
     description_column: str = Form(_DEFAULT_FORM_VALUES["description_column"]),
     amount_column: str = Form(_DEFAULT_FORM_VALUES["amount_column"]),
@@ -256,9 +326,23 @@ async def import_preview(
         closing_balance=closing_balance,
     )
     limits = AdapterLimits()
+    actor = "web:structured-import"
     try:
         mapping, metadata = preview_options(submitted_values)
+        if action == "import":
+            if not any(account["id"] == account_id for account in _accounts()):
+                raise ValueError("Choose an active ledger account.")
+            if mapping:
+                columns = [v for k, v in mapping.as_dict().items() if k.endswith("_column") and v]
+                if len(columns) != len(set(columns)) or any(v != v.strip() for v in columns):
+                    raise ValueError("Choose distinct, exact CSV columns.")
         raw = await file.read(limits.max_bytes + 1)
+        if action == "import":
+            saved = _saved_upload(raw, file, limits, account_id, adapter_kind, mapping, metadata)
+            if saved is not None:
+                return saved
+            caller = f"api:{request.state.authority.api_client or 'legacy'}" if is_api_request(request) else actor
+            actor = f"{caller}:{request.state.request_id}"
         result = preview_import(
             raw=raw,
             original_name=file.filename or "statement-import",
@@ -267,9 +351,16 @@ async def import_preview(
             adapter_kind=adapter_kind,
             mapping=mapping,
             metadata=metadata,
+            actor=actor,
             limits=limits,
         )
-    except (StructuredImportError, ValueError, HTTPException):
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Check the statement period and saved evidence.") from None
+    except (StructuredImportError, ValueError, HTTPException) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code == 409:
+            if is_api_request(request):
+                raise
+            return _render_import(request, form_error=exc.detail, form_values=submitted_values, status_code=409)
         if is_api_request(request):
             raise HTTPException(400, "invalid_import_preview") from None
         return _render_import(
@@ -282,6 +373,8 @@ async def import_preview(
             form_values=submitted_values,
             status_code=400,
         )
+    if action == "import":
+        _confirm_new_upload(result, actor)
     return _redirect(int(result.imported["id"]))
 
 

@@ -29,6 +29,8 @@ Migration `052_card_roles.sql` adds an empty role table and enforces one primary
 
 Migration `053_bank_sync_schedules.sql` adds four empty tables for per-connection choices, retry status, initiating clients and editing grants. Verify on the backup copy that existing connections, Link sessions, consent, staged windows and card roles are unchanged. Older connections keep following the server settings until a member saves a choice. The upgrade assigns no client and does not opt anyone in. See [schedule access recovery](PLAID_SETUP.md#restore-access-to-schedule-settings) before replacing an editor.
 
+Migration `054_validated_intake.sql` adds empty intake evidence, decision and movement tables, indexes, append-only guards and a posting-source view. Verify migration twice on the backup copy. No old rows should change or be booked on upgrade. Reconciliation uses newly admitted evidence; reads do not trigger it. Check the ordered migration digest, original balances and relationships, foreign keys and the [coverage read](VALIDATED_INTAKE.md) before release.
+
 ## Documentation review
 
 Every feature, fix, and maintenance PR gets a documentation review, including internal changes. The author checks the exact diff against the supported workflows; the reviewer independently checks the affected claims and records the disposition in the PR's **Documentation review** section before sign-off. Do not require a documentation edit just to tick a box.

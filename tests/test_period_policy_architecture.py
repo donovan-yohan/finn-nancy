@@ -359,6 +359,10 @@ EXPECTED_DYNAMIC_SQL_SITES = {
     # Reviewed bounded SELECT count/page queries on the isolated Sandbox store.
     # Filter clauses are fixed SQL; caller data is exclusively bound values.
     "app/plaid_sandbox/store.py::Store._activity": 2,
+    # Posted evidence uses only a fixed SELECT field list and date-range CTE.
+    # The transaction ID and both dates are bound.
+    "app/reporting/posted.py::entries": 3,
+    "app/reporting/posted.py::posting_detail": 1,
     "app/web/routes/actions.py::_statement_line_months": 1,
 }
 

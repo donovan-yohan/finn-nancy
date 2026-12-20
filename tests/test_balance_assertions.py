@@ -20,12 +20,13 @@ from app.db import (
 from app.ingest.schemas import ExtractedStatement, StatementRow
 from app.reconcile import assertions
 from app.web.routes.review import router
+from tests.test_structured_import_web import _statement_browser
 
 
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return _statement_browser(app)
 
 
 def _make_account(conn, *, name="Test Acct", kind="chequing") -> int:

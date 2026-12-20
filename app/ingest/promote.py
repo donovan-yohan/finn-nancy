@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 from ..accounting.contract import FlowKind, currency_review_reason
+from ..banking.receipts import attachment_terms
 from ..config import get_settings
 from ..db import (
     repo_actions,
@@ -19,6 +20,7 @@ from ..db import (
     repo_merchant_knowledge,
 )
 from ..db.repo_merchant_knowledge import Evidence
+from ..reconcile import receipt_posting
 from ..reconcile.descriptor_normalization import DescriptorNormalizationError
 from .classify import resolve_category
 from .schemas import ExtractedReceipt
@@ -44,10 +46,18 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
         raise ValueError(f"{currency_reason}: receipt promotion blocked")
     external_id = "rcpt:" + sha256[:16]
     amount = -abs(int(receipt.total_cents or 0))  # expense -> negative
+    if conn.execute('''SELECT 1 FROM ingest_extractions e JOIN source_documents d ON d.id=e.source_document_id
+            WHERE d.id=? AND d.sha256=? AND d.kind='receipt' AND e.doc_kind='receipt'
+            AND e.transaction_id IS NOT NULL LIMIT 1''', (source_document_id, sha256)).fetchone():
+        return {'status': 'duplicate', 'external_id': external_id}
+    explicit_account = account_id
+    mapped_account = receipt_posting.receipt_account(conn, receipt, explicit_account)
     # Receipt account hints are not bank-account identity. Across-account equal
     # amounts stay in review even when the default account would hide a match.
     posted_on = _valid_date(receipt.purchased_on)
     original_extraction = None
+    day = None
+    unlisted = False
     if acknowledge_separate_purchase is not False:
         if (acknowledge_separate_purchase is not True or human_review is not True
                 or account_id is None or not isinstance(separate_purchase_reason, str)
@@ -72,22 +82,40 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
                                         writable=True, receipt_token=selection[0] if selection else None)
         if not comparison.candidate_revision or comparison.candidate_revision != candidate_revision:
             raise StaleReceiptCandidates('Check possible matches again for this total and date before confirming a separate purchase.')
-        candidates = comparison.candidates
+        candidates = comparison.candidates or []
     else:
         from ..reconcile.feed import receipt_candidates
-        candidates = receipt_candidates(conn, amount_cents=amount, posted_on=posted_on,
-                                        home_currency=settings.home_currency)
-    if candidates and acknowledge_separate_purchase is not True:
-        conn.execute("UPDATE ingest_extractions SET review_status='pending' WHERE id=?",
-                     (extraction_id,))
+        terms = attachment_terms(receipt.model_dump_json())
+        day = terms[1] if terms and (human_review or 'purchased_on' not in receipt.unreadable_fields) else None
+        candidates = receipt_candidates(conn, amount_cents=amount, posted_on=day,
+                                        home_currency=settings.home_currency) if day else []
+        unlisted = receipt_posting.unlisted_overlap(conn, amount=amount, currency=settings.home_currency, day=day)
+    if (candidates or unlisted) and acknowledge_separate_purchase is not True:
+        current = conn.execute('''SELECT e.review_status, d.status AS document_status FROM ingest_extractions e
+            JOIN source_documents d ON d.id=e.source_document_id
+            WHERE e.id=? AND d.id=? AND d.sha256=? AND d.kind='receipt' AND e.doc_kind='receipt'
+            AND d.status<>'archived' AND e.transaction_id IS NULL AND e.review_status IN ('auto','pending')
+            AND e.id=(SELECT MAX(id) FROM ingest_extractions WHERE source_document_id=d.id)''',
+            (extraction_id, source_document_id, sha256)).fetchone()
+        if current is None:
+            raise ValueError('receipt_not_current')
+        conn.execute("UPDATE ingest_extractions SET review_status='pending' WHERE id=?", (extraction_id,))
         repo_documents.set_status(conn, source_document_id, 'needs_review')
-        return {'status': 'needs_review', 'reason': 'bank_feed_receipt_candidate',
+        if (len(candidates) == 1 and not unlisted and not human_review and not settings.read_only
+                and current['review_status'] == 'auto' and current['document_status'] == 'staged'):
+            attached = receipt_posting.attach_purchase(
+                conn, extraction_id=extraction_id, receipt=receipt, target=candidates[0],
+                account_id=mapped_account, home_currency=settings.home_currency)
+            if attached:
+                return attached
+        return {'status': 'needs_review',
+                'reason': 'bank_feed_receipt_candidate' if day else 'invalid_receipt_date',
                 'extraction_id': extraction_id,
                 'candidate_transaction_ids': [r['id'] for r in candidates]}
     account_id = (
         int(account_id)
         if account_id is not None
-        else repo_ledger.ensure_default_account(conn, receipt.card_last4 or None)
+        else mapped_account or repo_ledger.ensure_default_account(conn)
     )
     account = conn.execute("SELECT currency FROM accounts WHERE id=?", (account_id,)).fetchone()
     account_currency_reason = currency_review_reason(
@@ -130,6 +158,10 @@ def promote_receipt(conn: sqlite3.Connection, *, source_document_id: int, sha256
              f'receipt:{extraction_id}:separate-purchase', separate_purchase_reason.strip(),
              original_extraction['extracted_json'], receipt.model_dump_json(),
              json.dumps([r['id'] for r in candidates])))
+    # Only the supplied account survives as explicit evidence on a linked receipt.
+    # Never endorse an extraction hint or the provisional ledger fallback.
+    conn.execute('UPDATE ingest_extractions SET proposed_account_id=? WHERE id=?',
+                 (explicit_account, extraction_id))
     repo_documents.link_extraction_txn(conn, extraction_id, txn_id, review_status="auto")
 
     proposal_id = None

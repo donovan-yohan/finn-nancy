@@ -54,8 +54,13 @@
       </div>
     </dl>
     {% endif %}
+    {% if imported.status == 'confirmed' %}
+    <p class="fn-prose">File confirmed. Only verified transactions count toward your totals.</p>
+    {% endif %}
     <p class="fn-muted">
       {{ imported.row_count }} parsed row{{ 's' if imported.row_count != 1 else '' }}
+      · {{ imported.staged_count }} staged
+      {% if imported.status == 'duplicate' %}· {{ imported.duplicate_count }} already imported{% endif %}
       · {{ imported.currency or 'currency unresolved' }}
       · adapter {{ imported.adapter_version }}
     </p>
@@ -88,6 +93,9 @@
     </div>
     {% endif %}
 
+    {% if imported.status == 'preview_ready' and parsed and parsed.rows | selectattr('is_pending') | first %}
+    <p class="fn-feedback" data-kind="notice">This file contains pending rows. Import leaves it in Preview.</p>
+    {% endif %}
     {% if parsed %}
     <p class="form-text">Parsed statement rows<span class="fn-capture-scroll-hint">. Scroll to compare all columns.</span></p>
     {% call table_region("Parsed statement rows") %}
@@ -100,7 +108,7 @@
             <th scope="col">Description</th>
             <th scope="col" class="text-end">Amount</th>
             <th scope="col">Currency</th>
-            <th scope="col">State</th>
+            <th scope="col">Source status</th>
           </tr>
         </thead>
         <tbody>
@@ -111,7 +119,7 @@
             <td>{{ row.description }}</td>
             <td class="text-end fn-money">{{ exact_money(row.amount_cents) }}</td>
             <td>{{ row.currency }}</td>
-            <td>{{ 'pending' if row.is_pending else 'posted' }}</td>
+            <td>{% if row.is_pending %}Pending{% elif row.anchor.get('adapter') == 'mapped_csv' and not row.anchor.get('posted') %}Status unknown{% else %}Posted{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -124,8 +132,8 @@
     <form class="fn-editor" method="post" action="/review/import/{{ imported.id }}/confirm">
       <input type="hidden" name="expected_revision" value="{{ imported.revision }}">
       <p class="fn-muted">
-        Confirmation re-reads and verifies the original, checks the full row
-        multiset for overlap, then stages every row or none.
+        We check the original and look for duplicates before staging any rows.
+        Verified transactions can be recorded immediately.
       </p>
       <button class="btn btn-finn" type="submit">
         {{ 'Record evidence for review' if review_reasons else 'Confirm and stage all rows' }}
@@ -133,8 +141,7 @@
     </form>
     {% elif imported.status == 'needs_review' %}
     <p class="fn-feedback" data-kind="error">
-      Confirmation is fail-closed for malformed, mixed-currency, foreign-currency,
-      account-conflict, and partial-overlap imports. No rows were staged.
+      No rows were staged. Check the file, account, currency and possible duplicates above.
     </p>
     {% endif %}
   </section>
@@ -143,7 +150,7 @@
   {% if not capture_read_only %}
   <section class="fn-section fn-stack" aria-labelledby="new-import-title">
     <h2 id="new-import-title">Choose source and mapping</h2>
-    <p class="fn-prose fn-muted">Desktop month-end tool. Preview a mapped CSV or OFX/QFX file before staging rows for reconciliation. This path does not call a language model.</p>
+    <p class="fn-prose fn-muted">Preview saves the original file without recording transactions.{% if can_import %} Import also confirms the file if it’s new and passes all checks.{% endif %}</p>
     {% if not accounts %}
     <p class="fn-feedback" data-kind="notice">No active ledger accounts. <a href="/manage">Add an account</a> before creating a preview.</p>
     {% endif %}
@@ -190,10 +197,10 @@
 
       <fieldset class="statement-form-wide statement-csv-fields fn-stack"
                 data-csv-mapping-fields>
-        <legend class="form-text">CSV v1 explicit mapping</legend>
+        <legend class="form-text">CSV columns</legend>
         <p class="fn-muted">
-          Column names are exact and never guessed. For debit/credit exports,
-          clear “signed amount” and fill both debit and credit.
+          Use exact column names. Include currency and pending status if present.
+          For separate debits and credits, clear “Signed amount column” and enter both column names.
         </p>
         <div class="fn-form-grid statement-form-grid">
           <label class="fn-field"><span class="form-label">Date column</span>
@@ -280,11 +287,8 @@
       </fieldset>
 
       <div class="statement-form-wide">
-        <p class="form-text">Optional statement-level evidence</p>
-        <p class="fn-muted">
-          Add values the export does not contain. They remain versioned with this
-          preview and can be audited in statement review.
-        </p>
+        <p class="form-text">Statement details (optional)</p>
+        <p class="fn-muted">Add dates or balances missing from the file.</p>
       </div>
       <label class="fn-field"><span class="form-label">Period starts</span>
         <input class="form-control" type="date" name="period_start_on"
@@ -306,8 +310,11 @@
         <input class="form-control" type="text" name="closing_balance" inputmode="decimal"
                value="{{ form_values.get('closing_balance') }}">
       </label>
-      <div class="statement-form-wide">
-        <button class="btn btn-finn" type="submit">Create deterministic preview</button>
+      <div class="statement-form-wide fn-actions">
+        <button class="btn {{ 'btn-outline-secondary' if can_import else 'btn-finn' }}" type="submit" name="action" value="preview">Preview</button>
+        {% if can_import %}
+        <button class="btn btn-finn" type="submit" name="action" value="import">Import</button>
+        {% endif %}
       </div>
     </form>
   </section>

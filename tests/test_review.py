@@ -20,12 +20,13 @@ from app.ingest.schemas import ExtractedReceipt, ExtractedStatement, StatementRo
 from app.ingest.storage import capture
 from app.web.routes.review import router
 from tests.test_design_evidence import Forms
+from tests.test_structured_import_web import _statement_browser
 
 
-def _client() -> TestClient:
+def _client(*, statement: bool = False) -> TestClient:
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return _statement_browser(app) if statement else TestClient(app)
 
 
 def _seed_needs_review(
@@ -449,7 +450,7 @@ def test_receipt_approve_rejects_statement_extraction(app_env):
 def test_statement_account_resolution_stops_at_received_until_approval(app_env):
     doc_id, extraction_id = _seed_statement_review(app_env)
 
-    r = _client().post(
+    r = _client(statement=True).post(
         f"/review/{extraction_id}/approve-statement", data={"account_id": "1"}
     )
     assert r.status_code in (200, 303)
@@ -479,7 +480,7 @@ def test_statement_account_resolution_stops_at_received_until_approval(app_env):
 
 def test_statement_account_can_be_corrected_before_approval(app_env):
     doc_id, extraction_id = _seed_statement_review(app_env)
-    client = _client()
+    client = _client(statement=True)
 
     first = client.post(
         f"/review/{extraction_id}/approve-statement", data={"account_id": "1"}
@@ -512,7 +513,7 @@ def test_approve_statement_replaces_prior_account_lines(app_env):
         app_env, staged_account_id=1, closing_balance_cents=9999
     )
 
-    r = _client().post(
+    r = _client(statement=True).post(
         f"/review/{extraction_id}/approve-statement", data={"account_id": "2"}
     )
     assert r.status_code in (200, 303)
@@ -541,7 +542,7 @@ def test_review_and_recon_resolve_account_identically(app_env):
     app = FastAPI()
     app.include_router(router)
     app.include_router(recon_router)
-    client = TestClient(app)
+    client = _statement_browser(app)
 
     assert client.post(
         f"/review/{review_extraction}/approve-statement", data={"account_id": "1"}
@@ -584,7 +585,7 @@ def test_review_and_recon_resolve_account_identically(app_env):
 def test_approve_statement_requires_new_account_name(app_env):
     _, extraction_id = _seed_statement_review(app_env)
 
-    r = _client().post(
+    r = _client(statement=True).post(
         f"/review/{extraction_id}/approve-statement",
         data={"account_id": "", "name": "", "kind": "chequing"},
     )
@@ -595,7 +596,7 @@ def test_approve_statement_requires_new_account_name(app_env):
 def test_approve_statement_rejects_invalid_account_kind(app_env):
     _, extraction_id = _seed_statement_review(app_env)
 
-    r = _client().post(
+    r = _client(statement=True).post(
         f"/review/{extraction_id}/approve-statement",
         data={"account_id": "", "name": "New account", "kind": "invalid"},
     )
@@ -606,7 +607,7 @@ def test_approve_statement_rejects_invalid_account_kind(app_env):
 def test_approve_statement_rejects_nonexistent_account(app_env):
     _, extraction_id = _seed_statement_review(app_env)
 
-    r = _client().post(
+    r = _client(statement=True).post(
         f"/review/{extraction_id}/approve-statement", data={"account_id": "999999"}
     )
 
@@ -616,7 +617,7 @@ def test_approve_statement_rejects_nonexistent_account(app_env):
 def test_approve_statement_creates_account(app_env):
     doc_id, extraction_id = _seed_statement_review(app_env)
 
-    r = _client().post(
+    r = _client(statement=True).post(
         f"/review/{extraction_id}/approve-statement",
         data={
             "account_id": "",
@@ -667,7 +668,7 @@ def test_reject(app_env, make_jpeg, fake_llm):
 def test_reject_statement_excludes_null_account_lines_but_preserves_evidence(app_env):
     doc_id, extraction_id = _seed_statement_review(app_env)
 
-    r = _client().post(f"/review/{extraction_id}/reject")
+    r = _client(statement=True).post(f"/review/{extraction_id}/reject")
     assert r.status_code in (200, 303)
 
     with engine.read_conn(app_env) as conn:
@@ -687,7 +688,7 @@ def test_reject_statement_excludes_resolved_account_lines(app_env):
         app_env, staged_account_id=1, closing_balance_cents=9999
     )
 
-    r = _client().post(f"/review/{extraction_id}/reject")
+    r = _client(statement=True).post(f"/review/{extraction_id}/reject")
     assert r.status_code in (200, 303)
 
     with engine.read_conn(app_env) as conn:

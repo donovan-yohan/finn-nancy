@@ -121,11 +121,17 @@ def decide(conn, subject_id, *, home_currency, fingerprint, operation_key, actio
         else:
             raise BankingError('invalid_decision')
         result = {'status': 'matched' if action == 'match' else 'booked', 'transaction_id': transaction_id}
+    return record(conn, subject_id, o['observation_id'], b['id'] if b else None,
+                  operation_key=operation_key, request=request, result=result, actor=actor, reason=reason)
+
+
+def record(conn, subject_id, observation_id, binding_id, *, operation_key, request, result, actor, reason):
+    """Persist disposition and accepted evidence atomically in the caller's writer."""
     conn.execute('INSERT INTO bank_operations(operation_key,request_json,result_json,actor,reason) VALUES (?,?,?,?,?)',
                  (operation_key, request, canonical(result), actor, reason))
-    if action in {'new','match'}:
+    if result['status'] in {'booked', 'matched'}:
         conn.execute('''INSERT INTO bank_associations(subject_id,observation_id,binding_id,transaction_id,operation_key,actor,reason)
-            VALUES (?,?,?,?,?,?,?)''', (subject_id, o['observation_id'], b['id'], transaction_id, operation_key, actor, reason))
+            VALUES (?,?,?,?,?,?,?)''', (subject_id, observation_id, binding_id, result['transaction_id'], operation_key, actor, reason))
     return result
 
 
@@ -150,12 +156,13 @@ def receipt_candidates(conn, *, amount_cents: int, posted_on: str,
 
 
 def attach_receipt(conn, *, extraction_id: int, transaction_id: int, operation_key: str, reason: str,
-                   home_currency: str):
+                   home_currency: str, actor: str = 'operator:household'):
     from ..ingest.schemas import ExtractedReceipt
     from ..db import repo_documents
     existing = conn.execute('SELECT * FROM bank_receipt_evidence WHERE extraction_id=?', (extraction_id,)).fetchone()
     if existing:
-        if existing['transaction_id'] != transaction_id or existing['operation_key'] != operation_key or existing['reason'] != reason:
+        if (existing['transaction_id'] != transaction_id or existing['operation_key'] != operation_key
+                or existing['reason'] != reason or existing['actor'] != actor):
             raise BankingError('receipt_evidence_conflict')
         return {'status': 'attached', 'transaction_id': transaction_id}
     if not operation_key.strip() or len(operation_key)>180 or not reason.strip() or len(reason)>500:
@@ -178,7 +185,7 @@ def attach_receipt(conn, *, extraction_id: int, transaction_id: int, operation_k
         raise BankingError('invalid_receipt_target')
     repo_period_policy.guard_transaction_write(conn, transaction_id, extra_month=receipt.purchased_on[:7])
     conn.execute('''INSERT INTO bank_receipt_evidence(extraction_id,source_document_id,transaction_id,actor,reason,operation_key)
-        VALUES (?,?,?,'operator:household',?,?)''', (extraction_id, extraction['source_document_id'], transaction_id, reason, operation_key))
+        VALUES (?,?,?,?,?,?)''', (extraction_id, extraction['source_document_id'], transaction_id, actor, reason, operation_key))
     repo_documents.link_extraction_txn(conn, extraction_id, transaction_id, review_status='approved')
     repo_documents.set_status(conn, extraction['source_document_id'], 'processed')
     # No category assertion: attaching a receipt does not approve its model guess.

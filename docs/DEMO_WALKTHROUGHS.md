@@ -54,7 +54,7 @@ In `household-v1`, go straight to **More → Reconcile** for June 2026 and revie
 
 1. For a new statement, set up the account and its policy in **Manage → Account statement policies**. Use **Upload** for a PDF, then select **Review statement** in **Processing** when available. For structured files, use **Review inbox → Import CSV or OFX/QFX**.
 2. For CSV or OFX/QFX, choose the ledger account and source details and select **Create deterministic preview**. Check the mapping, dates, signed amounts, currency, and balances before **Confirm and stage all rows** or **Record evidence for review**, whichever is offered.
-3. In statement review, check the original, metadata and rows before **Approve statement** where required. Continue to **Reconcile** for that month. Staged rows are not booked expenses.
+3. In statement review, check the original, metadata and rows before **Approve statement** where required. Continue to **Reconcile** for that month. Check which rows have already been matched or recorded.
 4. Select **Confirm match** only if the statement line and existing transaction agree. Use **Create transaction** only for genuinely new activity. Leave ambiguity in review rather than inferring a purchase, transfer, refund, or income from the sign.
 5. In **Activity**, expand the matched transaction and check both originals.
 
@@ -71,8 +71,8 @@ In `household-v1`, go straight to **More → Reconcile** for June 2026 and revie
 
 1. In a new workspace, open **More → Connections** and choose **Add yourself**, then **Add household member** as needed. The sandbox already has Alex and Jo. Members are not separate logins and do not grant bank access. For local-only use, maintain accounts in **Manage** and stop here.
 2. Outside the sandbox, complete [optional Plaid setup](PLAID_SETUP.md). In the relevant member's section, open **Add bank for [name]**, read the disclosure, and choose **Give consent for [name]** if the member agrees. Then choose **Connect bank for [name]** and **Open Plaid for [name]**. Return to Connections after Hosted Link; confirm the result there, not from the redirect.
-3. Use **Load accounts** if the connection is active but no accounts are shown. In **Set up account**, choose the **Ledger account**, **Account owner**, **Use in household review**, and **Bank feed source**, then **Save changes**. Map two feeds for the same joint account to one ledger account: one **Main source**, the other **Matching source** for existing transactions only.
-4. Choose **Sync**, then **Review bank feed → Review transaction** to decide what to match or record. Sync itself does neither.
+3. Use **Load accounts** if the connection is active but no accounts are shown. In **Set up account**, choose the **Ledger account**, **Account owner**, **Household activity**, and **Bank feed source**, then **Save changes**. Map two feeds for the same joint account to one ledger account: one **Main source**, the other **Matching source** for existing transactions only.
+4. Choose **Sync**, then **Review bank feed**. Main sources can record verified activity immediately. Use **Review transaction** for an unresolved row.
 
 **Check:** the member attached to the connection identifies whose access was authorized, not who owns each account. Sync does not establish statement coverage.
 

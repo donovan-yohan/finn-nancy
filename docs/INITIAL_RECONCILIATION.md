@@ -32,7 +32,7 @@ fn api POST /connections/data/sync --data selected-connection.json
 fn api GET /connections/data/feed
 ```
 
-The sync body contains `connection_id`. A complete accepted window preserves immutable added/modified/removed observations. It does not create transactions or satisfy expected monthly statements. Actual provider coverage varies by account; absence from this feed does not prove that a legacy transaction is invalid.
+The sync body contains `connection_id`. A complete accepted window preserves immutable added/modified/removed observations. [Local reconciliation](VALIDATED_INTAKE.md) can record or match verified activity immediately. Read existing associations before making a decision. This does not satisfy expected monthly statements. Actual provider coverage varies by account; absence from this feed does not prove that a legacy transaction is invalid.
 
 Keep four groups in the review notes: known overlap, genuinely missing activity, retained legacy-only history, and unresolved ambiguity. Record the observed date range per included account, not an assumed complete history range. Large feeds must fit the generic CLI's bounded response; do not interpret a size error as an empty result.
 

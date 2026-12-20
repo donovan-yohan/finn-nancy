@@ -42,7 +42,8 @@ def _system_prompt() -> str:
         "statement explicitly says there were no transactions. For every metadata field, "
         "provide field_confidence and a 1-based field_pages source page; every row needs its "
         "1-based page_number and per-field confidence. Set is_pending=true for rows the "
-        "statement marks pending/authorized-but-not-posted. Set confidence in [0,1]."
+        "statement marks pending/authorized-but-not-posted. Set is_pending=false only for posted "
+        "rows. Omit it if the status is unclear. Set confidence in [0,1]."
     )
 
 

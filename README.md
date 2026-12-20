@@ -73,7 +73,7 @@ The replay checks the original files and report totals. To try the buttons yours
 | Explain a month | Period statements and close checks |
 | Plan from recorded activity | Insights, categories and budgets, Goals |
 
-A bank-feed observation is not automatically a booked transaction or a complete statement. Suggested categories still need approval. [Open the walkthroughs](docs/DEMO_WALKTHROUGHS.md).
+Finn Nancy [records verified postings](docs/VALIDATED_INTAKE.md) from primary bank feeds and validated statements. A sync cannot replace a required statement. Unclear matches stay separate from verified purchases. [Open the walkthroughs](docs/DEMO_WALKTHROUGHS.md).
 
 ## Hosting and privacy
 

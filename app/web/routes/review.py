@@ -39,7 +39,7 @@ from ..match_review import MatchReviewRequired
 from ..processing import ProcessingPage, file_key, review_target
 from ..templating import templates
 from .manage import ACCOUNT_KINDS
-from .structured_imports import render_import_detail
+from .structured_imports import render_import_detail, require_statement_origin
 
 
 def _require_writable_review(request: Request) -> None:
@@ -48,6 +48,7 @@ def _require_writable_review(request: Request) -> None:
 
 
 router = APIRouter(dependencies=[Depends(_require_writable_review)])
+_statement_writes = APIRouter(dependencies=[Depends(require_statement_origin)])
 
 
 def _statement_redirect(doc_id: int, notice: str = "") -> RedirectResponse:
@@ -565,7 +566,7 @@ def approve(
     return RedirectResponse("/review", status_code=303)
 
 
-@router.post("/review/{extraction_id}/approve-statement")
+@_statement_writes.post("/review/{extraction_id}/approve-statement")
 def approve_statement(
     extraction_id: int,
     account_id: str = Form(""),
@@ -677,7 +678,7 @@ def approve_statement(
     )
 
 
-@router.post("/review/statement/{doc_id}/metadata")
+@_statement_writes.post("/review/statement/{doc_id}/metadata")
 def update_statement_metadata(
     doc_id: int,
     expected_revision: int = Form(...),
@@ -730,7 +731,7 @@ def update_statement_metadata(
     return _statement_redirect(doc_id, "Statement metadata saved and audited.")
 
 
-@router.post("/review/statement/{doc_id}/row/{line_id}")
+@_statement_writes.post("/review/statement/{doc_id}/row/{line_id}")
 def correct_statement_row(
     doc_id: int,
     line_id: int,
@@ -775,7 +776,7 @@ def correct_statement_row(
     return _statement_redirect(doc_id, "Statement row corrected and audited.")
 
 
-@router.post("/review/statement/{doc_id}/row")
+@_statement_writes.post("/review/statement/{doc_id}/row")
 def add_statement_row(
     doc_id: int,
     expected_review_revision: int = Form(...),
@@ -851,7 +852,7 @@ def _set_statement_row_disposition(
     return _statement_redirect(doc_id, f"Statement row {verb} with audit history.")
 
 
-@router.post("/review/statement/{doc_id}/row/{line_id}/exclude")
+@_statement_writes.post("/review/statement/{doc_id}/row/{line_id}/exclude")
 def exclude_statement_row(
     doc_id: int,
     line_id: int,
@@ -869,7 +870,7 @@ def exclude_statement_row(
     )
 
 
-@router.post("/review/statement/{doc_id}/row/{line_id}/restore")
+@_statement_writes.post("/review/statement/{doc_id}/row/{line_id}/restore")
 def restore_statement_row(
     doc_id: int,
     line_id: int,
@@ -887,7 +888,7 @@ def restore_statement_row(
     )
 
 
-@router.post("/review/statement/{doc_id}/approve")
+@_statement_writes.post("/review/statement/{doc_id}/approve")
 def approve_statement_review(
     doc_id: int,
     expected_revision: int = Form(...),
@@ -916,7 +917,7 @@ def approve_statement_review(
     )
 
 
-@router.post("/review/statement/{doc_id}/archive")
+@_statement_writes.post("/review/statement/{doc_id}/archive")
 def archive_statement_review(
     doc_id: int,
     reason: str = Form(...),
@@ -935,8 +936,11 @@ def archive_statement_review(
     return RedirectResponse("/review", status_code=303)
 
 
+router.include_router(_statement_writes)
+
+
 @router.post("/review/{extraction_id}/reject")
-def reject(extraction_id: int, receipt_token: Annotated[list[str] | None, Form()] = None):
+def reject(request: Request, extraction_id: int, receipt_token: Annotated[list[str] | None, Form()] = None):
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
         extraction = conn.execute(
@@ -947,6 +951,7 @@ def reject(extraction_id: int, receipt_token: Annotated[list[str] | None, Form()
         if extraction["doc_kind"] == "receipt" or receipt_token is not None:
             _require_current_receipt(conn, extraction, receipt_token)
         if extraction["doc_kind"] == "statement":
+            require_statement_origin(request)
             try:
                 repo_statement_reviews.archive_source(
                     conn,
@@ -968,12 +973,13 @@ def reject(extraction_id: int, receipt_token: Annotated[list[str] | None, Form()
 
 
 @router.post("/review/doc/{doc_id}/delete")
-def delete_doc(doc_id: int):
+def delete_doc(request: Request, doc_id: int):
     settings = get_settings()
     with engine.write_tx(settings.db_path) as conn:
         try:
             review = repo_statement_reviews.get_for_document(conn, doc_id)
             if review is not None:
+                require_statement_origin(request)
                 repo_statement_reviews.archive_source(
                     conn,
                     doc_id,

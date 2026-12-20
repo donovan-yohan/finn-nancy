@@ -215,7 +215,7 @@ class HouseholdTemplateTests(unittest.TestCase):
         self.assertIn('data-draft-key="82:fixture&lt;&amp;&gt;"', html)
         self.assertIn('&lt;script&gt;bad()&lt;/script&gt;', html)
         self.assertNotIn('<script>bad()', html)
-        self.assertIn('Main source · Record after review', html)
+        self.assertIn('Main source · Record verified activity', html)
         self.assertIn('Matching source · Existing transactions only', html)
         self.assertIn('data-save disabled', html)
 
@@ -298,7 +298,7 @@ class HouseholdTemplateTests(unittest.TestCase):
         self.assertIn('Synthetic Rowan', summary)
         self.assertNotIn('Synthetic Avery', summary)
         self.assertIn('Ledger savings', summary)
-        self.assertIn('Included in review', summary)
+        self.assertIn('Included in household', summary)
         self.assertIn('Matching source', summary)
 
     def test_read_only_disables_all_mutations_but_navigation_survives(self):

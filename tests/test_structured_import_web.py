@@ -8,10 +8,15 @@ from fastapi.testclient import TestClient
 from app.db import engine
 
 
+def _statement_browser(app, *, follow_redirects: bool = True) -> TestClient:
+    origin = "http://127.0.0.1:8080"
+    return TestClient(app, base_url=origin, headers={"Origin": origin}, follow_redirects=follow_redirects)
+
+
 def _client() -> TestClient:
     from app.web.app import create_app
 
-    return TestClient(create_app())
+    return _statement_browser(create_app())
 
 
 def _preview(
@@ -52,10 +57,10 @@ def test_desktop_import_preview_confirm_and_structured_statement_review(app_env)
     client = _client()
     form = client.get("/review/import")
     assert form.status_code == 200
-    assert "desktop month-end tool" in form.text.lower()
-    assert "does not call a language model" in form.text.lower()
+    assert "preview saves the original file without recording transactions" in form.text.lower()
     assert 'accept=".csv,.ofx,.qfx' in form.text
-    assert "column names are exact and never guessed" in form.text.lower()
+    assert "Use exact column names." in form.text
+    assert "Add dates or balances missing from the file." in form.text
     assert "<fieldset" in form.text
     assert "data-csv-mapping-fields" in form.text
     assert "data-structured-import-format" in form.text

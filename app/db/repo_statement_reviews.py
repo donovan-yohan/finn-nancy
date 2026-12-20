@@ -413,23 +413,19 @@ def record_row_evidence(
             min(scores) if scores else _confidence(parsed.confidence)
         )
         anchor_id = anchors.get(int(parsed_row.page_number or 0), one_page)
-        conn.execute(
+        key_prefix = f"extraction:{extraction_id}:row:{index}"
+        facts = [(key_prefix, "row_snapshot", parsed_row.model_dump_json())]
+        # A default False on a parsed row is not evidence of posting.
+        if "is_pending" in parsed_row.model_fields_set:
+            facts.append((f"{key_prefix}:is_pending", "is_pending", _json(parsed_row.is_pending)))
+        conn.executemany(
             """INSERT OR IGNORE INTO statement_field_evidence(
                  evidence_key, statement_review_id, statement_line_id,
                  extraction_id, field_name, original_value_json, confidence,
                  source_anchor_id, origin
-               )
-               VALUES (?,?,?,?,?,?,?,?, 'extractor')""",
-            (
-                f"extraction:{extraction_id}:row:{index}",
-                int(review_id),
-                int(line["id"]),
-                int(extraction_id),
-                "row_snapshot",
-                parsed_row.model_dump_json(),
-                confidence,
-                anchor_id,
-            ),
+               ) VALUES (?,?,?,?,?,?,?,?, 'extractor')""",
+            [(key, int(review_id), int(line["id"]), int(extraction_id), field, value,
+              confidence, anchor_id) for key, field, value in facts],
         )
 
 
@@ -1562,6 +1558,9 @@ def approve(
             {"source_document_id": int(updated["source_document_id"])},
             source_document_id=int(updated["source_document_id"]),
         )
+        if state == "approved":
+            from ..reconcile import intake
+            intake.after_statement(conn, int(updated["source_document_id"]))
     return updated, result
 
 

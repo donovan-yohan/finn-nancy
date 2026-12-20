@@ -5,7 +5,7 @@
 {% block styles %}{{ super() }}<link rel="stylesheet" href="/static/foundation/banking.css">{% endblock %}
 {% block content %}
 <section class="banking" data-banking="feed">
-  {% call ui.page_header('Bank feed', description='Activity can show posted transactions before you confirm them here.') %}{{ ui.role_link('Connections', '/connections', 'finn') }}{% endcall %}
+  {% call ui.page_header('Bank feed', description='Activity may include transactions that haven’t been verified yet.') %}{{ ui.role_link('Connections', '/connections', 'finn') }}{% endcall %}
   {% if rogers or receipts %}<div id="banking-error" class="fn-feedback" role="alert" tabindex="-1" hidden></div>{% endif %}
   <div class="banking-feed">
     {% for row in rows %}

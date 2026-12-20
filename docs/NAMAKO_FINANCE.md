@@ -1,5 +1,13 @@
 # Namako finance machine interface
 
+## Read verified intake
+
+Use `GET /api/finance/coverage?month=YYYY-MM` and the `posting` object on
+transaction detail to [check sources and exceptions](VALIDATED_INTAKE.md).
+Do not post a purchase again because its category is broad. Use the existing
+[statement import](STRUCTURED_IMPORT_API.md) with `action=import` only when
+authorized to stage; an omitted action remains preview-only.
+
 ## Authority and design
 
 The interface serves one trusted household. There are no application logins, roles or per-endpoint permission scopes. Direct clients authenticate with the legacy `API_TOKEN` or an independently revocable [named API client](API_CLIENT_ACCESS.md) token. A valid bearer key can call the same HTTP endpoints and form workflows as the frontend, including `/actions` decision and undo routes. The dedicated finance JSON adapter still creates category proposals; an authenticated client may drive the existing decision workflow itself rather than requiring a separate human merely because it is an agent.

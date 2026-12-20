@@ -14,6 +14,7 @@ from app.db import engine, repo_close, repo_documents, repo_ledger
 from app.ingest.schemas import ExtractedReceipt
 from tests.test_recon_ui import _insert_doc, _insert_line
 from tests.test_statement_reviews import _parsed, _review
+from tests.test_structured_import_web import _statement_browser
 
 
 class Forms(HTMLParser):
@@ -170,6 +171,7 @@ def test_receipt_decisions_keep_native_fields_and_confirmations(evidence_app):
 
 def test_statement_blocker_revision_and_restore_paths(evidence_app):
     client, db = evidence_app
+    client = _statement_browser(client.app)
     ids = seed_evidence(db)
     doc = ids['statement']
     page = client.get(f'/review/statement/{doc}')
@@ -304,6 +306,7 @@ def test_equal_amount_receipt_retains_attach_and_separate_purchase(evidence_app)
 
 def test_closed_period_statement_correction_preserves_source(evidence_app):
     client, db = evidence_app
+    client = _statement_browser(client.app)
     ids = seed_evidence(db)
     doc = ids['statement']
     page = client.get(f'/review/statement/{doc}')

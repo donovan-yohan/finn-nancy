@@ -19,6 +19,14 @@ V1 uses signed integer cents in one home currency:
   corroborates that row or supplies one missing row; it never creates a second
   expense.
 - Transaction splits must sum exactly to the signed transaction amount.
+
+[Validated intake](VALIDATED_INTAKE.md) checks posting evidence separately
+from a ledger date. `movement_details` preserves explicit borrowing, withdrawal,
+charged interest, investment transfer and debt payment facts against a transaction
+incarnation. For an installment, principal plus charged interest must equal the
+debit. Principal is not spending. These movements use `unknown` in the legacy
+flow field so a consumer without the component evidence cannot infer meaning
+from sign. They do not alter frozen reports or authorize a clean Close.
 - Source identity is durable: receipt transactions link to receipt documents;
   promoted statement rows link to their source row; edited extraction retains
   the original extracted value and human-edit provenance.

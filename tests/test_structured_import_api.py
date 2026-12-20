@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
 from app.db import engine
+from tests.test_structured_import_web import _statement_browser
 
 
 ROOT = '/api/structured-imports'
@@ -317,7 +318,8 @@ def test_browser_pdf_uses_ordinary_upload_not_structured_preview(client, empty_d
     del client.headers['authorization']
     file = ('private-source.pdf', statement_pdf, 'application/pdf')
     before = _snapshot(empty_db)
-    refused = client.post(PREVIEW, data={'account_id': '7', 'adapter_kind': adapter}, files={'file': file})
+    with closing(_statement_browser(client.app, follow_redirects=False)) as browser:
+        refused = browser.post(PREVIEW, data={'account_id': '7', 'adapter_kind': adapter}, files={'file': file})
     assert refused.status_code == 400 and 'Preview not created' in refused.text
     assert 'use Upload instead' in refused.text
     assert 'private-source.pdf' not in refused.text
@@ -396,7 +398,7 @@ def test_read_only_keeps_pending_evidence_without_import_forms(client, empty_db,
     page = f'/review/import/{attempt}'
     confirm = f'{page}/confirm'
     before = _snapshot(empty_db)
-    with closing(TestClient(client.app, follow_redirects=False)) as browser:
+    with closing(_statement_browser(client.app, follow_redirects=False)) as browser:
         selected = handoff(browser.get('/processing').text, doc)
         editor = browser.get(page).text
         assert f'action="{PREVIEW}"' in editor and f'action="{confirm}"' in editor and action in editor
@@ -405,15 +407,18 @@ def test_read_only_keeps_pending_evidence_without_import_forms(client, empty_db,
         assert _json(client.get(detail)) == {**writable, 'can_confirm': False}
         inbox = browser.get('/review').raise_for_status().text
         assert f'href="{page}"' in inbox and 'href="/review/import"' not in inbox
-        assert browser.post(confirm, data={'expected_revision': writable['revision']}).status_code == 403
-        assert _upload(browser, CSV).status_code == 403
+        refused = browser.post(confirm, data={'expected_revision': writable['revision']})
+        assert refused.status_code == 403 and refused.json()['detail'] == 'read_only'
+        refused = _upload(browser, CSV)
+        assert refused.status_code == 403 and refused.json()['detail'] == 'read_only'
         original = f'/review/doc/{doc}/file'
         assert browser.get(original).content == raw
         for path in (page, selected):
             response = browser.get(path)
             assert response.status_code == 200
             assert f'href="{original}"' in response.text and 'Generated debit' in response.text
-            assert 'Immutable preview' in response.text and '>pending<' in response.text
+            assert 'Immutable preview' in response.text
+            assert response.text.count('<td>Pending</td>') == len(writable['rows'])
             if currency == b'EUR':
                 assert 'foreign currency' in response.text
             assert f'action="{confirm}"' not in response.text and action not in response.text

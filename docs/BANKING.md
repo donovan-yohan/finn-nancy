@@ -43,6 +43,11 @@ client continuity, not personal authentication on a shared device.
 
 ## Transaction staging and disclosure
 
+After a window commits or an account is included, [local reconciliation](VALIDATED_INTAKE.md)
+checks eligible postings. The feed can show the association immediately. This
+works without a model and does not grant statement coverage. Inspect the
+accepted observation before deciding whether any manual action is needed.
+
 Every `/transactions/sync` page asks Plaid for `options.include_original_description=true`.
 `name` remains the normal feed/ledger description. The original descriptor,
 merchant entity ID and up to 16 typed counterparties (name, entity ID, type and
@@ -74,7 +79,9 @@ See [optional setup](PLAID_SETUP.md#optional-automatic-staging) for automatic
 staging. The lifespan poller uses per-connection local single flight with manual
 sync and the same cursor/generation commit fence. It rechecks current member
 consent, the original consent revision, opt-in and an included active account at
-admission, dispatch and activation. No provider call spans a SQLite write lock.
+admission, dispatch and activation. Repeating a current grant keeps its ID.
+Withdrawal and a subsequent grant are separate revisions, not a continuation
+of the old grant. No provider call spans a SQLite write lock.
 After a failure or `not_ready`, the running server waits at least 15 elapsed
 minutes before an automatic retry, even if the clock jumps ahead. `retry_at`
 is the UTC deadline. `next_attempt_at` also accounts for the elapsed delay
@@ -108,7 +115,7 @@ and source-document evidence through the existing category-state machinery.
 Do not include `bank_connections.token_ref`, `bank_link_sessions.token_ref`,
 credentials, access tokens or Link tokens in machine responses/digests.
 
-New booking permits only explicitly reviewed purchase, fee, income or interest;
+The manual **Record new** action permits only explicitly reviewed purchase, fee, income or interest;
 unknown, relationship-dependent and system-balance flows remain review. The
 canonical ledger stays the authority for statement clearing and category writes.
 
