@@ -163,8 +163,8 @@ def unallocated(conn, coverage, accounts):
             if r['source']=='bank' and r['reason']=='unsupported_breakdown' and r['state']=='held'}
     if not held:
         return []
-    eligible = {a['id']:a for a in accounts if a['is_active'] and not a['excluded']
-                and a['kind'] in ('chequing','savings')}
+    # The cash report determines historical scope from these debits as well as ledger rows.
+    eligible = {a['id']:a for a in accounts if not a['excluded'] and a['kind'] in ('chequing','savings')}
     result = []
     candidates = conn.execute("""SELECT s.id,s.observation_id,o.description,f.reference_hash,
             b.account_id,b.owner_member_id,b.ownership

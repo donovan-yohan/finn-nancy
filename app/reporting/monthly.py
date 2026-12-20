@@ -62,7 +62,7 @@ def read(*, month=None, cash_account=None, metric='posted', page=1, limit=25, re
             views.attach_originals(conn, entries[offset:offset+400], include_names=False)
         version = state_digest({'originals':originals, 'month':month, 'currency':currency, 'accounts':accounts, 'cash':cash,
                                 'sources':coverage['sources'], 'issues':coverage['rows'], 'figures':totals,
-                                'entries':entries})
+                                'entries':entries, 'parts':figures.parts})
         if revision and version != revision:
             raise ChangedReport('The report changed. Open the current month again.')
         entries.sort(key=lambda r:(r['posted_on'],r['id']), reverse=True)

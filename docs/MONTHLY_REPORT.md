@@ -39,6 +39,7 @@ or a card label does not establish joint ownership.
 Cash starts with eligible chequing and savings accounts in the home currency.
 Changing the selection changes the cash comparison, not household spending.
 Check exclusions before comparing totals. No currency conversion is implied.
+Deactivating an account does not remove its earlier movements from the report.
 
 Account activity shows both sides of an internal transfer. Consolidated in
 and out remove matching legs inside the selection and month. A transfer to
@@ -87,6 +88,11 @@ unless a metadata write is explicitly submitted.
 5. GET metadata again. Check the effective labels, revision and `history`
    for the actor, time, change and evidence. After a lost response, check
    first. An identical retry by the same caller returns the original receipt.
+   Match the receipt's `id` and `operation_key` in the current posting's
+   `history`. If the posting is gone or the event is absent, the receipt
+   proves only that the earlier request succeeded. Do not reapply the label
+   to a replacement posting. Check `metadata_event_id` and the effective
+   labels to see what applies now.
    On 409 reread current state. Stop on read-only refusal or a locked period.
    Refresh the month. Categories can regroup, but the evidence, split amounts,
    income, net spending, cash movement and balances must be unchanged.
