@@ -38,6 +38,8 @@ def test_historical_debit_survives_intake_holds(banking, reader, hold):
         assert after['figures']['net_spending']['cents'] is None
         scoped = report(client, JAN, metric='unallocated', cash_account=banking[2])
         assert scoped['rows'] == [debit]
+        html = client.get('/month', params={'month': JAN}).text
+        assert 'Not counted as household activity' in html and 'data-figure="cash_change"' in html
 
 
 def test_inactive_account_cannot_reuse_proof_from_a_prior_observation(banking, reader):
@@ -154,6 +156,9 @@ def test_superseded_purchase_cannot_establish_a_distinct_current_posting(banking
         assert data['figures']['cash_change']['cents'] == -11_000
         assert data['figures']['unallocated']['count'] == 0
         assert {r['reason'] for r in data['coverage']['rows']} == {'unsupported_breakdown', 'source_changed'}
+        html = client.get('/month', params={'month': JAN}).text
+        assert 'Source changed · 1 row · Counts as household activity' in html
+        assert 'Unsupported breakdown · 1 row · Not counted as household activity' in html
 
 
 def test_secondary_confirmation_of_a_statement_is_not_primary_identity(banking, reader):
